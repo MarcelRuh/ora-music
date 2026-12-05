@@ -4,15 +4,16 @@ import os
 import re
 import threading
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from . import spotify
-from .core import Problem, Store, digest, missing
+from .core import COOKIE, Problem, Store, missing
 from .library import ARTISTS, ORDER, TRACKS, Library
 from .player import Player
 
@@ -21,6 +22,24 @@ class Login(BaseModel):
     username: str = Field(max_length=1024)
     password: str = Field(max_length=4096)
     device_name: str | None = None
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(max_length=4096)
+    new_password: str = Field(min_length=8, max_length=4096)
+
+
+WEB = Path(__file__).parent / "web"
+WEB_FILES = {"app.js": "text/javascript", "app.css": "text/css", "icon.svg": "image/svg+xml"}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://i.scdn.co; "
+       "media-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; "
+       "frame-ancestors 'none'")
+SECURITY = {"Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY", "Cache-Control": "no-cache"}
+
+
+def host(request):
+    return request.client.host if request.client else ""
 
 
 class Seek(BaseModel):
@@ -159,10 +178,19 @@ def create_app():
     api = APIRouter(prefix="/api", dependencies=[Depends(auth)])
     state = app.state
 
-    @app.get("/", response_class=HTMLResponse)
+    @app.get("/")
     def home():
-        return ('<!doctype html><html lang="de"><meta charset="utf-8"><title>ora-music</title>'
-                '<h1>ora-music</h1><p>Öffne die Android-App und trage diese Serveradresse ein.</p></html>')
+        return FileResponse(WEB / "index.html", media_type="text/html", headers=SECURITY)
+
+    @app.get("/admin")
+    def admin_page():
+        return RedirectResponse("/#/verwaltung", 307)
+
+    @app.get("/web/{name}")
+    def web_file(name: str):
+        if name not in WEB_FILES:
+            raise missing()
+        return FileResponse(WEB / name, media_type=WEB_FILES[name], headers=SECURITY)
 
     @app.get("/healthz")
     def health():
@@ -176,17 +204,57 @@ def create_app():
 
     @app.post("/api/auth/login")
     def login(body: Login, request: Request):
-        return state.store.login(request.client.host if request.client else "", body.username, body.password)
+        return state.store.login(host(request), body.username, body.password, body.device_name)
+
+    @app.post("/api/auth/session")
+    def web_login(body: Login, request: Request, response: Response):
+        result = state.store.login(host(request), body.username, body.password,
+                                   body.device_name or "Browser", kind="web")
+        response.set_cookie(COOKIE, result["token"], max_age=90 * 86400, path="/", httponly=True,
+                            samesite="lax", secure=request.url.scheme == "https")
+        return {"username": result["username"]}
 
     @api.get("/auth/me")
-    def me(user: str = Depends(auth)):
-        return {"username": user}
+    def me():
+        return {"username": state.store.admin}
+
+    def end_session(request, response):
+        if request.state.token_hash and request.cookies.get(COOKIE) and \
+                not request.headers.get("authorization", "").lower().startswith("bearer "):
+            response.delete_cookie(COOKIE, path="/", httponly=True, samesite="lax",
+                                   secure=request.url.scheme == "https")
+        return response
 
     @api.post("/auth/logout")
     def logout(request: Request):
-        with state.store.db() as db:
-            db.execute("DELETE FROM tokens WHERE hash=?", (digest(request.headers["authorization"].split(" ", 1)[1]),))
+        state.store.revoke_hash(request.state.token_hash)
+        return end_session(request, Response(status_code=204))
+
+    @api.post("/auth/password")
+    def change_password(body: PasswordChange, request: Request):
+        if body.new_password == "bitte-aendern" or not body.new_password.strip():
+            raise Problem(422, "WEAK_PASSWORD", "Wähle ein eigenes Passwort mit mindestens 8 Zeichen.")
+        state.store.change_password(host(request), body.current_password, body.new_password,
+                                    request.state.token_hash)
         return Response(status_code=204)
+
+    @api.get("/auth/sessions")
+    def sessions(request: Request):
+        return state.store.sessions(request.state.token_hash)
+
+    @api.delete("/auth/sessions")
+    def revoke_others(request: Request):
+        state.store.revoke(keep=request.state.token_hash)
+        return Response(status_code=204)
+
+    @api.delete("/auth/sessions/{sid}")
+    def revoke(sid: str, request: Request):
+        current = any(item["current"] and item["id"] == sid
+                      for item in state.store.sessions(request.state.token_hash)["items"])
+        if not state.store.revoke(sid):
+            raise missing()
+        response = Response(status_code=204)
+        return end_session(request, response) if current else response
 
     @api.get("/albums")
     def albums():
@@ -205,10 +273,12 @@ def create_app():
         return {"items": state.library.items(ARTISTS + " ORDER BY fold(artist)")}
 
     @api.get("/tracks")
-    def tracks(limit: int = Query(500, ge=0), offset: int = Query(0, ge=0)):
-        items = state.library.items(TRACKS + ORDER + " LIMIT ? OFFSET ?", (min(limit, 2**63-1), min(offset, 2**63-1)))
+    def tracks(limit: int = Query(500, ge=0), offset: int = Query(0, ge=0), artist: str | None = None):
+        where, args = (" WHERE t.artist=?", (artist,)) if artist is not None else ("", ())
+        items = state.library.items(TRACKS + where + ORDER + " LIMIT ? OFFSET ?",
+                                    args + (min(limit, 2**63-1), min(offset, 2**63-1)))
         with state.store.db() as db:
-            total = db.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+            total = db.execute("SELECT COUNT(*) FROM tracks t" + where, args).fetchone()[0]
         return dict(items=items, total=total)
 
     @api.get("/tracks/{tid}")

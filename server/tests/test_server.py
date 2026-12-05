@@ -135,3 +135,109 @@ def test_initial_password(env, monkeypatch, password):
     monkeypatch.setenv("ORA_ADMIN_PASSWORD", password)
     with pytest.raises(RuntimeError, match="ORA_ADMIN_PASSWORD"), TestClient(create_app()):
         pass
+
+
+WEB = {"X-Ora-Web": "1"}
+
+
+def web_login(c, password, name="Firefox"):
+    r = c.post("/api/auth/session", json=dict(username="admin", password=password, device_name=name))
+    assert r.status_code == 200 and r.json() == {"username": "admin"}
+    return r
+
+
+def test_web_pages(client):
+    page = client.get("/")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert "script-src 'self'" in page.headers["content-security-policy"]
+    assert page.headers["x-frame-options"] == "DENY" and "/web/app.js" in page.text
+    script = client.get("/web/app.js")
+    assert script.status_code == 200 and "javascript" in script.headers["content-type"]
+    assert client.get("/web/app.css").headers["content-type"].startswith("text/css")
+    for path in ("/web/index.html", "/web/x", "/web/..%2Fmain.py"):
+        assert client.get(path).status_code == 404
+    admin = client.get("/admin", follow_redirects=False)
+    assert admin.status_code == 307 and admin.headers["location"] == "/#/verwaltung"
+
+
+def test_cookie_session(client, env):
+    audio_file(env[0] / "Lied.flac")
+    r = web_login(client, env[2])
+    cookie = r.headers["set-cookie"]
+    assert "ora_session=" in cookie and "HttpOnly" in cookie and "SameSite=lax" in cookie
+    assert "Max-Age=7776000" in cookie and "Secure" not in cookie and "token" not in r.json()
+    assert client.get("/api/auth/me").json() == {"username": "admin"}
+    assert client.post("/api/library/rescan").status_code == 403
+    assert client.post("/api/library/rescan").json()["code"] == "CSRF_CHECK_FAILED"
+    assert client.post("/api/library/rescan", headers=WEB).json()["added"] == 1
+    track = client.get("/api/tracks").json()["items"][0]
+    assert client.get(track["stream_url"]).content == (env[0] / "Lied.flac").read_bytes()
+    items = client.get("/api/auth/sessions").json()["items"]
+    assert [(i["kind"], i["device_name"], i["current"]) for i in items] == [("web", "Firefox", True)]
+    assert client.post("/api/auth/logout").status_code == 403
+    out = client.post("/api/auth/logout", headers=WEB)
+    assert out.status_code == 204 and 'ora_session=""' in out.headers["set-cookie"]
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_bearer_beats_cookie(client, env, auth):
+    web_login(client, env[2])
+    # Bearer-Anfragen brauchen keinen CSRF-Header, auch wenn ein Cookie mitkommt.
+    assert client.post("/api/library/rescan", headers=auth).status_code == 200
+    assert client.get("/api/auth/me", headers={"Authorization": "Bearer falsch"}).status_code == 401
+
+
+def test_sessions_and_revoke(client, env, auth):
+    web_login(client, env[2])
+    items = client.get("/api/auth/sessions", headers=auth).json()["items"]
+    assert sorted(i["kind"] for i in items) == ["app", "web"]
+    web = next(i for i in items if i["kind"] == "web")
+    assert not web["current"] and next(i for i in items if i["kind"] == "app")["current"]
+    assert client.delete("/api/auth/sessions/unbekannt", headers=auth).status_code == 404
+    assert client.delete("/api/auth/sessions/" + web["id"], headers=auth).status_code == 204
+    assert client.get("/api/auth/me").status_code == 401  # Cookie ist noch da, Sitzung aber widerrufen
+    web_login(client, env[2], "Zweiter")
+    web_login(client, env[2], "Dritter")
+    assert client.delete("/api/auth/sessions", headers=auth).status_code == 204
+    assert [i["current"] for i in client.get("/api/auth/sessions", headers=auth).json()["items"]] == [True]
+    # Die eigene Sitzung widerrufen meldet ab und löscht das Cookie.
+    web_login(client, env[2])
+    own = next(i for i in client.get("/api/auth/sessions").json()["items"] if i["current"])
+    r = client.delete("/api/auth/sessions/" + own["id"], headers=WEB)
+    assert r.status_code == 204 and "ora_session" in r.headers["set-cookie"]
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_password_change_survives_restart(env, monkeypatch):
+    with TestClient(create_app()) as c:
+        token = c.post("/api/auth/login", json=dict(username="admin", password=env[2])).json()["token"]
+        h = {"Authorization": "Bearer " + token}
+        other = c.post("/api/auth/login", json=dict(username="admin", password=env[2])).json()["token"]
+        body = dict(current_password="falsch", new_password="neues-passwort-1")
+        r = c.post("/api/auth/password", json=body, headers=h)
+        assert r.status_code == 403 and r.json()["code"] == "BAD_PASSWORD"
+        weak = c.post("/api/auth/password", json=dict(current_password=env[2], new_password="kurz"), headers=h)
+        assert weak.status_code == 422
+        body["current_password"] = env[2]
+        assert c.post("/api/auth/password", json=body, headers=h).status_code == 204
+        assert c.get("/api/auth/me", headers=h).status_code == 200
+        assert c.get("/api/auth/me", headers={"Authorization": "Bearer " + other}).status_code == 401
+    # Neustart mit unverändertem ORA_ADMIN_PASSWORD: das neue Passwort bleibt.
+    with TestClient(create_app()) as c:
+        assert c.post("/api/auth/login", json=dict(username="admin", password=env[2])).status_code == 401
+        assert c.post("/api/auth/login", json=dict(username="admin", password="neues-passwort-1")).status_code == 200
+        assert c.get("/api/auth/me", headers=h).status_code == 200
+    # Ein neues ORA_ADMIN_PASSWORD setzt zurück und meldet alle Geräte ab.
+    monkeypatch.setenv("ORA_ADMIN_PASSWORD", "reset-passwort-2")
+    with TestClient(create_app()) as c:
+        assert c.get("/api/auth/me", headers=h).status_code == 401
+        assert c.post("/api/auth/login", json=dict(username="admin", password="neues-passwort-1")).status_code == 401
+        assert c.post("/api/auth/login", json=dict(username="admin", password="reset-passwort-2")).status_code == 200
+
+
+def test_tracks_by_artist(client, env, auth):
+    audio_file(env[0] / "a.flac", {"artist": "Erste", "title": "Eins"})
+    audio_file(env[0] / "b.flac", {"artist": "Zweite", "title": "Zwei"})
+    client.post("/api/library/rescan", headers=auth)
+    r = client.get("/api/tracks", params={"artist": "Zweite"}, headers=auth).json()
+    assert r["total"] == 1 and r["items"][0]["title"] == "Zwei"

@@ -18,7 +18,7 @@ DEVICE_HINT = ("Öffne Spotify auf dem gewünschten Gerät (Lautsprecher/PC/Hand
                "damit es als Connect-Gerät erscheint, und wähle es hier aus.")
 CONFIG_HINT = ("Setze ORA_SPOTIFY_CLIENT_ID und ORA_PUBLIC_URL. Trage die genaue "
                "Callback-URL im Spotify Developer Dashboard ein.")
-CONNECT_HINT = "Verbinde dein Spotify-Konto erneut über die App."
+CONNECT_HINT = "Verbinde dein Spotify-Konto erneut über die App oder die Weboberfläche."
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
 SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
@@ -106,7 +106,7 @@ class Spotify:
         with self.lock:
             pending = self.pending.pop(state, None)
             if not pending or pending[0] <= time.monotonic() or not code:
-                raise Problem(400, "INVALID_SPOTIFY_STATE", "Starte die Spotify-Anmeldung erneut in der App.")
+                raise Problem(400, "INVALID_SPOTIFY_STATE", "Starte die Spotify-Anmeldung erneut in der App oder der Weboberfläche.")
             self.exchange(dict(grant_type="authorization_code", code=code, code_verifier=pending[1],
                                redirect_uri=self.redirect))
 
@@ -176,10 +176,15 @@ def routes(auth):
     @public.get("/api/spotify/callback", response_class=HTMLResponse)
     def callback(request: Request, state: str = "", code: str = ""):
         request.app.state.spotify.callback(state, code)
-        return HTMLResponse('<!doctype html><html lang="de"><meta charset="utf-8"><title>ora-music</title>'
-                            '<p>Spotify verbunden – zurück zur App</p>'
-                            '<a href="ora-music://spotify">ora-music öffnen</a></html>',
-                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        return HTMLResponse('<!doctype html><html lang="de"><meta charset="utf-8">'
+                            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                            '<title>ora-music</title><link rel="stylesheet" href="/web/app.css">'
+                            '<main class="callback"><h1>Spotify ist verbunden.</h1>'
+                            '<p><a href="ora-music://spotify">In der App öffnen</a></p>'
+                            '<p><a href="/#/spotify">Zurück zur Weboberfläche</a></p></main></html>',
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                                     "Content-Security-Policy": "default-src 'none'; style-src 'self'; "
+                                                                "base-uri 'none'; frame-ancestors 'none'"})
 
     @private.post("/logout")
     def logout(request: Request):

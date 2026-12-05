@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 
+COOKIE = "ora_session"
+
 
 class Problem(Exception):
     def __init__(self, status, code, detail, headers=None):
@@ -68,6 +70,11 @@ class Store:
             for key, value in (("scan_interval", int(os.getenv("ORA_SCAN_INTERVAL", "120"))),
                                ("server_volume", 70)):
                 db.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(tokens)")}
+            for column in ("id", "kind", "device_name", "created_at", "last_used"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE tokens ADD COLUMN {column} TEXT")
+            db.execute("UPDATE tokens SET id=lower(hex(randomblob(8))) WHERE id IS NULL")
             self.admin = os.getenv("ORA_ADMIN_USER") or "admin"
             row = db.execute("SELECT * FROM users WHERE name=?", (self.admin,)).fetchone()
             password = os.getenv("ORA_ADMIN_PASSWORD")
@@ -75,11 +82,18 @@ class Store:
                 password = Path(secret_file).read_text().rstrip("\r\n")
             if password == "bitte-aendern" or (not row and not password):
                 raise RuntimeError("Setze ein eigenes ORA_ADMIN_PASSWORD oder ORA_ADMIN_PASSWORD_FILE.")
-            if password and (not row or not hmac.compare_digest(row["hash"], password_hash(password, row["salt"]))):
-                salt = secrets.token_bytes(16)
-                db.execute("INSERT OR REPLACE INTO users VALUES (?,?,?)",
-                           (self.admin, salt, password_hash(password, salt)))
-                db.execute("DELETE FROM tokens WHERE name=?", (self.admin,))
+            if password:
+                # Das Passwort aus der Umgebung gilt nur, wenn es neu ist. Ein in der Weboberfläche
+                # geändertes Passwort bleibt so über Neustarts erhalten.
+                seen = db.execute("SELECT value FROM private_state WHERE key='admin_env'").fetchone()
+                seen = json.loads(seen[0]) if seen else None
+                if not (seen and hmac.compare_digest(bytes.fromhex(seen["hash"]),
+                                                     password_hash(password, bytes.fromhex(seen["salt"])))):
+                    if not row or not hmac.compare_digest(row["hash"], password_hash(password, row["salt"])):
+                        self._set_password(db, password)
+                    salt = secrets.token_bytes(16)
+                    db.execute("INSERT OR REPLACE INTO private_state VALUES ('admin_env',?)", (json.dumps(
+                        dict(salt=salt.hex(), hash=password_hash(password, salt).hex())),))
         keyfile = self.data / "cover.key"
         try:
             fd = os.open(keyfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -117,32 +131,84 @@ class Store:
                 db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, json.dumps(v)))
             return {k: json.loads(v) for k, v in db.execute("SELECT * FROM settings")}
 
+    def _set_password(self, db, password, keep=None):
+        salt = secrets.token_bytes(16)
+        db.execute("INSERT OR REPLACE INTO users VALUES (?,?,?)", (self.admin, salt, password_hash(password, salt)))
+        db.execute("DELETE FROM tokens WHERE name=? AND hash IS NOT ?", (self.admin, keep))
+
     def authenticate(self, request):
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() == "bearer" and token:
-            with self.db() as db:
-                row = db.execute("SELECT name FROM tokens WHERE hash=?", (digest(token),)).fetchone()
-                if row and row[0] == self.admin:
-                    return row[0]
-        raise unauthorized()
+        if not (scheme.lower() == "bearer" and token):
+            token = request.cookies.get(COOKIE)
+            if not token:
+                raise unauthorized()
+            # Browser-Sitzung: ändernde Anfragen brauchen den eigenen Header (Schutz vor CSRF).
+            if request.method not in ("GET", "HEAD") and request.headers.get("x-ora-web") != "1":
+                raise Problem(403, "CSRF_CHECK_FAILED", "Lade die Weboberfläche neu und versuche es erneut.")
+        hashed = digest(token)
+        with self.db() as db:
+            row = db.execute("SELECT name, last_used FROM tokens WHERE hash=?", (hashed,)).fetchone()
+            if not row or row[0] != self.admin:
+                raise unauthorized()
+            stamp = datetime.now(timezone.utc)
+            try:
+                stale = not row[1] or (stamp - datetime.fromisoformat(row[1])).total_seconds() > 60
+            except ValueError:
+                stale = True
+            if stale:
+                db.execute("UPDATE tokens SET last_used=? WHERE hash=?", (stamp.isoformat(), hashed))
+        request.state.token_hash = hashed
+        return row[0]
 
-    def login(self, host, username, password):
+    def check_password(self, db, host, password, username=None):
+        t = time.monotonic()
+        self.failures = {ip: entry for ip, entry in self.failures.items() if entry[1] > t}
+        count, expiry = self.failures.get(host, (0, t + 60))
+        if count >= 5:
+            raise Problem(429, "RATE_LIMITED", "Zu viele Fehlversuche. Warte 60 Sekunden.",
+                          {"Retry-After": str(max(1, int(expiry - t + 1)))})
+        row = db.execute("SELECT * FROM users WHERE name=?", (self.admin,)).fetchone()
+        good = hmac.compare_digest(row["hash"], password_hash(password, row["salt"]))
+        if not good or username not in (None, self.admin):
+            self.failures[host] = (count + 1, t + 60)
+            if username is None:
+                raise Problem(403, "BAD_PASSWORD", "Das aktuelle Passwort stimmt nicht.")
+            raise Problem(401, "BAD_CREDENTIALS", "Benutzername oder Passwort falsch.")
+        self.failures.pop(host, None)
+
+    def login(self, host, username, password, device_name=None, kind="app"):
         with self.login_lock, self.db() as db:
-            t = time.monotonic()
-            self.failures = {ip: entry for ip, entry in self.failures.items() if entry[1] > t}
-            count, expiry = self.failures.get(host, (0, t + 60))
-            if count >= 5:
-                raise Problem(429, "RATE_LIMITED", "Zu viele Fehlversuche. Warte 60 Sekunden.",
-                              {"Retry-After": str(max(1, int(expiry - t + 1)))})
-            row = db.execute("SELECT * FROM users WHERE name=?", (self.admin,)).fetchone()
-            good = hmac.compare_digest(row["hash"], password_hash(password, row["salt"]))
-            if not good or username != self.admin:
-                self.failures[host] = (count + 1, t + 60)
-                raise Problem(401, "BAD_CREDENTIALS", "Benutzername oder Passwort falsch.")
-            self.failures.pop(host, None)
+            self.check_password(db, host, password, username)
             token = secrets.token_urlsafe(32)
-            db.execute("INSERT INTO tokens VALUES (?,?)", (digest(token), username))
+            stamp = now()
+            name = " ".join((device_name or "").split())[:80] or None
+            db.execute("INSERT INTO tokens (hash, name, id, kind, device_name, created_at, last_used) "
+                       "VALUES (?,?,?,?,?,?,?)",
+                       (digest(token), username, secrets.token_hex(8), kind, name, stamp, stamp))
             return {"token": token, "username": username}
+
+    def change_password(self, host, current, new, keep):
+        with self.login_lock, self.db() as db:
+            self.check_password(db, host, current)
+            self._set_password(db, new, keep)
+
+    def sessions(self, current):
+        with self.db() as db:
+            rows = db.execute("SELECT * FROM tokens WHERE name=? ORDER BY last_used DESC", (self.admin,)).fetchall()
+        return {"items": [dict(id=r["id"], kind=r["kind"] or "app", device_name=r["device_name"],
+                               created_at=r["created_at"], last_used=r["last_used"], current=r["hash"] == current)
+                          for r in rows]}
+
+    def revoke(self, session_id=None, keep=None):
+        with self.db() as db:
+            if session_id is None:
+                db.execute("DELETE FROM tokens WHERE hash IS NOT ?", (keep,))
+                return True
+            return db.execute("DELETE FROM tokens WHERE id=?", (session_id,)).rowcount > 0
+
+    def revoke_hash(self, hashed):
+        with self.db() as db:
+            db.execute("DELETE FROM tokens WHERE hash=?", (hashed,))
 
     def sig(self, album_id):
         return hmac.digest(self.secret, album_id.encode(), "sha256").hex()[:32]

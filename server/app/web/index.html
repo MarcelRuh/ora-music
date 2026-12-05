@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0F2A33">
+<meta name="referrer" content="no-referrer">
+<title>ora-music</title>
+<link rel="icon" href="/web/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/app.js" defer></script>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.4-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><rect x="5" y="5.5" width="2.5" height="13" rx="1"/><path d="M19 6.4v11.2a1 1 0 0 1-1.53.85L9.6 13.3a1.5 1.5 0 0 1 0-2.6l7.87-5.15A1 1 0 0 1 19 6.4z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><rect x="16.5" y="5.5" width="2.5" height="13" rx="1"/><path d="M5 6.4v11.2a1 1 0 0 0 1.53.85l7.87-5.15a1.5 1.5 0 0 0 0-2.6L6.53 5.55A1 1 0 0 0 5 6.4z"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M16 4h4v4M4 20 20 4M20 16v4h-4M14.5 14.5 20 20M4 4l5 5"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4 6h12M4 12h12M4 18h8M18 15v6M15 18h6"/></symbol>
+  <symbol id="i-next-up" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 7h9M4 12h9M4 17h6M17 20V8M13.5 11.5 17 8l3.5 3.5"/></symbol>
+  <symbol id="i-remove" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5v5a1 1 0 0 0 1 1h3l4.4 3.6a1 1 0 0 0 1.6-.78V5.68a1 1 0 0 0-1.6-.78L8 8.5H5a1 1 0 0 0-1 1z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M17 9a4.5 4.5 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="2.5"/><path fill="none" stroke="currentColor" stroke-width="1" opacity=".5" d="M12 5.5a6.5 6.5 0 0 1 6.5 6.5M12 7.8a4.2 4.2 0 0 1 4.2 4.2"/></symbol>
+</svg>
+
+<div id="login" class="login" hidden>
+  <form id="login-form" class="login-panel" novalidate>
+    <p class="wordmark"><svg class="mark" aria-hidden="true"><use href="#i-disc"/></svg>ora-music</p>
+    <h1>Willkommen zurück</h1>
+    <p class="muted">Melde dich mit dem Admin-Konto deines Servers an.</p>
+    <label for="login-user">Benutzername</label>
+    <input id="login-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label for="login-pass">Passwort</label>
+    <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
+    <p id="login-error" class="form-error" role="alert"></p>
+    <button type="submit" class="button primary wide">Anmelden</button>
+  </form>
+</div>
+
+<div id="shell" class="shell" hidden>
+  <a class="skip" href="#view">Zum Inhalt springen</a>
+  <aside class="side">
+    <a class="wordmark" href="#/alben"><svg class="mark" aria-hidden="true"><use href="#i-disc"/></svg>ora-music</a>
+    <nav class="nav" aria-label="Hauptnavigation">
+      <a href="#/alben" data-nav="alben album">Alben</a>
+      <a href="#/interpreten" data-nav="interpreten interpret">Interpreten</a>
+      <a href="#/titel" data-nav="titel">Titel</a>
+      <a href="#/warteschlange" data-nav="warteschlange">Warteschlange</a>
+      <a href="#/spotify" data-nav="spotify">Spotify</a>
+      <a href="#/verwaltung" data-nav="verwaltung">Verwaltung</a>
+    </nav>
+  </aside>
+  <header class="top">
+    <form id="search-form" class="search" role="search">
+      <label class="sr" for="search">Bibliothek durchsuchen</label>
+      <input id="search" type="search" placeholder="Titel, Interpret oder Album suchen" autocomplete="off" spellcheck="false">
+    </form>
+  </header>
+  <main id="view" class="view" tabindex="-1"></main>
+
+  <footer class="player" aria-label="Wiedergabe">
+    <div class="now">
+      <a id="now-cover" class="now-cover" href="#/warteschlange" aria-label="Warteschlange öffnen"></a>
+      <div class="now-text">
+        <a id="now-title" class="now-title" href="#/warteschlange">Nichts in der Wiedergabe</a>
+        <span id="now-artist" class="now-artist">Wähle ein Album oder einen Titel</span>
+      </div>
+    </div>
+    <div class="transport">
+      <div class="buttons">
+        <button id="btn-prev" class="icon" type="button" aria-label="Vorheriger Titel"><svg><use href="#i-prev"/></svg></button>
+        <button id="btn-toggle" class="icon play" type="button" aria-label="Abspielen"><svg><use href="#i-play"/></svg></button>
+        <button id="btn-next" class="icon" type="button" aria-label="Nächster Titel"><svg><use href="#i-next"/></svg></button>
+      </div>
+      <div class="seek">
+        <span id="time-pos" class="time">0:00</span>
+        <input id="seek" class="range" type="range" min="0" max="0" step="1000" value="0" aria-label="Position">
+        <span id="time-dur" class="time">0:00</span>
+      </div>
+    </div>
+    <div class="output">
+      <label class="sr" for="target">Wiedergabe auf</label>
+      <select id="target" class="target">
+        <option value="browser">Dieser Browser</option>
+        <option value="server">Server-Lautsprecher</option>
+      </select>
+      <div class="volume">
+        <svg aria-hidden="true"><use href="#i-volume"/></svg>
+        <input id="volume" class="range" type="range" min="0" max="100" step="1" value="80" aria-label="Lautstärke">
+      </div>
+    </div>
+  </footer>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<audio id="audio" preload="auto"></audio>
+</body>
+</html>

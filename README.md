@@ -8,6 +8,7 @@ Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver: abspielen über die **Serv
 | Android-App (Kotlin, Compose, Media3) | `android/`, Debug-APK `android/app/build/outputs/apk/debug/app-debug.apk` |
 | Compose / ZimaOS | `compose.yaml`, `compose.audio.yaml`, `zimaos/ora-music.compose.yaml`, `.env.example` |
 | Ausführliche Anleitung + Abnahme | [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md), [`docs/ABNAHME.md`](docs/ABNAHME.md), [`server/tests/ABNAHME.md`](server/tests/ABNAHME.md) |
+| Web-Oberfläche (Web-Player + Verwaltung) | im Server enthalten: `http://<host>:8780/`, Verwaltung unter `/admin` |
 | API | [`API.md`](API.md) |
 
 ## 1. Installation (Docker Compose)
@@ -38,9 +39,20 @@ Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITU
 3. Als Ziel **„Server-Lautsprecher“** wählen: Der Server spielt, auch wenn die App geschlossen ist. Ohne freigegebene Soundkarte erscheint „nicht verfügbar“.
 4. Server-Schnelltest ohne Handy: `ORA_ADMIN_PASSWORD=… BASE_URL=http://127.0.0.1:8780 sh scripts/server-smoketest.sh`
 
+## 4. Web-Oberfläche (Web-Player und Verwaltung)
+
+Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und mit `ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD` anmelden.
+
+- **Web-Player:** Alben, Interpreten, Titel, Suche und Warteschlange. Abspielen wahlweise **im Browser** oder auf den **Server-Lautsprechern** (Umschalter unten rechts). Leertaste = Play/Pause, Wiedergabe wird nach dem Neuladen fortgesetzt.
+- **Spotify:** aktuelle Wiedergabe, Geräte wählen und fernsteuern.
+- **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, Spotify verbinden/trennen, Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden.
+
+Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten (meldet alle Geräte ab).
+
 ## Sicherheit
 
 - Bibliothek, Streams, Cover und Fernsteuerung sind nur mit Anmeldung erreichbar (401 ohne Token).
 - `X-Forwarded-*`-Header werden nur von den IPs in `ORA_TRUSTED_PROXIES` ausgewertet.
 - Login: nach 5 Fehlversuchen 429.
+- Web-Oberfläche: HttpOnly-Cookie (SameSite=Lax, `Secure` hinter https), CSRF-Schutz per eigenem Header, strikte Content-Security-Policy.
 - Passwort und Spotify-Daten stehen nur in `.env` bzw. `/data` (beide in `.gitignore`), nie in der APK. Logs enthalten keine Tokens.

@@ -14,6 +14,11 @@ Fehler: HTTP-Status + `{"detail": "<deutscher Klartext>", "code": "<MASCHINEN_CO
   gesetzt und weicht ab, wird der Hash aktualisiert. Passwörter/Tokens NIE loggen. Uvicorn-Access-Log darf keine Query-`sig` loggen
   (Access-Log aus oder eigener Filter).
 - Login-Bremse: nach 5 Fehlversuchen pro Client-IP 60 s Sperre → 429.
+- **Browser-Sitzung (Web-Oberfläche):** `POST /api/auth/session` setzt das Cookie `ora_session` (HttpOnly, SameSite=Lax,
+  90 Tage, `Secure` bei https). Mit Cookie authentifizierte Anfragen außer GET/HEAD brauchen zusätzlich den Header
+  `X-Ora-Web: 1`, sonst `403 CSRF_CHECK_FAILED`. Ein mitgeschickter Bearer-Token hat immer Vorrang vor dem Cookie.
+- Passwort zurücksetzen: neuen Wert in `ORA_ADMIN_PASSWORD` setzen und Container neu starten – nur ein *geänderter*
+  Umgebungswert überschreibt das in der Oberfläche gesetzte Passwort und meldet alle Geräte ab.
 
 | Methode | Pfad | Body | Antwort |
 |---|---|---|---|
@@ -22,6 +27,21 @@ Fehler: HTTP-Status + `{"detail": "<deutscher Klartext>", "code": "<MASCHINEN_CO
 | POST | `/api/auth/login` | `{"username","password","device_name"?}` | `{"token","username"}` · falsch → 401 `BAD_CREDENTIALS` |
 | POST | `/api/auth/logout` | – | `204` (Token widerrufen) |
 | GET | `/api/auth/me` | – | `{"username"}` |
+| POST | `/api/auth/session` | `{"username","password","device_name"?}` | `{"username"}` + Cookie `ora_session` · falsch → 401 `BAD_CREDENTIALS` |
+| POST | `/api/auth/password` | `{"current_password","new_password"}` (≥ 8 Zeichen) | `204`; aktuelle Sitzung bleibt, alle anderen werden abgemeldet · falsches Passwort → 403 `BAD_PASSWORD`, zu kurz → 422 |
+| GET | `/api/auth/sessions` | – | `{"items":[{"id","kind":"app"\|"web","device_name","created_at","last_used","current":bool}]}` |
+| DELETE | `/api/auth/sessions` | – | `204` (alle anderen Sitzungen abmelden) |
+| DELETE | `/api/auth/sessions/{id}` | – | `204` · unbekannt → 404 (eigene Sitzung: Cookie wird gelöscht) |
+
+### Web-Oberfläche
+| Pfad | Inhalt |
+|---|---|
+| `/` | Web-Player und Verwaltung (Single-Page-App, Hash-Routen `#/alben`, `#/titel`, `#/suche/…`, `#/verwaltung` …) |
+| `/admin` | `307` → `/#/verwaltung` |
+| `/web/{datei}` | statische Dateien der Oberfläche (`app.js`, `app.css`, Icons) |
+
+Alle Seiten werden mit strikter CSP ausgeliefert (`script-src 'self'`, keine Inline-Skripte/-Styles), dazu
+`Referrer-Policy: no-referrer` und `X-Content-Type-Options: nosniff`.
 
 ## Bibliothek
 Track-Objekt:
@@ -38,7 +58,7 @@ IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Al
 | GET | `/api/albums` | `{"items":[Album…]}` sortiert nach Interpret, Titel |
 | GET | `/api/albums/{album_id}` | `{"album":Album,"tracks":[Track…]}` sortiert Disc, Tracknr., Titel |
 | GET | `/api/artists` | `{"items":[{"name","album_count","track_count"}]}` |
-| GET | `/api/tracks?limit=&offset=` | `{"items":[Track…],"total":n}` (Default limit 500) |
+| GET | `/api/tracks?limit=&offset=&artist=` | `{"items":[Track…],"total":n}` (Default limit 500; `artist` filtert exakt auf einen Interpreten) |
 | GET | `/api/tracks/{id}` | Track |
 | GET | `/api/search?q=` | `{"tracks":[…max 100],"albums":[…max 50],"artists":[…max 50]}` (case-insensitiv, Teilstring in Titel/Interpret/Album) |
 | GET | `/api/tracks/{id}/stream` | Datei, korrekter `Content-Type` (audio/mpeg, audio/flac …), `Accept-Ranges: bytes`, **HTTP Range → 206** mit `Content-Range`; ungültiger Range → 416 |

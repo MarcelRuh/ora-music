@@ -170,10 +170,32 @@ Quellen:
 - [Transfer Playback](https://developer.spotify.com/documentation/web-api/reference/transfer-a-users-playback)
 - [Spotify für Linux](https://www.spotify.com/de/download/linux/)
 
-## 8. Sicherheit
+## 8. Web-Oberfläche (Web-Player und Verwaltung)
+
+Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installiert werden.
+
+1. Im Browser `http://<LAN-IP>:8780/` öffnen (hinter dem Nginx Proxy Manager `https://<domain>/`).
+2. Mit `ORA_ADMIN_USER` und `ORA_ADMIN_PASSWORD` anmelden. Die Sitzung bleibt 90 Tage gültig.
+3. **Web-Player:** Alben, Interpreten, Titel und Suche. Unten rechts wählt man das Ziel:
+   - **Dieser Browser** – der Titel wird in den Browser gestreamt (Vorspulen, Lautstärke, Warteschlange). Nach dem Neuladen geht es an derselben Stelle weiter.
+   - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
+   - Tastatur: Leertaste = Play/Pause.
+4. **Spotify:** zeigt die laufende Wiedergabe und steuert Spotify-Connect-Geräte (siehe Abschnitt 7).
+5. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
+   - Server: Version, Server-Lautsprecher verfügbar ja/nein, Spotify eingerichtet ja/nein.
+   - Bibliothek: Anzahl Titel/Alben, letzter Scan, Musikordner lesbar, **Bibliothek neu einlesen**.
+   - Spotify verbinden bzw. trennen.
+   - **Passwort ändern:** das neue Passwort gilt sofort; alle anderen Geräte (Handy, andere Browser) werden abgemeldet.
+   - **Angemeldete Geräte:** alle App- und Browser-Sitzungen mit letzter Nutzung, einzeln abmelden oder „alle anderen abmelden“.
+
+**Passwort vergessen:** In ZimaOS bzw. `.env` einen *neuen* Wert für `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten. Nur ein geänderter Wert ersetzt das in der Oberfläche gesetzte Passwort; dabei werden alle Geräte abgemeldet. Bleibt der Wert gleich, gilt weiter das zuletzt in der Oberfläche gesetzte Passwort.
+
+## 9. Sicherheit
 
 **Anmeldung**
-- Alle Endpunkte außer `/healthz`, `/api/info` und `/api/auth/login` verlangen ein Bearer-Token. Das gilt auch für Streams und die Fernsteuerung.
+- Alle Endpunkte außer `/healthz`, `/api/info`, `/api/auth/login` und `/api/auth/session` verlangen eine Anmeldung: in der App ein Bearer-Token, im Browser das Sitzungs-Cookie. Das gilt auch für Streams und die Fernsteuerung.
+- Das Browser-Cookie `ora_session` ist HttpOnly und SameSite=Lax, hinter https zusätzlich `Secure`. Ändernde Anfragen aus dem Browser brauchen den Header `X-Ora-Web: 1` (Schutz vor CSRF).
+- Die Web-Oberfläche läuft mit strikter Content-Security-Policy (nur eigene Skripte, keine Inline-Skripte).
 - Cover-URLs für Android Auto sind HMAC-signiert (`sig`). Der Schlüssel liegt in `/data/cover.key`.
 - Login: nach 5 Fehlversuchen kommt 429.
 

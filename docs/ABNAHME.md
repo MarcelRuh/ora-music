@@ -75,10 +75,29 @@ Legende: ✅ beobachtet · ⏳ offen (Hardware/Konto/Proxy fehlt), mit Schritten
 - ✅ GPT: gleicher Test mit dem ZimaOS-YAML (Player-Lautstärke 37 nach dem Neustart erhalten).
 - ✅ Logs nach allen Tests: kein Passwort, kein Token, kein `sig=`.
 
+## Ablauf 6: Web-Oberfläche (Web-Player und Verwaltung)
+
+Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chromium über Playwright, Desktop 1440×900 und Handy 390×844.
+
+- ✅ `/` ohne Sitzung zeigt die Anmeldung, `/admin` leitet mit 307 auf `/#/verwaltung` weiter.
+- ✅ Anmeldung setzt das HttpOnly-Cookie `ora_session`. Danach erscheinen Alben, Interpreten, Titel, Suche und Spotify-Seite.
+- ✅ Einzelklick auf eine Titelzeile spielt im Browser; Pause, Weiter, Vorspulen (5 s) und Warteschlange funktionieren.
+- ✅ Nach dem Neuladen steht der Player am selben Titel und derselben Stelle. Schnelle Klicks auf mehrere Titel spielen immer den zuletzt gewählten.
+- ✅ Verwaltung: Server- und Bibliotheksstatus, „Bibliothek neu einlesen“ (Zähler aktualisiert), angemeldete Geräte mit Kennzeichnung der eigenen Sitzung.
+- ✅ Browser-Konsole ohne Fehler und ohne CSP-Verstöße.
+- ✅ Handy-Ansicht: Navigation als waagerechte Leiste, der aktive Punkt scrollt ins Bild, Player und Ziel-Umschalter passen auf 390 px.
+- ✅ Per Unit-Test: Cookie-Login, CSRF-Schutz (403 ohne `X-Ora-Web`), Bearer vor Cookie, Passwort ändern (andere Sitzungen abgemeldet, 403 bei falschem Passwort, 422 bei zu kurzem), Sitzungen auflisten/abmelden, Passwort-Reset nur bei geändertem `ORA_ADMIN_PASSWORD`.
+- ⏳ **Server-Lautsprecher aus dem Browser** (keine Soundkarte im Testserver):
+  1. Image in ZimaOS aktualisieren, `http://<LAN-IP>:8780/` öffnen und anmelden.
+  2. Unten rechts „Server-Lautsprecher“ wählen und einen Titel anklicken: Der Ton kommt aus den Lautsprechern am Server.
+  3. Browser schließen: Die Wiedergabe läuft weiter.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh
-# Server-Unit-Tests (25 passed)
+# Server-Unit-Tests (31 passed)
+# Web-Oberfläche: Syntaxprüfung
+node --check server/app/web/app.js
 cd server && PYTHONPATH=. .venv/bin/pytest -q
 
 # Image (EXIT=0)
