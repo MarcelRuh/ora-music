@@ -4,7 +4,7 @@ Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver: abspielen über die **Serv
 
 | Teil | Ort |
 |---|---|
-| Server (FastAPI, SQLite, mpv) | `server/`, Image `ora-music-server:1.0.0` |
+| Server (FastAPI, SQLite, mpv) | `server/`, fertiges Image `ghcr.io/marcelruh/ora-music` (amd64/arm64) oder lokal gebaut `ora-music-server:1.0.0` |
 | Android-App (Kotlin, Compose, Media3) | `android/`, Debug-APK `android/app/build/outputs/apk/debug/app-debug.apk` |
 | Compose / ZimaOS | `compose.yaml`, `compose.audio.yaml`, `zimaos/ora-music.compose.yaml`, `.env.example` |
 | Ausführliche Anleitung + Abnahme | [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md), [`docs/ABNAHME.md`](docs/ABNAHME.md), [`server/tests/ABNAHME.md`](server/tests/ABNAHME.md) |
@@ -21,6 +21,7 @@ sudo docker compose ps          # Status "healthy"
 ```
 
 Mit Soundkarte: `sudo docker compose -f compose.yaml -f compose.audio.yaml up -d` (siehe Anleitung, Abschnitt 3).
+ZimaOS: `zimaos/ora-music.compose.yaml` im Dashboard importieren, das Image kommt fertig von GitHub (Anleitung, Abschnitt 4).
 Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md).
 
 ## 2. Anmeldung

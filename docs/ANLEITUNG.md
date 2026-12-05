@@ -4,7 +4,9 @@ Kurzfassung in der [README](../README.md). Hier stehen die Details.
 
 ## 1. Image bauen und bereitstellen
 
-Das Image wird lokal aus `server/Dockerfile` gebaut (Basis `python:3.12.12-slim-bookworm`, läuft als uid 1000, mit Healthcheck auf `/healthz`). Es gibt keine Registry, die Version steht im Tag.
+Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.0.0`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
+
+Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
 ```sh
 sudo docker build -t ora-music-server:1.0.0 ./server     # oder: sudo docker compose build
@@ -59,14 +61,12 @@ Der Server spielt eigenständig mit mpv. App schließen oder Handy ausschalten b
 
 ## 4. ZimaOS
 
-1. Das Image auf dem ZimaOS-Host bereitstellen (Abschnitt 1, per SSH `docker load` oder `docker build`). Die Importdatei nutzt `pull_policy: never` und lädt also nichts aus dem Internet.
-2. In `zimaos/ora-music.compose.yaml` die Werte anpassen:
+1. In `zimaos/ora-music.compose.yaml` die Werte anpassen:
    - `ORA_ADMIN_PASSWORD`,
-   - die Pfade (Standard `/DATA/Media/Music` und `/DATA/AppData/ora-music`),
+   - den Musikpfad (Standard `/DATA/Media/Music`), Daten liegen unter `/DATA/AppData/ora-music`,
    - bei Bedarf `ORA_TRUSTED_PROXIES` und `ORA_PUBLIC_URL`.
-3. Den Datenordner für 1000:1000 anlegen, siehe oben.
-4. Im ZimaOS-Dashboard **App Store → „+“ / Benutzerdefinierte App installieren → Import** wählen, die YAML-Datei laden und installieren.
-5. Für die Soundkarte den auskommentierten `devices`/`group_add`-Block in der YAML aktivieren.
+2. Im ZimaOS-Dashboard **App Store → „+“ / Benutzerdefinierte App installieren → Import** wählen, die YAML einfügen und installieren. ZimaOS lädt das Image `ghcr.io/marcelruh/ora-music:latest` selbst, ein Build oder `docker load` ist nicht nötig. Den Datenordner legt der Container mit den richtigen Rechten an.
+3. Für die Soundkarte den auskommentierten `devices`/`group_add`-Block in der YAML aktivieren.
 
 ## 5. Nginx Proxy Manager (Domain + TLS)
 

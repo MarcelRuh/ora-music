@@ -1,11 +1,12 @@
-# Image vor dem Import auf dem ZimaOS-Host mit docker build -t ora-music-server:1.0.0 ./server bauen
-# oder ein für dessen Architektur gebautes Image mit docker load laden.
-# Datenordner mit Eigentümer 1000:1000 vorbereiten. Passwort vor dem Import ersetzen.
+# Import in ZimaOS: App Store → „+“ → Benutzerdefinierte App installieren → Import.
+# Das Image wird von GitHub Actions gebaut (amd64 und arm64) und beim Installieren geladen.
+# Vor dem Import ORA_ADMIN_PASSWORD ersetzen und bei Bedarf den Musikpfad anpassen.
+# Den Datenordner legt der Container selbst mit den richtigen Rechten an.
 name: ora-music
 services:
   ora-music:
-    image: ora-music-server:1.0.0
-    pull_policy: never
+    image: ghcr.io/marcelruh/ora-music:latest
+    container_name: ora-music
     restart: unless-stopped
     ports:
       - "8780:8780"
@@ -31,6 +32,11 @@ services:
 x-casaos:
   architectures: [amd64, arm64]
   main: ora-music
+  author: MarcelRuh
+  developer: MarcelRuh
+  tagline:
+    en_us: Self-hosted music server
+    de_de: Selbst gehosteter Musikserver
   title:
     en_us: ora-music
     de_de: ora-music

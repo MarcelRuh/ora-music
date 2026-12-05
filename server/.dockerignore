@@ -2,4 +2,5 @@
 !app/
 !app/*.py
 !requirements.txt
+!entrypoint.sh
 app/__pycache__/

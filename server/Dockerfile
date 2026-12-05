@@ -9,8 +9,9 @@ WORKDIR /opt/ora-music
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ app/
-USER ora
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/ora-entrypoint
 EXPOSE 8780
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8780/healthz',timeout=3).close()"]
+ENTRYPOINT ["/usr/local/bin/ora-entrypoint"]
 CMD ["python", "-m", "app"]
