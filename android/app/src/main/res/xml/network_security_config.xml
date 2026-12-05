@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Klartext-HTTP ist nur fuer den Test im Heimnetz erlaubt (z. B. http://192.168.1.20:8780).
+     Unterwegs immer die HTTPS-Domain des Proxys verwenden; die App warnt bei http:// ausserhalb privater Netze. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

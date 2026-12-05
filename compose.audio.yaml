@@ -1,0 +1,11 @@
+# Aktivieren mit docker compose -f compose.yaml -f compose.audio.yaml up -d
+services:
+  ora-music:
+    devices:
+      - /dev/snd:/dev/snd
+      # Für Karte 1 ausschließlich die obige Zeile durch diese Einträge ersetzen:
+      # - /dev/snd/controlC1:/dev/snd/controlC1
+      # - /dev/snd/pcmC1D0p:/dev/snd/pcmC1D0p
+      # - /dev/snd/timer:/dev/snd/timer
+    group_add:
+      - "${ORA_AUDIO_GID:-audio}"

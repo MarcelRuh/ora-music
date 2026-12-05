@@ -1,0 +1,19 @@
+name: ora-music
+services:
+  ora-music:
+    build: ./server
+    image: ora-music-server:${ORA_IMAGE_TAG:-1.0.0}
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "${ORA_HTTP_PORT:-8780}:8780"
+    env_file: .env
+    volumes:
+      - "${ORA_MUSIC_HOST_DIR:?Musikpfad fehlt}:/music:ro"
+      - "${ORA_DATA_HOST_DIR:?Datenpfad fehlt}:/data"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8780/healthz',timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

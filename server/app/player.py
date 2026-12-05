@@ -1,0 +1,229 @@
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from .core import Problem, now
+
+
+def unavailable(detail):
+    return Problem(503, "SPEAKER_UNAVAILABLE", detail)
+
+
+class Mpv:
+    def __init__(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ora-mpv-")
+        self.sock = str(Path(self.temp.name) / "ipc")
+        self.process = None
+
+    def alive(self):
+        return self.process is not None and self.process.poll() is None
+
+    def start(self):
+        if self.alive():
+            return
+        Path(self.sock).unlink(missing_ok=True)
+        args = ["mpv", "--no-config", "--idle=yes", "--no-video", "--no-terminal",
+                "--access-references=no", "--autoload-files=no", "--load-scripts=no", "--ytdl=no", "--audio-display=no",
+                "--input-ipc-server=" + self.sock]
+        device = os.getenv("ORA_AUDIO_DEVICE", "auto")
+        if device and device != "auto":
+            args.append("--audio-device=" + device)
+        else:
+            args.append("--ao=alsa")
+        with open(os.devnull, "rb+") as devnull:
+            self.process = subprocess.Popen(args, stdin=devnull, stdout=devnull, stderr=devnull)
+        deadline = time.monotonic() + 3
+        while self.alive() and time.monotonic() < deadline:
+            if Path(self.sock).is_socket():
+                return
+            time.sleep(.025)
+        self.shutdown()
+        raise OSError("mpv startet nicht")
+
+    def command(self, *args, wait_loaded=False):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(4)
+            sock.connect(self.sock)
+            sock.sendall(json.dumps({"command": args, "request_id": 1}).encode() + b"\n")
+            deadline = time.monotonic() + 5
+            with sock.makefile("rb") as stream:
+                acknowledged = loaded = False
+                while time.monotonic() < deadline:
+                    line = stream.readline()
+                    if not line:
+                        break
+                    event = json.loads(line)
+                    if event.get("request_id") == 1:
+                        if event["error"] == "property unavailable" and args[0] == "get_property":
+                            return None
+                        if event["error"] != "success":
+                            raise OSError("mpv-Befehl fehlgeschlagen")
+                        if not wait_loaded:
+                            return event.get("data")
+                        acknowledged = True
+                    elif event.get("event") == "file-loaded":
+                        loaded = True
+                    elif event.get("event") == "end-file" and event.get("reason") == "error":
+                        raise OSError("Fehler bei der Audioausgabe")
+                    if acknowledged and loaded:
+                        return
+        raise OSError("mpv antwortet nicht")
+
+    def prop(self, name):
+        return self.command("get_property", name)
+
+    def shutdown(self):
+        if self.alive():
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.process = None
+
+    def close(self):
+        self.shutdown()
+        self.temp.cleanup()
+
+
+class Player:
+    def __init__(self, store, library, mpv=None):
+        self.store, self.library = store, library
+        self.mpv = mpv or Mpv()
+        self.lock = threading.RLock()
+        self.done = threading.Event()
+        self.queue, self.index = store.get("queue", [[], 0])
+        self.volume = store.settings()["server_volume"]
+        self.track = None
+        self.position = self.duration = 0
+        self.state = "stopped"
+        self.thread = threading.Thread(target=self.monitor, daemon=True)
+        self.thread.start()
+
+    def reason(self):
+        if os.getenv("ORA_SERVER_SPEAKER", "auto") == "off":
+            return "Server-Lautsprecher sind deaktiviert."
+        if not any(Path("/dev/snd").glob("pcmC*D*p")):
+            return "Keine Soundkarte im Container (/dev/snd nicht freigegeben)."
+        return None
+
+    def reset(self):
+        self.track = None
+        self.state = "stopped"
+        self.position = self.duration = 0
+
+    def load(self, index, position=0, paused=False):
+        tid = self.queue[index]
+        track = self.library.track(tid)
+        path = self.library.path(tid)
+        self.mpv.start()
+        self.mpv.command("set_property", "pause", True)
+        self.mpv.command("set_property", "volume", self.volume)
+        self.mpv.command("loadfile", str(path), "replace", wait_loaded=True)
+        if position:
+            self.mpv.command("seek", position / 1000, "absolute+exact")
+        self.mpv.command("set_property", "pause", paused)
+        self.index, self.track = index, track
+        self.state = "paused" if paused else "playing"
+        self.position, self.duration = position, track["duration_ms"]
+        self.store.put("queue", [self.queue, index])
+
+    def advance(self):
+        if self.index + 1 < len(self.queue):
+            self.load(self.index + 1)
+        else:
+            if self.mpv.alive():
+                self.mpv.command("stop")
+            self.reset()
+
+    def refresh(self):
+        if self.track is None:
+            return
+        if not self.mpv.alive():
+            self.load(self.index, self.position, self.state == "paused")
+        elif self.mpv.prop("idle-active"):
+            self.advance()
+        else:
+            self.state = "paused" if self.mpv.prop("pause") else "playing"
+            seconds = self.mpv.prop("time-pos")
+            if seconds is not None:
+                self.position = max(0, round(seconds * 1000))
+            seconds = self.mpv.prop("duration")
+            if seconds is not None:
+                self.duration = round(seconds * 1000)
+
+    def monitor(self):
+        while not self.done.wait(.25):
+            with self.lock:
+                try:
+                    self.refresh()
+                except (OSError, ValueError, Problem):
+                    self.mpv.shutdown()
+                    self.reset()
+
+    def snapshot(self):
+        reason = self.reason()
+        return dict(available=reason is None, reason=reason, state=self.state, track=self.track,
+                    position_ms=self.position, duration_ms=self.duration, volume=self.volume,
+                    queue=list(self.queue), index=self.index, updated_at=now())
+
+    def change_volume(self, value):
+        if self.mpv.alive():
+            self.mpv.command("set_property", "volume", value)
+        self.store.settings({"server_volume": value})
+        self.volume = value
+
+    def action(self, action=None, **body):
+        with self.lock:
+            if action and (reason := self.reason()):
+                raise unavailable(reason)
+            try:
+                self.refresh()
+                if action == "play":
+                    ids = body["track_ids"]
+                    index = body["start_index"]
+                    if not 0 <= index < len(ids):
+                        raise Problem(422, "INVALID_QUEUE", "Wähle einen gültigen Starttitel.")
+                    for tid in set(ids):
+                        self.library.path(tid)
+                    previous_queue, self.queue = self.queue, ids
+                    try:
+                        self.load(index, body["position_ms"])
+                    except Exception:
+                        self.queue = previous_queue
+                        raise
+                elif action == "volume":
+                    self.change_volume(body["volume"])
+                elif action == "stop" and self.track:
+                    self.mpv.command("stop")
+                    self.reset()
+                elif action in ("toggle", "resume") and self.track is None and self.queue:
+                    self.load(self.index)
+                elif action == "next" and self.queue:
+                    self.advance()
+                elif action == "previous" and self.queue:
+                    self.load(self.index if self.position > 3000 else max(0, self.index-1))
+                elif self.track and action == "seek":
+                    self.mpv.command("seek", body["position_ms"] / 1000, "absolute+exact")
+                    self.position = body["position_ms"]
+                elif self.track and action in ("toggle", "resume", "pause"):
+                    pause = action == "pause" or (action == "toggle" and self.state == "playing")
+                    self.mpv.command("set_property", "pause", pause)
+                    self.state = "paused" if pause else "playing"
+            except (OSError, ValueError):
+                self.mpv.shutdown()
+                self.reset()
+                if action:
+                    raise unavailable("Prüfe das ALSA-Gerät, die Zugriffsrechte und die Audiodatei.") from None
+            return self.snapshot()
+
+    def close(self):
+        self.done.set()
+        self.thread.join()
+        self.mpv.close()

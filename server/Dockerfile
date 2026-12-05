@@ -1,0 +1,16 @@
+FROM python:3.12.12-slim-bookworm
+LABEL org.opencontainers.image.title="ora-music" org.opencontainers.image.version="1.0.0"
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN apt-get update && apt-get install -y --no-install-recommends mpv libasound2 alsa-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 ora && useradd --uid 1000 --gid ora --groups audio --create-home ora \
+    && install -d -o ora -g ora -m 0700 /data
+WORKDIR /opt/ora-music
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app/ app/
+USER ora
+EXPOSE 8780
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8780/healthz',timeout=3).close()"]
+CMD ["python", "-m", "app"]

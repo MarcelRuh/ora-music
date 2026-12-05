@@ -1,0 +1,40 @@
+# Image vor dem Import auf dem ZimaOS-Host mit docker build -t ora-music-server:1.0.0 ./server bauen
+# oder ein für dessen Architektur gebautes Image mit docker load laden.
+# Datenordner mit Eigentümer 1000:1000 vorbereiten. Passwort vor dem Import ersetzen.
+name: ora-music
+services:
+  ora-music:
+    image: ora-music-server:1.0.0
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "8780:8780"
+    volumes:
+      - /DATA/Media/Music:/music:ro
+      - /DATA/AppData/ora-music:/data
+    environment:
+      ORA_ADMIN_USER: admin
+      ORA_ADMIN_PASSWORD: bitte-aendern
+      ORA_TRUSTED_PROXIES: ""
+      ORA_PUBLIC_URL: ""
+      ORA_SPOTIFY_CLIENT_ID: ""
+      ORA_SCAN_INTERVAL: "120"
+      ORA_SERVER_SPEAKER: auto
+      ORA_AUDIO_DEVICE: auto
+      TZ: Europe/Berlin
+    # Optionale gezielte Audio-Freigabe (Kartennummer und Audio-GID des Hosts anpassen):
+    # devices:
+    #   - /dev/snd/controlC1:/dev/snd/controlC1
+    #   - /dev/snd/pcmC1D0p:/dev/snd/pcmC1D0p
+    #   - /dev/snd/timer:/dev/snd/timer
+    # group_add: ["29"]
+x-casaos:
+  architectures: [amd64, arm64]
+  main: ora-music
+  title:
+    en_us: ora-music
+    de_de: ora-music
+  port_map: "8780"
+  scheme: http
+  index: /
+  category: Media

@@ -1,0 +1,188 @@
+# ora-music – Anleitung
+
+Kurzfassung in der [README](../README.md). Hier stehen die Details.
+
+## 1. Image bauen und bereitstellen
+
+Das Image wird lokal aus `server/Dockerfile` gebaut (Basis `python:3.12.12-slim-bookworm`, läuft als uid 1000, mit Healthcheck auf `/healthz`). Es gibt keine Registry, die Version steht im Tag.
+
+```sh
+sudo docker build -t ora-music-server:1.0.0 ./server     # oder: sudo docker compose build
+```
+
+Für eine neue Version das Tag erhöhen (`1.0.1`) und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
+
+**Auf einen anderen Host übertragen** (z. B. ZimaOS ohne Build-Werkzeuge):
+
+```sh
+# auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
+sudo docker save ora-music-server:1.0.0 | gzip > ora-music-server-1.0.0.tar.gz
+# auf dem Ziel
+sudo docker load -i ora-music-server-1.0.0.tar.gz
+```
+
+Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
+
+## 2. Docker Compose
+
+1. `cp .env.example .env` und dann anpassen:
+   - `ORA_MUSIC_HOST_DIR`: Musikordner, wird **read-only** eingebunden.
+   - `ORA_DATA_HOST_DIR`: Datenordner für SQLite, Cover-Cache und Schlüssel.
+   - `ORA_ADMIN_PASSWORD`: eigenes Passwort. Alternativ `ORA_ADMIN_PASSWORD_FILE` verwenden.
+   - `ORA_TRUSTED_PROXIES` und `ORA_PUBLIC_URL`: siehe Abschnitt 5.
+2. Den Datenordner für uid/gid 1000 anlegen (oder `PUID`/`PGID` anpassen):
+   `sudo install -d -o 1000 -g 1000 /DATA/AppData/ora-music`
+3. Starten mit `sudo docker compose up -d`. `sudo docker compose ps` muss `healthy` zeigen.
+4. Update: neues Image bauen, Tag in `.env` setzen, dann `sudo docker compose up -d`. Daten und Einstellungen bleiben in `ORA_DATA_HOST_DIR` erhalten.
+   **Nie `docker compose down -v`** verwenden.
+
+`.env` und `data/` stehen in `.gitignore`. Zugangsdaten gehören nicht ins Repository.
+
+## 3. Server-Lautsprecher (optional, Audio-Hardware)
+
+Ohne Soundkarte läuft alles außer der Server-Wiedergabe. Die App zeigt dann „Server-Lautsprecher nicht verfügbar: Keine Soundkarte im Container (/dev/snd nicht freigegeben).“
+
+Freigabe:
+
+```sh
+aplay -l                               # Karte/Gerät bestimmen, z. B. card 1, device 0
+stat -c %g /dev/snd/pcmC1D0p           # Gruppen-ID der Audio-Geräte -> ORA_AUDIO_GID in .env
+sudo docker compose -f compose.yaml -f compose.audio.yaml up -d
+sudo docker compose exec ora-music mpv --audio-device=help   # verfügbare Ausgänge
+```
+
+- Ist der Standardausgang falsch, `ORA_AUDIO_DEVICE` setzen, z. B. `alsa/plughw:CARD=PCH,DEV=0`.
+- Wer nur eine Karte freigeben will, ersetzt `/dev/snd` in `compose.audio.yaml` durch die drei auskommentierten Einzelknoten.
+- Belegt PulseAudio oder PipeWire die Karte auf dem Host, ist sie für den Container blockiert.
+
+Der Server spielt eigenständig mit mpv. App schließen oder Handy ausschalten beendet die Wiedergabe nicht. Wechselt man in der App auf „Dieses Gerät“, läuft der Server weiter, bis er dort pausiert wird.
+
+## 4. ZimaOS
+
+1. Das Image auf dem ZimaOS-Host bereitstellen (Abschnitt 1, per SSH `docker load` oder `docker build`). Die Importdatei nutzt `pull_policy: never` und lädt also nichts aus dem Internet.
+2. In `zimaos/ora-music.compose.yaml` die Werte anpassen:
+   - `ORA_ADMIN_PASSWORD`,
+   - die Pfade (Standard `/DATA/Media/Music` und `/DATA/AppData/ora-music`),
+   - bei Bedarf `ORA_TRUSTED_PROXIES` und `ORA_PUBLIC_URL`.
+3. Den Datenordner für 1000:1000 anlegen, siehe oben.
+4. Im ZimaOS-Dashboard **App Store → „+“ / Benutzerdefinierte App installieren → Import** wählen, die YAML-Datei laden und installieren.
+5. Für die Soundkarte den auskommentierten `devices`/`group_add`-Block in der YAML aktivieren.
+
+## 5. Nginx Proxy Manager (Domain + TLS)
+
+Beispiel: Domain `music.example.org`, ora-music läuft auf `192.168.1.20`, Port 8780. NPM erreicht den Server von `192.168.1.10`.
+
+**Proxy Host in NPM**
+
+| Feld | Wert |
+|---|---|
+| Domain Names | `music.example.org` |
+| Scheme | `http` |
+| Forward Hostname / IP | `192.168.1.20` |
+| Forward Port | `8780` |
+| Cache Assets | aus |
+| Block Common Exploits | an |
+| Websockets Support | nicht nötig |
+| SSL | Let's-Encrypt-Zertifikat, **Force SSL** an, HTTP/2 an |
+
+Optional unter *Advanced* für große FLAC-Dateien:
+
+```nginx
+proxy_buffering off;
+proxy_request_buffering off;
+```
+
+NPM reicht den `Range`-Header unverändert durch. Das Vorspulen funktioniert damit ohne Zusatzkonfiguration; der Server antwortet mit `206`.
+
+**In `.env`**
+
+```sh
+ORA_PUBLIC_URL=https://music.example.org
+ORA_TRUSTED_PROXIES=192.168.1.10
+```
+
+- `X-Forwarded-For` und `X-Forwarded-Proto` wertet der Server **nur** aus, wenn die Verbindung von diesen IPs kommt. Header anderer Absender werden ignoriert.
+- Läuft NPM auf demselben Docker-Host und zielt auf `192.168.1.20:8780`, kommt die Verbindung vom Gateway des ora-music-Netzes. Diese IP liefert:
+  `sudo docker network inspect ora-music_default -f '{{(index .IPAM.Config 0).Gateway}}'`
+- Eine falsche IP öffnet keine Lücke. Die Login-Sperre zählt Fehlversuche dann aber pro Proxy statt pro Gerät.
+
+Der Spotify-OAuth-Rücksprung läuft immer über `ORA_PUBLIC_URL + /api/spotify/callback`, also über die öffentliche HTTPS-Domain.
+
+## 6. Android-App und Android Auto
+
+**Installation**
+- Debug-APK `app-debug.apk` installieren (Paket `app.oramusic.debug`, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben.
+
+**Anmeldung**
+- Server-Adresse, Benutzername und Passwort eingeben.
+- Bei `http://` außerhalb privater Netze warnt die App. Unterwegs immer die HTTPS-Domain verwenden.
+
+**Wiedergabe**
+- Media3/ExoPlayer mit MediaLibraryService: Benachrichtigung, Sperrbildschirm, Bluetooth- und Lenkradtasten.
+- Bei einem Anruf oder einer Navigationsansage pausiert die App bzw. wird leiser (Audiofokus).
+- Bricht die Verbindung ab, erscheint ein Hinweis mit **„Fortsetzen“**. Die Wiedergabe geht dann an derselben Stelle weiter.
+
+**Android Auto**
+- Die App erscheint als Medien-App. Navigation: *Alben* → Album → Titel. Die Album-Warteschlange lässt sich per Lenkrad überspringen.
+- Angemeldet wird nur am Handy. Spotify-Inhalte zeigt ora-music im Auto bewusst nicht (siehe Abschnitt 7).
+- Sideload-Apps zeigt Android Auto erst, wenn in der Android-Auto-App die **Entwickleroptionen** aktiv sind (Version 10× antippen) und dort **„Unbekannte Quellen“** eingeschaltet ist.
+
+**Selbst bauen**
+
+```sh
+cd android
+ANDROID_HOME=$HOME/android-sdk ./gradlew assembleDebug testDebugUnitTest --no-daemon
+```
+
+## 7. Spotify (offizieller Weg)
+
+ora-music gibt **keinen Spotify-Ton** selbst aus. Die App steuert Spotify-Connect-Geräte über die offizielle **Web API** (Authorization Code + PKCE, ohne Client-Secret). Lokale Musik funktioniert ganz ohne Spotify-Konto.
+
+| Ort | Wer gibt den Ton aus? | Wo wird gesteuert? |
+|---|---|---|
+| Handy | Die offizielle Spotify-App auf dem Handy (oder ein anderes Connect-Gerät) | ora-music-Tab *Spotify* (Gerät wählen, Play/Pause/Skip) oder per **„Wechsel zur Spotify-App“** direkt dort |
+| Server | Nur ein **offizieller Spotify-Client oder Connect-Lautsprecher** am Server, angemeldet mit demselben Premium-Konto. Er erscheint dann in der Geräteliste, „Hier abspielen“ überträgt die Wiedergabe. Der Linux-Desktop-Client existiert (deb/snap), wird von Spotify aber „nicht aktiv unterstützt“. Ohne ihn ist der Server **kein** Spotify-Ziel. | ora-music-Tab *Spotify* |
+| Auto | Die Spotify-App auf dem Handy | Der **eigene Spotify-Eintrag** in Android Auto. ora-music zeigt im Auto keine Spotify-Inhalte. |
+
+**Gründe (Stand 12/2026)**
+- Das Web Playback SDK spielt nur in einem Browser als Connect-Gerät, braucht Premium und ist ohne Genehmigung nicht für kommerzielle Nutzung erlaubt.
+- Die Developer Policy verbietet Sprachsteuerung (III.3), die Integration mit Streams anderer Dienste (III.5) und das Mischen von Inhalten (III.7). Sie erlaubt nur Premium und private Nutzung (III.10, IV.1).
+- Deshalb bleibt Spotify in einem eigenen Tab und gelangt nicht in die Media-Session, nicht ins Auto und nicht in die Sprachsuche.
+- Die Transfer-API braucht Premium, den Scope `user-modify-playback-state` und genau eine `device_id`.
+- **Development Mode:**
+  - Der Owner braucht Premium.
+  - Höchstens 5 Nutzer, jeder muss im Dashboard unter *User Management* eingetragen sein; andere bekommen 403.
+  - Extended Quota gibt es seit 15.05.2025 nur für Organisationen.
+
+**Einrichtung**
+1. Auf <https://developer.spotify.com/dashboard> eine App anlegen (API: *Web API*).
+2. Als Redirect URI genau `https://music.example.org/api/spotify/callback` eintragen.
+3. Unter *User Management* das eigene Konto eintragen.
+4. Die Client-ID in `.env` als `ORA_SPOTIFY_CLIENT_ID` eintragen und den Container neu starten. Das Client-Secret wird nicht gebraucht.
+5. In der App im Tab *Spotify* auf **„Mit Spotify verbinden“** tippen und sich bei Spotify anmelden. Der Link führt über `ora-music://spotify` zurück in die App.
+6. Spotify auf dem Zielgerät öffnen, in ora-music das Gerät wählen und „Hier abspielen“ tippen.
+
+Quellen:
+- [Web Playback SDK](https://developer.spotify.com/documentation/web-playback-sdk)
+- [Developer Policy](https://developer.spotify.com/policy)
+- [Quota Modes](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)
+- [Extended Access 2025](https://developer.spotify.com/blog/2025-04-15-updating-the-criteria-for-web-api-extended-access)
+- [Transfer Playback](https://developer.spotify.com/documentation/web-api/reference/transfer-a-users-playback)
+- [Spotify für Linux](https://www.spotify.com/de/download/linux/)
+
+## 8. Sicherheit
+
+**Anmeldung**
+- Alle Endpunkte außer `/healthz`, `/api/info` und `/api/auth/login` verlangen ein Bearer-Token. Das gilt auch für Streams und die Fernsteuerung.
+- Cover-URLs für Android Auto sind HMAC-signiert (`sig`). Der Schlüssel liegt in `/data/cover.key`.
+- Login: nach 5 Fehlversuchen kommt 429.
+
+**Proxy-Header**
+- `X-Forwarded-*` gilt nur für Verbindungen von `ORA_TRUSTED_PROXIES`.
+
+**Geheimnisse**
+- Das Passwort steht nur in `.env` bzw. in einer Secret-Datei.
+- Spotify-Tokens liegen in `/data`.
+- In der App liegt das Token im Android-Keystore (EncryptedSharedPreferences) und ist vom Backup ausgeschlossen.
+- Die APK enthält keine Zugangsdaten.
+- Es gibt kein Access-Log, die Logs enthalten keine Tokens.
