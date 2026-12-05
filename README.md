@@ -1,6 +1,6 @@
 # ora-music
 
-Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver: abspielen über die **Server-Lautsprecher**, unterwegs streamen auf das **Handy** und in **Android Auto**. Spotify wird nur über die offizielle Web API **ferngesteuert**.
+Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver: abspielen über die **Server-Lautsprecher**, unterwegs streamen auf das **Handy** und in **Android Auto**. Spotify läuft in der **Web-Oberfläche direkt im Browser** (offizielles Web Playback SDK) und lässt sich in der App über die offizielle Web API fernsteuern.
 
 | Teil | Ort |
 |---|---|
@@ -44,7 +44,7 @@ Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITU
 Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und mit `ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD` anmelden.
 
 - **Web-Player:** Alben, Interpreten, Titel, Suche und Warteschlange. Abspielen wahlweise **im Browser** oder auf den **Server-Lautsprechern** (Umschalter unten rechts). Leertaste = Play/Pause, Wiedergabe wird nach dem Neuladen fortgesetzt.
-- **Spotify:** aktuelle Wiedergabe, Geräte wählen und fernsteuern.
+- **Spotify direkt im Browser** (ohne Spotify-App): Der Browser wird selbst zum Spotify-Gerät. Suche, eigene Playlists, Alben abspielen, Wiedergabe auf andere Geräte (Handy, Lautsprecher) übertragen. Braucht Premium, einen Desktop-Browser und https (oder `localhost`). Details: [Anleitung §7](docs/ANLEITUNG.md#7-spotify-offizieller-weg).
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, Spotify verbinden/trennen, Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden.
 
 Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten (meldet alle Geräte ab).

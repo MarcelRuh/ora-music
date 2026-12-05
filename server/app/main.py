@@ -30,10 +30,14 @@ class PasswordChange(BaseModel):
 
 
 WEB = Path(__file__).parent / "web"
-WEB_FILES = {"app.js": "text/javascript", "app.css": "text/css", "icon.svg": "image/svg+xml"}
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://i.scdn.co; "
-       "media-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; "
-       "frame-ancestors 'none'")
+WEB_FILES = {"app.js": "text/javascript", "app.css": "text/css", "icon.svg": "image/svg+xml",
+             "AtkinsonHyperlegible-Regular.woff2": "font/woff2", "AtkinsonHyperlegible-Bold.woff2": "font/woff2"}
+# Spotify Web Playback SDK: Skript und unsichtbarer iframe von sdk.scdn.co, Cover von i.scdn.co.
+CSP = ("default-src 'none'; script-src 'self' https://sdk.scdn.co; style-src 'self'; font-src 'self'; "
+       "img-src 'self' data: https://i.scdn.co https://*.scdn.co https://*.spotifycdn.com; "
+       "media-src 'self' blob:; frame-src https://sdk.scdn.co; "
+       "connect-src 'self' https://*.spotify.com wss://*.spotify.com https://*.scdn.co https://*.spotifycdn.com; "
+       "manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 SECURITY = {"Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY", "Cache-Control": "no-cache"}
 

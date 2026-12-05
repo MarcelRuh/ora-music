@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0F2A33">
+<meta name="theme-color" content="#1E1726">
 <meta name="referrer" content="no-referrer">
 <title>ora-music</title>
 <link rel="icon" href="/web/icon.svg" type="image/svg+xml">
@@ -22,6 +22,12 @@
   <symbol id="i-next-up" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 7h9M4 12h9M4 17h6M17 20V8M13.5 11.5 17 8l3.5 3.5"/></symbol>
   <symbol id="i-remove" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5v5a1 1 0 0 0 1 1h3l4.4 3.6a1 1 0 0 0 1.6-.78V5.68a1 1 0 0 0-1.6-.78L8 8.5H5a1 1 0 0 0-1 1z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M17 9a4.5 4.5 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-spotify" viewBox="0 0 24 24"><path d="M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 0 0 0-19zm4.36 13.7a.6.6 0 0 1-.82.2c-2.25-1.37-5.08-1.68-8.41-.92a.6.6 0 1 1-.27-1.16c3.65-.83 6.78-.47 9.3 1.06.28.17.37.54.2.82zm1.16-2.6a.74.74 0 0 1-1.02.25c-2.57-1.58-6.5-2.04-9.54-1.12a.74.74 0 1 1-.43-1.42c3.48-1.05 7.8-.54 10.75 1.27.35.21.46.67.24 1.02zm.1-2.7C14.54 9.07 9.46 8.9 6.52 9.8a.89.89 0 1 1-.52-1.7c3.37-1.02 8.98-.82 12.52 1.28a.89.89 0 0 1-.9 1.53z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 20 20"/></symbol>
+  <symbol id="i-album" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-artist" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4.5 20a7.5 7.5 0 0 1 15 0"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="10" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
   <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="2.5"/><path fill="none" stroke="currentColor" stroke-width="1" opacity=".5" d="M12 5.5a6.5 6.5 0 0 1 6.5 6.5M12 7.8a4.2 4.2 0 0 1 4.2 4.2"/></symbol>
 </svg>
 
@@ -44,17 +50,26 @@
   <aside class="side">
     <a class="wordmark" href="#/alben"><svg class="mark" aria-hidden="true"><use href="#i-disc"/></svg>ora-music</a>
     <nav class="nav" aria-label="Hauptnavigation">
-      <a href="#/alben" data-nav="alben album">Alben</a>
-      <a href="#/interpreten" data-nav="interpreten interpret">Interpreten</a>
-      <a href="#/titel" data-nav="titel">Titel</a>
-      <a href="#/warteschlange" data-nav="warteschlange">Warteschlange</a>
-      <a href="#/spotify" data-nav="spotify">Spotify</a>
-      <a href="#/verwaltung" data-nav="verwaltung">Verwaltung</a>
+      <p class="nav-group" id="nav-lib">Bibliothek</p>
+      <ul aria-labelledby="nav-lib">
+        <li><a href="#/alben" data-nav="alben album"><svg aria-hidden="true"><use href="#i-album"/></svg><span>Alben</span></a></li>
+        <li><a href="#/interpreten" data-nav="interpreten interpret"><svg aria-hidden="true"><use href="#i-artist"/></svg><span>Interpreten</span></a></li>
+        <li><a href="#/titel" data-nav="titel"><svg aria-hidden="true"><use href="#i-note"/></svg><span>Titel</span></a></li>
+      </ul>
+      <p class="nav-group" id="nav-listen">Hören</p>
+      <ul aria-labelledby="nav-listen">
+        <li><a href="#/warteschlange" data-nav="warteschlange"><svg aria-hidden="true"><use href="#i-queue"/></svg><span>Warteschlange</span></a></li>
+        <li><a href="#/spotify" data-nav="spotify"><svg aria-hidden="true"><use href="#i-spotify"/></svg><span>Spotify</span></a></li>
+      </ul>
+      <ul class="nav-end">
+        <li><a href="#/verwaltung" data-nav="verwaltung"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>Verwaltung</span></a></li>
+      </ul>
     </nav>
   </aside>
   <header class="top">
     <form id="search-form" class="search" role="search">
       <label class="sr" for="search">Bibliothek durchsuchen</label>
+      <svg class="search-icon" aria-hidden="true"><use href="#i-search"/></svg>
       <input id="search" type="search" placeholder="Titel, Interpret oder Album suchen" autocomplete="off" spellcheck="false">
     </form>
   </header>

@@ -92,6 +92,23 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
   2. Unten rechts „Server-Lautsprecher“ wählen und einen Titel anklicken: Der Ton kommt aus den Lautsprechern am Server.
   3. Browser schließen: Die Wiedergabe läuft weiter.
 
+## Ablauf 7: Spotify direkt im Browser und neues Design
+
+Getestet mit Playwright/Chromium (Desktop 1440×900, Tablet 900×1000, Handy 390×844). Die Spotify-Antworten waren simuliert, das SDK war absichtlich blockiert.
+
+- ✅ Neues Design „Nachtprogramm“: Schrift Atkinson Hyperlegible (OFL, lokal ausgeliefert), Fortschrittsbalken als Senderskala. Unter 980 px schmale Seitenleiste mit Symbolen, unter 760 px Tab-Leiste unten. Auf keiner Größe gibt es waagerechtes Scrollen.
+- ✅ Spotify-Seite:
+  - Hinweise für Einrichtung und „Neu verbinden“, Status des Browser-Players.
+  - Suche mit Verzögerung, Treffer für Titel, Alben und Playlists.
+  - Eigene Playlists, Geräteliste mit Übertragen, Konto.
+  - Kann das SDK nicht laden, steht der Grund im Klartext da. Keine Seitenfehler.
+- ✅ Unit-Tests: Scopes mit `streaming`, `needs_reconnect` bei alten Verbindungen, `/token` mit Refresh und 409 ohne Scope, Suche/Playlists-Mapping, `/play` mit URI-Prüfung (422), alle 32 Tests grün.
+- ⏳ **Echtes Konto** (Premium, Desktop-Browser, https):
+  1. Image aktualisieren, `https://<domain>/` öffnen und unter *Spotify* einmal **neu verbinden**.
+  2. Der Status zeigt „Bereit“. In der Spotify-App am Handy erscheint „ora-music (…)“ als Gerät.
+  3. Einen Titel suchen und anklicken: Der Ton kommt aus dem Browser. Pause, Weiter, Vorspulen und Lautstärke laufen über den Player unten.
+  4. Unter *Geräte* das Handy wählen: Die Wiedergabe wechselt dorthin.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh

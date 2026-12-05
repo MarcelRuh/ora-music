@@ -136,16 +136,25 @@ ANDROID_HOME=$HOME/android-sdk ./gradlew assembleDebug testDebugUnitTest --no-da
 
 ## 7. Spotify (offizieller Weg)
 
-ora-music gibt **keinen Spotify-Ton** selbst aus. Die App steuert Spotify-Connect-Geräte über die offizielle **Web API** (Authorization Code + PKCE, ohne Client-Secret). Lokale Musik funktioniert ganz ohne Spotify-Konto.
+Der Server gibt **keinen Spotify-Ton** selbst aus. Spotify läuft auf zwei offiziellen Wegen (Authorization Code + PKCE, ohne Client-Secret). Lokale Musik funktioniert ganz ohne Spotify-Konto.
+
+- **Web-Oberfläche:** Der Browser wird über das offizielle **Web Playback SDK** selbst zum Spotify-Gerät („ora-music (Browser auf System)“). Eine Spotify-App oder ein Launcher ist nicht nötig.
+- **Android-App:** steuert Spotify-Connect-Geräte über die **Web API**.
 
 | Ort | Wer gibt den Ton aus? | Wo wird gesteuert? |
 |---|---|---|
+| Browser (PC) | Der Browser selbst (Web Playback SDK) | Web-Oberfläche, Bereich *Spotify*: Suche, Playlists, Player unten |
 | Handy | Die offizielle Spotify-App auf dem Handy (oder ein anderes Connect-Gerät) | ora-music-Tab *Spotify* (Gerät wählen, Play/Pause/Skip) oder per **„Wechsel zur Spotify-App“** direkt dort |
 | Server | Nur ein **offizieller Spotify-Client oder Connect-Lautsprecher** am Server, angemeldet mit demselben Premium-Konto. Er erscheint dann in der Geräteliste, „Hier abspielen“ überträgt die Wiedergabe. Der Linux-Desktop-Client existiert (deb/snap), wird von Spotify aber „nicht aktiv unterstützt“. Ohne ihn ist der Server **kein** Spotify-Ziel. | ora-music-Tab *Spotify* |
 | Auto | Die Spotify-App auf dem Handy | Der **eigene Spotify-Eintrag** in Android Auto. ora-music zeigt im Auto keine Spotify-Inhalte. |
 
 **Gründe (Stand 12/2026)**
-- Das Web Playback SDK spielt nur in einem Browser als Connect-Gerät, braucht Premium und ist ohne Genehmigung nicht für kommerzielle Nutzung erlaubt.
+- **Web Playback SDK:**
+  - Es braucht Premium und einen Desktop-Browser mit Widevine (Chrome, Edge, Firefox, Safari).
+  - Die Seite muss über **https** laufen (z. B. hinter dem Nginx Proxy Manager) oder über `http://localhost`. Über `http://<LAN-IP>:8780` blockiert der Browser die Wiedergabe; dann bleibt das Steuern anderer Geräte.
+  - Mobile Browser werden nicht unterstützt; dort ist der Player nur Fernbedienung.
+  - Kommerzielle Nutzung ist ohne Genehmigung nicht erlaubt.
+- Im Development Mode liefert die Suche höchstens **10 Treffer** pro Art (Titel, Alben, Playlists).
 - Die Developer Policy verbietet Sprachsteuerung (III.3), die Integration mit Streams anderer Dienste (III.5) und das Mischen von Inhalten (III.7). Sie erlaubt nur Premium und private Nutzung (III.10, IV.1).
 - Deshalb bleibt Spotify in einem eigenen Tab und gelangt nicht in die Media-Session, nicht ins Auto und nicht in die Sprachsuche.
 - Die Transfer-API braucht Premium, den Scope `user-modify-playback-state` und genau eine `device_id`.
@@ -159,11 +168,14 @@ ora-music gibt **keinen Spotify-Ton** selbst aus. Die App steuert Spotify-Connec
 2. Als Redirect URI genau `https://music.example.org/api/spotify/callback` eintragen.
 3. Unter *User Management* das eigene Konto eintragen.
 4. Die Client-ID in `.env` als `ORA_SPOTIFY_CLIENT_ID` eintragen und den Container neu starten. Das Client-Secret wird nicht gebraucht.
-5. In der App im Tab *Spotify* auf **„Mit Spotify verbinden“** tippen und sich bei Spotify anmelden. Der Link führt über `ora-music://spotify` zurück in die App.
-6. Spotify auf dem Zielgerät öffnen, in ora-music das Gerät wählen und „Hier abspielen“ tippen.
+5. **Verbinden:** in der Web-Oberfläche unter *Spotify* bzw. *Verwaltung* oder in der App im Tab *Spotify* auf **„Mit Spotify verbinden“** und bei Spotify anmelden.
+   - Wer Spotify vor diesem Update verbunden hat, muss **einmal neu verbinden**, weil die Berechtigung `streaming` neu dazukommt. Die Oberfläche zeigt dann „Neu verbinden“.
+6. **Im Browser:** Titel, Album oder Playlist anklicken. Der Ton kommt direkt aus dem Browser. Mit **„Wiedergabe hierher holen“** übernimmt der Browser eine laufende Wiedergabe von einem anderen Gerät. Unter *Geräte* lässt sie sich wieder an Handy oder Lautsprecher abgeben.
+7. **In der App:** Spotify auf dem Zielgerät öffnen, in ora-music das Gerät wählen und „Hier abspielen“ tippen.
 
 Quellen:
 - [Web Playback SDK](https://developer.spotify.com/documentation/web-playback-sdk)
+- [Web-API-Änderungen Development Mode 2026](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide)
 - [Developer Policy](https://developer.spotify.com/policy)
 - [Quota Modes](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)
 - [Extended Access 2025](https://developer.spotify.com/blog/2025-04-15-updating-the-criteria-for-web-api-extended-access)
@@ -180,7 +192,7 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - **Dieser Browser** – der Titel wird in den Browser gestreamt (Vorspulen, Lautstärke, Warteschlange). Nach dem Neuladen geht es an derselben Stelle weiter.
    - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
    - Tastatur: Leertaste = Play/Pause.
-4. **Spotify:** zeigt die laufende Wiedergabe und steuert Spotify-Connect-Geräte (siehe Abschnitt 7).
+4. **Spotify:** spielt Spotify direkt im Browser ab. Dort gibt es Suche, die eigenen Playlists, die Geräteliste und „Wiedergabe hierher holen“. Der Player unten steuert dann Spotify und färbt sich grün (siehe Abschnitt 7).
 5. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
    - Server: Version, Server-Lautsprecher verfügbar ja/nein, Spotify eingerichtet ja/nein.
    - Bibliothek: Anzahl Titel/Alben, letzter Scan, Musikordner lesbar, **Bibliothek neu einlesen**.
@@ -195,7 +207,8 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 **Anmeldung**
 - Alle Endpunkte außer `/healthz`, `/api/info`, `/api/auth/login` und `/api/auth/session` verlangen eine Anmeldung: in der App ein Bearer-Token, im Browser das Sitzungs-Cookie. Das gilt auch für Streams und die Fernsteuerung.
 - Das Browser-Cookie `ora_session` ist HttpOnly und SameSite=Lax, hinter https zusätzlich `Secure`. Ändernde Anfragen aus dem Browser brauchen den Header `X-Ora-Web: 1` (Schutz vor CSRF).
-- Die Web-Oberfläche läuft mit strikter Content-Security-Policy (nur eigene Skripte, keine Inline-Skripte).
+- Die Web-Oberfläche läuft mit strikter Content-Security-Policy: nur eigene Skripte, keine Inline-Skripte. Ausnahme ist das offizielle Spotify-SDK von `sdk.scdn.co`; dazu sind Spotify-Cover und die Verbindungen zu `*.spotify.com` erlaubt.
+- Das Spotify-Zugriffstoken für den Browser gibt `/api/spotify/token` nur an angemeldete Sitzungen aus (ohne Cache, etwa 1 h gültig). Das Refresh-Token verlässt den Server nie.
 - Cover-URLs für Android Auto sind HMAC-signiert (`sig`). Der Schlüssel liegt in `/data/cover.key`.
 - Login: nach 5 Fehlversuchen kommt 429.
 

@@ -2,15 +2,16 @@ import base64
 import hashlib
 import ipaddress
 import os
+import re
 import secrets
 import threading
 import time
 from urllib.parse import urlencode, urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field, field_validator
 
 from .core import Problem
 
@@ -21,7 +22,11 @@ CONFIG_HINT = ("Setze ORA_SPOTIFY_CLIENT_ID und ORA_PUBLIC_URL. Trage die genaue
 CONNECT_HINT = "Verbinde dein Spotify-Konto erneut über die App oder die Weboberfläche."
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
-SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
+SCOPES = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
+          "streaming user-read-email user-read-private playlist-read-private playlist-read-collaborative")
+RECONNECT_HINT = ("Verbinde Spotify einmal neu, damit der Browser selbst abspielen darf "
+                  "(neue Berechtigung „streaming“).")
+URI = re.compile(r"^spotify:(track|album|playlist|artist|episode|show):[A-Za-z0-9]{1,64}$")
 
 
 def redirect_uri(base):
@@ -88,16 +93,17 @@ class Spotify:
         except httpx.RequestError:
             raise Problem(502, "SPOTIFY_UNREACHABLE", "Prüfe die Internetverbindung zum Spotify-Dienst.") from None
 
-    def exchange(self, fields, old_refresh=None):
+    def exchange(self, fields, old=None):
+        old = old or {}
         reply = self.send("POST", TOKEN_URL, data=dict(client_id=self.client_id, **fields))
         if not reply.is_success:
             error = mapped(reply)
-            if error.code == "SPOTIFY_NOT_CONNECTED" and old_refresh:
+            if error.code == "SPOTIFY_NOT_CONNECTED" and old:
                 self.store.put("spotify", None)
             raise error
         data = reply.json()
-        token = dict(access=data["access_token"], refresh=data.get("refresh_token") or old_refresh,
-                     expires=time.time() + data["expires_in"])
+        token = dict(access=data["access_token"], refresh=data.get("refresh_token") or old.get("refresh"),
+                     expires=time.time() + data["expires_in"], scope=data.get("scope") or old.get("scope", ""))
         self.store.put("spotify", token)
         return token
 
@@ -123,8 +129,7 @@ class Spotify:
                 raise Problem(409, "SPOTIFY_NOT_CONNECTED", CONNECT_HINT)
             for attempt in range(2):
                 if attempt or token["expires"] < time.time() + 30:
-                    token = self.exchange(dict(grant_type="refresh_token", refresh_token=token["refresh"]),
-                                          token["refresh"])
+                    token = self.refresh(token)
                 response = self.send(method, API + path, headers={"Authorization": "Bearer " + token["access"]},
                                      **kwargs)
                 if response.status_code != 401 or attempt:
@@ -133,14 +138,38 @@ class Spotify:
                 raise mapped(response)
             return response.json() if response.content else {}
 
+    def refresh(self, token):
+        return self.exchange(dict(grant_type="refresh_token", refresh_token=token["refresh"]), token)
+
+    def token(self):
+        """Gültiges Zugriffstoken für das Web Playback SDK im Browser."""
+        self.check()
+        with self.lock:
+            token = self.store.get("spotify")
+            if not token:
+                raise Problem(409, "SPOTIFY_NOT_CONNECTED", CONNECT_HINT)
+            if not self.streaming(token):
+                raise Problem(409, "SPOTIFY_RECONNECT_REQUIRED", RECONNECT_HINT)
+            if token["expires"] < time.time() + 60:
+                token = self.refresh(token)
+            return dict(access_token=token["access"], expires_in=max(0, int(token["expires"] - time.time())))
+
+    @staticmethod
+    def streaming(token):
+        return "streaming" in (token or {}).get("scope", "").split()
+
     def status(self):
         account = None
-        connected = bool(self.configured and self.store.get("spotify"))
+        token = self.store.get("spotify") if self.configured else None
+        connected = bool(token)
         if connected:
             profile = self.call("GET", "/me")
             account = {k: profile.get(k) for k in ("display_name", "product")}
-        return dict(configured=self.configured, connected=connected, redirect_uri=self.redirect,
-                    account=account, next_step=None if connected else CONNECT_HINT if self.configured else CONFIG_HINT)
+        streaming = connected and self.streaming(token)
+        step = (CONFIG_HINT if not self.configured else CONNECT_HINT if not connected
+                else RECONNECT_HINT if not streaming else None)
+        return dict(configured=self.configured, connected=connected, redirect_uri=self.redirect, account=account,
+                    streaming=streaming, needs_reconnect=connected and not streaming, next_step=step)
 
     def playback(self):
         data = self.call("GET", "/me/player")
@@ -157,8 +186,54 @@ class Spotify:
 
 
 class Transfer(BaseModel):
-    device_id: str = Field(min_length=1)
+    device_id: str = Field(min_length=1, max_length=128)
     play: bool = True
+
+
+class Play(BaseModel):
+    device_id: str | None = Field(default=None, min_length=1, max_length=128)
+    context_uri: str | None = None
+    uris: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    offset: int | None = Field(default=None, ge=0, le=10000)
+
+    @field_validator("context_uri")
+    @classmethod
+    def context(cls, value):
+        if value is not None and not URI.match(value):
+            raise ValueError("ungültige Spotify-URI")
+        return value
+
+    @field_validator("uris")
+    @classmethod
+    def tracks(cls, value):
+        if value is not None and not all(URI.match(u) and u.split(":")[1] in ("track", "episode") for u in value):
+            raise ValueError("ungültige Titel-URI")
+        return value
+
+
+def image(images):
+    images = [i for i in images or [] if i and i.get("url")]
+    if not images:
+        return None
+    return min(images, key=lambda i: abs((i.get("width") or 300) - 300))["url"]
+
+
+def track_item(t):
+    album = t.get("album") or {}
+    return dict(uri=t.get("uri"), name=t.get("name"), artists=[a.get("name") for a in t.get("artists") or []],
+                album=album.get("name"), image_url=image(album.get("images")), duration_ms=t.get("duration_ms") or 0)
+
+
+def album_item(a):
+    return dict(uri=a.get("uri"), name=a.get("name"), artists=[x.get("name") for x in a.get("artists") or []],
+                image_url=image(a.get("images")), year=(a.get("release_date") or "")[:4] or None,
+                total=a.get("total_tracks"))
+
+
+def playlist_item(p):
+    count = p.get("items") or p.get("tracks") or {}
+    return dict(uri=p.get("uri"), name=p.get("name"), owner=(p.get("owner") or {}).get("display_name"),
+                image_url=image(p.get("images")), total=count.get("total") if isinstance(count, dict) else None)
 
 
 def routes(auth):
@@ -183,7 +258,7 @@ def routes(auth):
                             '<p><a href="ora-music://spotify">In der App öffnen</a></p>'
                             '<p><a href="/#/spotify">Zurück zur Weboberfläche</a></p></main></html>',
                             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-                                     "Content-Security-Policy": "default-src 'none'; style-src 'self'; "
+                                     "Content-Security-Policy": "default-src 'none'; style-src 'self'; font-src 'self'; "
                                                                 "base-uri 'none'; frame-ancestors 'none'"})
 
     @private.post("/logout")
@@ -201,6 +276,39 @@ def routes(auth):
     @private.get("/playback")
     def playback(request: Request):
         return request.app.state.spotify.playback()
+
+    @private.get("/token")
+    def token(request: Request):
+        return JSONResponse(request.app.state.spotify.token(), headers={"Cache-Control": "no-store"})
+
+    @private.get("/search")
+    def search(request: Request, q: str = Query(min_length=1, max_length=200)):
+        data = request.app.state.spotify.call("GET", "/search", params=dict(q=q, type="track,album,playlist",
+                                                                            limit=10))
+        def items(key):
+            return [i for i in (data.get(key) or {}).get("items") or [] if i and i.get("uri")]
+        return dict(tracks=[track_item(t) for t in items("tracks")], albums=[album_item(a) for a in items("albums")],
+                    playlists=[playlist_item(p) for p in items("playlists")])
+
+    @private.get("/playlists")
+    def playlists(request: Request):
+        data = request.app.state.spotify.call("GET", "/me/playlists", params=dict(limit=50))
+        return {"items": [playlist_item(p) for p in data.get("items") or [] if p and p.get("uri")]}
+
+    @private.post("/play")
+    def play(body: Play, request: Request):
+        payload = {}
+        if body.context_uri:
+            payload["context_uri"] = body.context_uri
+            if body.offset is not None:
+                payload["offset"] = {"position": body.offset}
+        elif body.uris:
+            payload["uris"] = body.uris
+            if body.offset is not None and body.offset < len(body.uris):
+                payload["offset"] = {"position": body.offset}
+        params = {"device_id": body.device_id} if body.device_id else None
+        request.app.state.spotify.call("PUT", "/me/player/play", params=params, json=payload or None)
+        return Response(status_code=204)
 
     @private.post("/transfer")
     def transfer(body: Transfer, request: Request):

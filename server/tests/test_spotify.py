@@ -87,3 +87,49 @@ def test_connect_and_control(client, auth, remote):
     r = client.get("/api/spotify/playback", headers=auth)
     # 409 statt 401: die App darf deswegen nicht von ora-music abmelden
     assert r.status_code == 409 and r.json()["code"] == "SPOTIFY_NOT_CONNECTED"
+
+
+def test_web_playback(client, auth, remote):
+    import json
+    s, use = remote
+    seen = {}
+    def handle(req):
+        path = req.url.path
+        if path == "/api/token":
+            return httpx.Response(200, json=dict(access_token="fresh", expires_in=3600, scope="streaming"))
+        if path == "/v1/search":
+            seen["search"] = dict(req.url.params)
+            return httpx.Response(200, json={
+                "tracks": {"items": [None, {"uri": "spotify:track:abc", "name": "Lied", "duration_ms": 1000,
+                                            "artists": [{"name": "Band"}],
+                                            "album": {"name": "Platte", "images": [{"url": "https://i.scdn.co/x",
+                                                                                    "width": 640}]}}]},
+                "albums": {"items": [{"uri": "spotify:album:def", "name": "Platte", "release_date": "2001-02-03",
+                                      "artists": [{"name": "Band"}], "images": [], "total_tracks": 9}]},
+                "playlists": {"items": [None, {"uri": "spotify:playlist:ghi", "name": "Liste",
+                                               "owner": {"display_name": "Ich"}, "items": {"total": 4}}]}})
+        if path == "/v1/me/playlists":
+            return httpx.Response(200, json={"items": [{"uri": "spotify:playlist:ghi", "name": "Liste",
+                                                        "tracks": {"total": 7}, "images": None}]})
+        if path == "/v1/me/player/play":
+            seen["play"] = (dict(req.url.params), json.loads(req.content) if req.content else None)
+        return httpx.Response(204)
+    use(handle)
+    # alte Verbindung ohne streaming-Recht: neu verbinden nötig
+    s.store.put("spotify", dict(access="old", refresh="r", expires=time.time() + 3600, scope="user-read-playback-state"))
+    r = client.get("/api/spotify/token", headers=auth)
+    assert r.status_code == 409 and r.json()["code"] == "SPOTIFY_RECONNECT_REQUIRED"
+    s.store.put("spotify", dict(access="old", refresh="r", expires=time.time() + 10, scope="streaming user-read-email"))
+    r = client.get("/api/spotify/token", headers=auth)
+    assert r.status_code == 200 and r.json()["access_token"] == "fresh" and r.headers["cache-control"] == "no-store"
+    found = client.get("/api/spotify/search", headers=auth, params={"q": "lied"}).json()
+    assert seen["search"]["limit"] == "10"
+    assert found["tracks"] == [dict(uri="spotify:track:abc", name="Lied", artists=["Band"], album="Platte",
+                                    image_url="https://i.scdn.co/x", duration_ms=1000)]
+    assert found["albums"][0]["year"] == "2001" and found["playlists"][0]["total"] == 4
+    assert client.get("/api/spotify/playlists", headers=auth).json()["items"][0]["total"] == 7
+    body = {"device_id": "web", "context_uri": "spotify:playlist:ghi", "offset": 2}
+    assert client.post("/api/spotify/play", headers=auth, json=body).status_code == 204
+    assert seen["play"] == ({"device_id": "web"}, {"context_uri": "spotify:playlist:ghi", "offset": {"position": 2}})
+    for bad in ({"context_uri": "https://evil"}, {"uris": ["spotify:album:x"]}, {"uris": []}):
+        assert client.post("/api/spotify/play", headers=auth, json=bad).status_code == 422

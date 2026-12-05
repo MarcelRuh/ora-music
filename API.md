@@ -97,15 +97,20 @@ Lautstärke, Queue, Index werden in der DB gespeichert (nach Neustart: Zustand `
 | GET | `/api/settings` | `{"server_volume":70,"scan_interval":120, …}` |
 | PUT | `/api/settings` | Teil-Objekt → komplettes Objekt (persistiert in SQLite) |
 
-## Spotify (offizielle Web API, Authorization Code + PKCE, nur Steuerung)
+## Spotify (offizielle Web API + Web Playback SDK, Authorization Code + PKCE)
 Konfiguration: `ORA_SPOTIFY_CLIENT_ID` (kein Secret nötig), `ORA_PUBLIC_URL` (z. B. `https://music.example.de`).
 Redirect-URI = `ORA_PUBLIC_URL + "/api/spotify/callback"` (muss exakt im Spotify-Dashboard eingetragen sein).
-Scopes: `user-read-playback-state user-modify-playback-state user-read-currently-playing`.
+Scopes: `user-read-playback-state user-modify-playback-state user-read-currently-playing streaming user-read-email user-read-private playlist-read-private playlist-read-collaborative`.
+Verbindungen von vor dem Update haben `streaming` noch nicht → `status.needs_reconnect:true`, einmal neu verbinden.
 Tokens (access/refresh) nur in der DB, nie im Log.
 
 | Methode | Pfad | Antwort |
 |---|---|---|
-| GET | `/api/spotify/status` | `{"configured":bool,"connected":bool,"redirect_uri":str\|null,"account":{"display_name","product"}\|null,"next_step":str\|null}` |
+| GET | `/api/spotify/status` | `{"configured":bool,"connected":bool,"streaming":bool,"needs_reconnect":bool,"redirect_uri":str\|null,"account":{"display_name","product"}\|null,"next_step":str\|null}` |
+| GET | `/api/spotify/token` | `{"access_token","expires_in"}` für das Web Playback SDK im Browser (`Cache-Control: no-store`, wird bei Bedarf erneuert); 409 `SPOTIFY_RECONNECT_REQUIRED` ohne Scope `streaming` |
+| GET | `/api/spotify/search?q=` | `{"tracks":[{"uri","name","artists","album","image_url","duration_ms"}],"albums":[{"uri","name","artists","image_url","year","total"}],"playlists":[{"uri","name","owner","image_url","total"}]}` (je höchstens 10, Development Mode) |
+| GET | `/api/spotify/playlists` | `{"items":[{"uri","name","owner","image_url","total"}]}` (eigene und gefolgte, max. 50) |
+| POST | `/api/spotify/play` | Body `{"device_id"?, "context_uri"?, "uris"?, "offset"?}` → 204. `context_uri` = `spotify:album:…`/`spotify:playlist:…`, `uris` = Titel-URIs (max. 100); ungültige URIs → 422 |
 | POST | `/api/spotify/login` | `{"authorize_url":"https://accounts.spotify.com/authorize?…"}` (state+verifier serverseitig, 10 min gültig) |
 | GET | `/api/spotify/callback?code&state` | HTML-Seite (deutsch) „Spotify verbunden – zurück zur App“ mit Link `ora-music://spotify` |
 | POST | `/api/spotify/logout` | 204 |
