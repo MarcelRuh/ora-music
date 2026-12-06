@@ -16,6 +16,7 @@ services:
     environment:
       ORA_ADMIN_USER: admin
       ORA_ADMIN_PASSWORD: bitte-aendern
+      # Öffentlich über Nginx Proxy Manager: IP, von der NPM ankommt (siehe docs/ANLEITUNG.md, Abschnitt 5)
       ORA_TRUSTED_PROXIES: ""
       ORA_SCAN_INTERVAL: "120"
       ORA_SERVER_SPEAKER: auto
