@@ -43,3 +43,4 @@ x-casaos:
   scheme: http
   index: /
   category: Media
+  icon: https://raw.githubusercontent.com/MarcelRuh/ora-music/main/server/app/web/icon-512.png
