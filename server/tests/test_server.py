@@ -152,8 +152,8 @@ def test_web_pages(client):
     assert "script-src 'self'" in page.headers["content-security-policy"]
     assert page.headers["x-frame-options"] == "DENY" and "/web/app.js" in page.text
     csp = page.headers["content-security-policy"]
-    assert "frame-src https://open.spotify.com;" in csp and "frame-ancestors 'none'" in csp
-    assert 'href="#/spotify"' in page.text and 'id="spotify-pane"' in page.text
+    assert "frame-src" not in csp and "frame-ancestors 'none'" in csp
+    assert 'href="#/spotify"' in page.text and "spotify-pane" not in page.text
     script = client.get("/web/app.js")
     assert script.status_code == 200 and "javascript" in script.headers["content-type"]
     assert client.get("/web/app.css").headers["content-type"].startswith("text/css")

@@ -155,10 +155,12 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - Tastatur: Leertaste = Play/Pause.
 4. **Ordneransicht:** Startseite des Web-Players. Die Pfadleiste („Musik › Remix1 › …“) führt zurück nach oben, Unterordner erscheinen als Kacheln (mit dem Cover des ersten Titels, sonst mit Ordnersymbol), darunter die Titel. **Ordner abspielen** spielt alle Titel direkt in diesem Ordner; ein angeklickter Titel startet den Ordner ab dieser Stelle.
 5. **Spotify** (Menüpunkt *Spotify*):
-   - Link aus Spotify kopieren („Teilen“ → „Link kopieren“), einfügen, optional einen Namen vergeben, **Abspielen**. Der offizielle Spotify-Player erscheint direkt auf der Seite – kein neuer Tab, keine API, keine Client-ID.
-   - Erkannt werden Titel, Alben, Playlists, Interpreten, Podcasts und Folgen (`https://open.spotify.com/…`, auch mit `intl-de/`, sowie `spotify:`-URIs). Kurzlinks `spotify.link/…` erst im Browser öffnen und die lange Adresse kopieren.
-   - Gespeicherte Links stehen rechts und bleiben in diesem Browser. Der Player läuft weiter, wenn man zu Ordnern oder Alben wechselt; lokale Musik und Spotify pausieren sich gegenseitig beim Start.
-   - Grenzen (von Spotify vorgegeben): volle Titel nur, wenn man im selben Browser bei open.spotify.com angemeldet ist, sonst 30-Sekunden-Vorschau. Suchen geht im eingebetteten Player nicht – dafür die App oder open.spotify.com nutzen.
+   - Ein Klick öffnet den echten Spotify-Webplayer (open.spotify.com) in einem eigenen, schlanken App-Fenster – alles wie gewohnt: Suche, Bibliothek, Startseite, Songtexte, Warteschlange, Geräte. Keine API, keine Client-ID.
+   - Ist das Fenster schon offen, holt ein weiterer Klick (oder **Spotify zeigen**) es nach vorne – auch nach einem Neuladen von ORA Music öffnet sich kein zweites Fenster.
+   - Beim ersten Mal im Fenster bei Spotify anmelden; der Browser merkt sich das. Volle Titel mit Spotify Premium.
+   - Blockiert der Browser das Fenster, Pop-ups für die ORA-Music-Adresse erlauben und erneut klicken. Auf dem Handy öffnet sich statt eines Fensters ein neuer Tab.
+   - Tipp: In Chrome oder Edge im Spotify-Fenster „App installieren“ wählen – dann läuft Spotify wie ein eigenes Programm.
+   - Lokale Musik und Spotify laufen getrennt; vor dem Wechsel das jeweils andere pausieren. Einbetten in die Seite selbst verbietet Spotify (`frame-ancestors`).
 6. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
    - Server: Version, Server-Lautsprecher verfügbar ja/nein.
    - Bibliothek: Anzahl Titel/Alben, letzter Scan, Musikordner lesbar, **Bibliothek neu einlesen**.
@@ -172,7 +174,7 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 **Anmeldung**
 - Alle Endpunkte außer `/healthz`, `/api/info`, `/api/auth/login` und `/api/auth/session` verlangen eine Anmeldung: in der App ein Bearer-Token, im Browser das Sitzungs-Cookie. Das gilt auch für Streams und die Fernsteuerung.
 - Das Browser-Cookie `ora_session` ist HttpOnly und SameSite=Lax, hinter https zusätzlich `Secure`. Ändernde Anfragen aus dem Browser brauchen den Header `X-Ora-Web: 1` (Schutz vor CSRF).
-- Die Web-Oberfläche läuft mit strikter Content-Security-Policy: nur eigene Quellen (`'self'`), keine Inline-Skripte, keine externen Schriften oder CDNs. Einzige Ausnahme ist `frame-src https://open.spotify.com` für den eingebetteten Spotify-Player; fremde Seiten dürfen ORA Music weiterhin nicht einbetten (`frame-ancestors 'none'`).
+- Die Web-Oberfläche läuft mit strikter Content-Security-Policy: nur eigene Quellen (`'self'`), keine Inline-Skripte, keine externen Schriften oder CDNs. Fremde Seiten dürfen ORA Music nicht einbetten (`frame-ancestors 'none'`). Spotify läuft in einem eigenen Fenster und braucht deshalb keine Ausnahme.
 - Cover-URLs für Android Auto sind HMAC-signiert (`sig`). Der Schlüssel liegt in `/data/cover.key`.
 - Login: nach 5 Fehlversuchen kommt 429.
 

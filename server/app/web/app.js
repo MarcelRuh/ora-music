@@ -1037,145 +1037,88 @@
     ];
   }
 
-  /* ---------- Spotify (offizieller Embed-Player, ohne API) ---------- */
+  /* ---------- Spotify (echter Webplayer im eigenen App-Fenster, ohne API) ----------
+     open.spotify.com verbietet das Einbetten (CSP frame-ancestors). Deshalb läuft der volle Webplayer
+     in einem schlanken Fenster neben ORA Music: Suche, Bibliothek, Songtexte, Geräte – alles wie gewohnt. */
 
-  const SPOTIFY_KEY = 'ora.spotify';
-  const SPOTIFY_TYPES = { track: 'Titel', album: 'Album', playlist: 'Playlist', artist: 'Interpret', episode: 'Folge', show: 'Podcast' };
-  const SPOTIFY_DEFAULT = [{ type: 'playlist', id: '37i9dQZF1DXcBWIGoYBM5M', name: 'Today’s Top Hits' }];
-  const spotifyPane = $('#spotify-pane');
-  let spotifyFrame = null;
-  let spotifyList = null;
+  const SPOTIFY_URL = 'https://open.spotify.com/intl-de/';
+  const SPOTIFY_WIN = 'ora-spotify';
+  let spotifyWin = null;
 
-  /* Nimmt Links wie https://open.spotify.com/intl-de/track/<id>?si=…, …/embed/…, spotify:track:<id> */
-  function parseSpotify(input) {
-    const text = (input || '').trim();
-    let m = /^spotify:(?:user:[^:]+:)?(track|album|playlist|artist|episode|show):([A-Za-z0-9]{22})$/.exec(text);
-    if (m) return { type: m[1], id: m[2] };
-    let url;
-    try { url = new URL(text); } catch { return null; }
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    if (url.hostname !== 'open.spotify.com' && url.hostname !== 'play.spotify.com') return null;
-    m = /^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?(?:embed\/)?(?:user\/[^/]+\/)?(track|album|playlist|artist|episode|show)\/([A-Za-z0-9]{22})\/?$/i.exec(url.pathname);
-    return m ? { type: m[1].toLowerCase(), id: m[2] } : null;
+  function spotifyOpen() {
+    try { return !!spotifyWin && !spotifyWin.closed; } catch { return false; }
   }
 
-  function loadSpotify() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(SPOTIFY_KEY) || 'null');
-      if (saved && Array.isArray(saved.items)) {
-        const items = saved.items.filter((it) => it && SPOTIFY_TYPES[it.type] && /^[A-Za-z0-9]{22}$/.test(it.id))
-          .map((it) => ({ type: it.type, id: it.id, name: String(it.name || '').slice(0, 80) }));
-        return { items, current: Number.isInteger(saved.current) ? saved.current : 0 };
-      }
-    } catch { /* kaputter Speicher */ }
-    return { items: SPOTIFY_DEFAULT.slice(), current: 0 };
-  }
-  const SP = loadSpotify();
-  function saveSpotify() {
-    try { localStorage.setItem(SPOTIFY_KEY, JSON.stringify(SP)); } catch { /* voll oder gesperrt */ }
-  }
-
-  function spotifySrc(item) {
-    return `https://open.spotify.com/embed/${item.type}/${item.id}?utm_source=oramusic&theme=0`;
-  }
-
-  function spotifyLabel(item) {
-    return item.name || `${SPOTIFY_TYPES[item.type]} ${item.id.slice(0, 6)}…`;
+  /* Muss direkt aus einem Klick heraus laufen, sonst blockt der Browser das Fenster.
+     Ergebnis: 'open' (neu geöffnet), 'focus' (vorhandenes Fenster nach vorne) oder 'blocked'. */
+  function openSpotifyWindow() {
+    if (spotifyOpen()) { spotifyWin.focus(); return 'focus'; }
+    const sw = screen.availWidth || 1280, sh = screen.availHeight || 860;
+    const width = Math.min(1280, Math.max(420, sw - 80));
+    const height = Math.min(860, Math.max(560, sh - 80));
+    const left = Math.max(0, Math.round((sw - width) / 2));
+    const top = Math.max(0, Math.round((sh - height) / 2));
+    /* Leere Adresse: ein schon offenes Fenster gleichen Namens wird nur zurückgegeben, nicht neu geladen */
+    const w = window.open('', SPOTIFY_WIN, `popup,width=${width},height=${height},left=${left},top=${top}`);
+    if (!w) return 'blocked';
+    let fresh;
+    try { fresh = w.location.href === 'about:blank'; } catch { fresh = false; }
+    spotifyWin = w;
+    /* Die Fensterbeziehung (opener) bleibt bewusst bestehen: Nur so findet ORA Music das Fenster
+       auch nach einem Neuladen wieder, statt ein zweites zu öffnen. */
+    if (fresh) w.location.replace(SPOTIFY_URL);
+    w.focus();
+    return fresh ? 'open' : 'focus';
   }
 
-  function playSpotify(index, { quiet = false } = {}) {
-    const item = SP.items[index];
-    if (!item) return;
-    SP.current = index;
-    saveSpotify();
-    if (!quiet && !audio.paused) audio.pause();
-    const src = spotifySrc(item);
-    if (spotifyFrame.getAttribute('src') !== src) spotifyFrame.setAttribute('src', src);
-    spotifyFrame.title = `Spotify: ${spotifyLabel(item)}`;
-    spotifyFrame.classList.toggle('compact', item.type === 'track' || item.type === 'episode');
-    renderSpotifyList();
+  let spotifyBlocked = false;
+
+  function viewSpotify() {
+    const label = h('span');
+    const openBtn = button('', () => { spotifyBlocked = openSpotifyWindow() === 'blocked'; update(); }, { primary: true, iconName: 'spotify' });
+    openBtn.append(label);
+    const status = h('p', { class: 'lamp sp-status', role: 'status' });
+    function update() {
+      const on = spotifyOpen();
+      if (on) spotifyBlocked = false;
+      label.textContent = on ? 'Spotify zeigen' : 'Spotify öffnen';
+      status.className = `lamp sp-status${on ? ' on' : spotifyBlocked ? ' warn' : ''}`;
+      status.textContent = spotifyBlocked
+        ? 'Der Browser hat das Fenster blockiert. Pop-ups für diese Seite erlauben und erneut klicken.'
+        : on ? 'Spotify-Fenster ist offen.' : 'Spotify-Fenster ist geschlossen.';
+    }
+    update();
+    viewTimer = setInterval(update, 1000);
+    return [
+      head('Spotify', 'Der echte Spotify-Webplayer in einem eigenen App-Fenster – mit Suche, Bibliothek, Startseite, Songtexten und Geräteauswahl.'),
+      h('div', { class: 'panel sp-hero' },
+        h('div', { class: 'sp-mark', 'aria-hidden': 'true' }, icon('spotify')),
+        h('div', { class: 'sp-body' },
+          h('h2', { text: 'Spotify Web' }),
+          h('p', { class: 'sub', text: 'Ein Klick auf „Spotify“ im Menü öffnet das Fenster sofort. Ist es schon offen, holt ein weiterer Klick es nach vorne.' }),
+          h('div', { class: 'sp-actions' }, openBtn, status))),
+      h('div', { class: 'panels sp-tips' },
+        h('section', { class: 'panel' }, h('h2', { text: 'Anmelden' }),
+          h('p', { class: 'note', text: 'Beim ersten Mal im Spotify-Fenster mit deinem Spotify-Konto anmelden. Der Browser merkt sich die Anmeldung – ORA Music sieht davon nichts.' })),
+        h('section', { class: 'panel' }, h('h2', { text: 'Wiedergabe' }),
+          h('p', { class: 'note', text: 'Ganze Titel gibt es mit Spotify Premium, sonst Vorschauen und Werbung. Lokale Musik und Spotify laufen getrennt – vorher eins von beiden pausieren.' })),
+        h('section', { class: 'panel' }, h('h2', { text: 'Als App' }),
+          h('p', { class: 'note', text: 'In Chrome oder Edge im Spotify-Fenster „App installieren“ wählen – dann startet Spotify wie ein eigenes Programm. In der Android-App ist Spotify ein eigener Tab.' }))),
+    ];
   }
 
-  function renderSpotifyList() {
-    const rows = SP.items.map((item, i) => {
-      const active = i === SP.current;
-      const pick = h('button', { class: 'sp-pick', type: 'button', 'aria-current': active ? 'true' : null, onclick: () => playSpotify(i) },
-        h('span', { class: 'sp-type', text: SPOTIFY_TYPES[item.type] }),
-        h('span', { class: 'sp-name', text: spotifyLabel(item) }));
-      const remove = h('button', { class: 'mini sp-remove', type: 'button', 'aria-label': `${spotifyLabel(item)} entfernen`, title: 'Entfernen',
-        onclick: () => {
-          SP.items.splice(i, 1);
-          if (SP.current >= i && SP.current > 0) SP.current--;
-          saveSpotify();
-          if (!SP.items.length) spotifyFrame.removeAttribute('src');
-          else if (active) playSpotify(Math.min(SP.current, SP.items.length - 1), { quiet: true });
-          renderSpotifyList();
-        } }, icon('remove'));
-      return h('li', { class: active ? 'active' : null }, pick, remove);
-    });
-    spotifyList.replaceChildren(...(rows.length ? rows : [h('li', { class: 'empty', text: 'Noch nichts gespeichert. Füge oben einen Spotify-Link ein.' })]));
-  }
-
-  function buildSpotify() {
-    spotifyFrame = h('iframe', {
-      class: 'sp-frame', title: 'Spotify', loading: 'lazy', referrerpolicy: 'strict-origin-when-cross-origin',
-      allow: 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture',
-    });
-    const linkInput = h('input', { id: 'sp-link', type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false',
-      placeholder: 'https://open.spotify.com/intl-de/playlist/…' });
-    const nameInput = h('input', { id: 'sp-name', type: 'text', autocomplete: 'off', maxlength: '80', placeholder: 'optional, z. B. Lieblingsmix' });
-    const error = h('p', { class: 'form-error', role: 'alert' });
-    const form = h('form', { class: 'sp-form', novalidate: true },
-      h('div', { class: 'sp-field' }, h('label', { for: 'sp-link', text: 'Spotify-Link einfügen' }), linkInput),
-      h('div', { class: 'sp-field sp-field-name' }, h('label', { for: 'sp-name', text: 'Name' }), nameInput),
-      h('button', { class: 'button primary', type: 'submit' }, icon('play'), 'Abspielen'));
-    form.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      const parsed = parseSpotify(linkInput.value);
-      if (!parsed) {
-        error.textContent = /spotify\.link|spoti\.fi/.test(linkInput.value)
-          ? 'Kurzlinks (spotify.link) gehen nicht. Öffne den Link einmal und kopiere die open.spotify.com-Adresse.'
-          : 'Das ist kein Spotify-Link für Titel, Album, Playlist, Interpret, Folge oder Podcast.';
-        linkInput.focus();
-        return;
-      }
-      error.textContent = '';
-      let index = SP.items.findIndex((it) => it.type === parsed.type && it.id === parsed.id);
-      const name = nameInput.value.trim().slice(0, 80);
-      if (index < 0) { SP.items.unshift({ ...parsed, name }); index = 0; if (SP.current >= 0) SP.current++; }
-      else if (name) SP.items[index].name = name;
-      linkInput.value = nameInput.value = '';
-      playSpotify(index);
-    });
-    spotifyList = h('ul', { class: 'sp-list', 'aria-label': 'Gespeicherte Spotify-Inhalte' });
-    spotifyPane.replaceChildren(
-      head('Spotify', 'Der offizielle Spotify-Player, direkt in ORA Music. Link aus Spotify kopieren (Teilen → Link kopieren), hier einfügen, fertig.'),
-      form, error,
-      h('div', { class: 'sp-layout' },
-        h('div', { class: 'sp-stage' }, spotifyFrame),
-        h('aside', { class: 'sp-side' }, h('h2', { text: 'Gespeichert' }), spotifyList)),
-      h('p', { class: 'note', text: 'Ganze Titel hörst du, wenn du in diesem Browser bei open.spotify.com angemeldet bist (Premium). Sonst spielt Spotify 30-Sekunden-Vorschauen. Suche und Neuerscheinungen gibt es im vollen Spotify-Webplayer der Android-App.' }));
-    renderSpotifyList();
-    if (SP.items.length) playSpotify(Math.min(Math.max(SP.current, 0), SP.items.length - 1), { quiet: true });
-  }
-
-  function showSpotify(on) {
-    if (on && !spotifyFrame) buildSpotify();
-    spotifyPane.hidden = !on;
-    view.hidden = on;
-  }
-
-  function stopSpotify() {
-    if (spotifyFrame) spotifyFrame.removeAttribute('src');
-    spotifyPane.hidden = true;
-    view.hidden = false;
-  }
+  /* Menüpunkt: Fenster gleich beim Klick öffnen (sonst blockiert der Browser), die Seite erscheint trotzdem */
+  document.addEventListener('click', (e) => {
+    const link = e.target instanceof Element ? e.target.closest('a[data-nav="spotify"]') : null;
+    if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    spotifyBlocked = openSpotifyWindow() === 'blocked';
+  });
 
   /* ---------- Router ---------- */
 
   const ROUTES = {
     alben: viewAlbums, album: viewAlbum, interpreten: viewArtists, interpret: viewArtist, titel: viewTracks, ordner: viewFolders,
-    suche: viewSearch, warteschlange: viewQueue, verwaltung: viewAdmin, spotify: null,
+    suche: viewSearch, warteschlange: viewQueue, verwaltung: viewAdmin, spotify: viewSpotify,
   };
   let routeToken = 0;
   let currentRoute = '';
@@ -1203,11 +1146,6 @@
     }
     if (name !== 'suche') $('#search').value = '';
     const token = ++routeToken;
-    showSpotify(name === 'spotify');
-    if (name === 'spotify') {
-      if (focus) spotifyPane.focus({ preventScroll: true });
-      return;
-    }
     view.replaceChildren(h('p', { class: 'loading', text: 'Lade …' }));
     try {
       const content = await ROUTES[name](arg);
@@ -1256,7 +1194,6 @@
     clearInterval(viewTimer);
     pollTimer = viewTimer = null;
     audio.pause();
-    stopSpotify();
     $('#shell').hidden = true;
     $('#login').hidden = false;
     $('#login-pass').value = '';

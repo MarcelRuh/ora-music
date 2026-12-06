@@ -46,7 +46,7 @@ Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und 
 
 - **Ordner (Startseite):** Die Musik so, wie sie auf der Platte liegt – Pfadleiste, Unterordner als Kacheln, Titel darunter. „Ordner abspielen“ spielt alle Titel des Ordners der Reihe nach; Titel ohne Tags erscheinen mit ihrem Dateinamen.
 - **Web-Player:** zusätzlich Alben, Interpreten, Titel, Suche und Warteschlange. Abspielen wahlweise **im Browser** oder auf den **Server-Lautsprechern** (Umschalter unten rechts). Leertaste = Play/Pause, Wiedergabe wird nach dem Neuladen fortgesetzt.
-- **Spotify:** Seite *Spotify* im Menü. Einen Link aus Spotify einfügen (Titel, Album, Playlist, Interpret, Podcast – auch `open.spotify.com/intl-de/…` oder `spotify:`-URI) und er spielt direkt auf der Seite im offiziellen Spotify-Player, ohne neuen Tab und ohne API-Schlüssel. Gespeicherte Links bleiben im Browser. Volle Titel nur, wenn man im selben Browser bei Spotify angemeldet ist, sonst 30-Sekunden-Vorschau; Suche gibt es dort nicht (die hat die App).
+- **Spotify:** Menüpunkt *Spotify* öffnet den echten Spotify-Webplayer (open.spotify.com) in einem eigenen, schlanken App-Fenster – mit Suche, Bibliothek, Startseite, Songtexten, Warteschlange und Geräteauswahl, ganz ohne API-Schlüssel. Ein weiterer Klick holt das offene Fenster nach vorne. Anmeldung im Fenster, volle Titel mit Premium. Direkt in die Seite einbetten lässt Spotify den Webplayer nicht (`frame-ancestors`), darum das eigene Fenster.
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden.
 
 Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten (meldet alle Geräte ab).
@@ -56,5 +56,5 @@ Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Contain
 - Bibliothek, Streams, Cover und Fernsteuerung sind nur mit Anmeldung erreichbar (401 ohne Token).
 - `X-Forwarded-*`-Header werden nur von den IPs in `ORA_TRUSTED_PROXIES` ausgewertet.
 - Login: nach 5 Fehlversuchen 429.
-- Web-Oberfläche: HttpOnly-Cookie (SameSite=Lax, `Secure` hinter https), CSRF-Schutz per eigenem Header, strikte Content-Security-Policy (nur eigene Quellen, auch die Schrift ist selbst gehostet; einzige Ausnahme: `frame-src https://open.spotify.com` für den Spotify-Player).
+- Web-Oberfläche: HttpOnly-Cookie (SameSite=Lax, `Secure` hinter https), CSRF-Schutz per eigenem Header, strikte Content-Security-Policy (nur eigene Quellen, auch die Schrift ist selbst gehostet).
 - Das Passwort steht nur in `.env` bzw. `/data` (beide in `.gitignore`), nie in der APK. Logs enthalten keine Tokens.
