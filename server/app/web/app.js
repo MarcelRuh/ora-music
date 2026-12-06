@@ -1066,10 +1066,23 @@
 
     const urlInput = h('input', { id: 'dl-url', type: 'url', inputmode: 'url', autocomplete: 'off', spellcheck: 'false',
       placeholder: 'https://www.youtube.com/watch?v=… oder …/playlist?list=…', required: true });
-    const wholeList = h('input', { id: 'dl-whole', type: 'checkbox', checked: true });
-    const wholeRow = h('label', { class: 'check', for: 'dl-whole', hidden: true }, wholeList, h('span', { text: 'Ganze Playlist laden (sonst nur dieses Video)' }));
-    const folderList = h('datalist', { id: 'dl-folders' });
-    const folderInput = h('input', { id: 'dl-folder', type: 'text', list: 'dl-folders', autocomplete: 'off', placeholder: 'leer = Hauptordner', value: saved.folder ?? 'YouTube' });
+
+    /* Was laden: nur das eine Lied oder die ganze Playlist */
+    const modeSingle = h('input', { type: 'radio', name: 'dl-mode', id: 'dl-mode-single', value: 'single' });
+    const modeList = h('input', { type: 'radio', name: 'dl-mode', id: 'dl-mode-list', value: 'list' });
+    const modeHint = h('p', { class: 'note dl-hint' });
+    const modeBox = h('div', { class: 'seg', role: 'radiogroup', 'aria-labelledby': 'dl-mode-l' },
+      h('label', { for: 'dl-mode-single' }, modeSingle, h('span', null, icon('note'), 'Nur dieses Lied')),
+      h('label', { for: 'dl-mode-list' }, modeList, h('span', null, icon('queue'), 'Ganze Playlist')));
+    let wanted = saved.mode === 'list' ? 'list' : 'single'; // Wahl der Person, gilt wieder, sobald der Link beides erlaubt
+
+    /* Ordner: vorhandenen wählen, optional darin einen neuen anlegen */
+    const folderSelect = h('select', { id: 'dl-folder' });
+    const newBtn = h('button', { class: 'button small', type: 'button' }, icon('folder-plus'), 'Neuer Ordner');
+    const newInput = h('input', { id: 'dl-new', type: 'text', autocomplete: 'off', maxlength: '120', placeholder: 'z. B. YouTube oder Sommer 2026' });
+    const newCancel = h('button', { class: 'button small', type: 'button', 'aria-label': 'Neuen Ordner verwerfen', title: 'Verwerfen' }, icon('remove'));
+    const newLabel = h('label', { for: 'dl-new' });
+    const newRow = h('div', { class: 'dl-new', hidden: true }, newLabel, h('div', { class: 'dl-row' }, newInput, newCancel));
     const subfolder = h('input', { id: 'dl-sub', type: 'checkbox', checked: saved.subfolder !== false });
     const subRow = h('label', { class: 'check', for: 'dl-sub', hidden: true }, subfolder, h('span', { text: 'Eigener Unterordner mit dem Namen der Playlist' }));
     const format = h('select', { id: 'dl-format' }, DL_FORMATS.map(([value, text]) => h('option', { value, text })));
@@ -1078,24 +1091,56 @@
     const target = h('p', { class: 'note dl-target' });
     const submit = h('button', { class: 'button primary', type: 'submit' }, icon('download'), 'Herunterladen');
 
-    function isPlaylist() {
-      const kind = playlistKind(urlInput.value);
-      return kind === 'only' || (kind === 'optional' && wholeList.checked);
+    const clean = (v) => v.trim().replace(/\\/g, '/').split('/').map((x) => x.trim()).filter(Boolean).join('/');
+    const folderName = (f) => (f ? f.split('/').join(' › ') : 'Musik (Hauptordner)');
+    let chosenFolder = typeof saved.folder === 'string' ? clean(saved.folder) : '';
+    function fillFolders() {
+      const list = [...new Set(['', ...data.folders, chosenFolder])].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b, 'de')));
+      folderSelect.replaceChildren(...list.map((f) => h('option', { value: f, text: f ? ' '.repeat(f.split('/').length - 1) + f.split('/').pop() : folderName('') })));
+      folderSelect.value = chosenFolder;
     }
+    function targetFolder() {
+      const extra = newRow.hidden ? '' : clean(newInput.value);
+      return [folderSelect.value, extra].filter(Boolean).join('/');
+    }
+
+    function isPlaylist() { return modeList.checked; }
     function updateForm() {
-      wholeRow.hidden = playlistKind(urlInput.value) !== 'optional';
+      const kind = playlistKind(urlInput.value);
+      modeSingle.disabled = kind === 'only';
+      modeList.disabled = kind === 'no';
+      if (kind === 'only') modeList.checked = true;
+      else if (kind === 'no') modeSingle.checked = true;
+      else (wanted === 'list' ? modeList : modeSingle).checked = true;
+      modeHint.textContent = !urlInput.value.trim() ? 'Bei einem Lied aus einer Playlist (Link mit „&list=“) kannst du wählen, ob nur das Lied oder die ganze Playlist geladen wird.'
+        : kind === 'only' ? 'Das ist ein Playlist-Link – es werden alle Titel geladen.'
+        : kind === 'no' ? 'Der Link enthält keine Playlist – es wird nur dieses Lied geladen.'
+        : 'Der Link gehört zu einer Playlist – wähle, was du laden willst.';
       subRow.hidden = !isPlaylist();
-      const folder = folderInput.value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-      const parts = ['Musikordner', folder || null, isPlaylist() && subfolder.checked ? '‹Playlist-Name›' : null].filter(Boolean);
-      target.textContent = 'Ziel: ' + parts.join(' / ');
+      newLabel.textContent = 'Neuer Ordner in „' + folderName(folderSelect.value) + '“';
+      const parts = ['Musik', ...targetFolder().split('/').filter(Boolean), isPlaylist() && subfolder.checked ? '‹Playlist-Name›' : null].filter(Boolean);
+      target.textContent = 'Ziel: ' + parts.join(' › ') + (isPlaylist() ? '' : ' › ‹Interpret – Titel›');
     }
-    for (const el of [urlInput, folderInput]) el.addEventListener('input', updateForm);
-    for (const el of [wholeList, subfolder]) el.addEventListener('change', updateForm);
+    function showNew(on) {
+      newRow.hidden = !on;
+      newBtn.hidden = on;
+      if (on) newInput.focus(); else { newInput.value = ''; newBtn.focus(); }
+      updateForm();
+    }
+    newBtn.addEventListener('click', () => showNew(true));
+    newCancel.addEventListener('click', () => showNew(false));
+    newInput.addEventListener('keydown', (event) => { if (event.key === 'Escape') showNew(false); });
+    folderSelect.addEventListener('change', () => { chosenFolder = folderSelect.value; updateForm(); });
+    for (const el of [urlInput, newInput]) el.addEventListener('input', updateForm);
+    for (const el of [modeSingle, modeList]) el.addEventListener('change', () => { wanted = modeList.checked ? 'list' : 'single'; updateForm(); });
+    subfolder.addEventListener('change', updateForm);
 
     const form = h('form', { class: 'panel dl-form', novalidate: true },
       h('h2', { text: 'Von YouTube laden' }),
-      h('label', { for: 'dl-url', text: 'Link zu Video oder Playlist' }), urlInput, wholeRow,
-      h('label', { for: 'dl-folder', text: 'Ordner' }), folderInput, folderList, subRow,
+      h('label', { for: 'dl-url', text: 'Link zu Lied oder Playlist' }), urlInput,
+      h('p', { class: 'field-label', id: 'dl-mode-l', text: 'Was laden?' }), modeBox, modeHint,
+      h('label', { for: 'dl-folder', text: 'Ordner' }),
+      h('div', { class: 'dl-row' }, folderSelect, newBtn), newRow, subRow,
       h('label', { for: 'dl-format', text: 'Format' }), format,
       target, formError, submit,
       h('p', { class: 'note', text: 'Lade nur Inhalte herunter, die du herunterladen darfst – etwa eigene Uploads, gemeinfreie Musik oder Titel mit passender Lizenz. Die Nutzungsbedingungen von YouTube und das Urheberrecht gelten weiter.' }));
@@ -1105,15 +1150,16 @@
       formError.textContent = '';
       const url = urlInput.value.trim();
       if (!url) { formError.textContent = 'Füge zuerst einen YouTube-Link ein.'; urlInput.focus(); return; }
-      const body = { url, folder: folderInput.value.trim(), format: format.value, subfolder: subfolder.checked };
-      if (playlistKind(url) === 'optional') body.playlist = wholeList.checked;
+      if (!newRow.hidden && !clean(newInput.value)) { formError.textContent = 'Gib dem neuen Ordner einen Namen – oder verwirf ihn.'; newInput.focus(); return; }
+      const body = { url, folder: targetFolder(), format: format.value, subfolder: subfolder.checked, playlist: isPlaylist() };
       submit.disabled = true;
       try {
         const job = await api('/api/downloads', { method: 'POST', body });
-        localStorage.setItem('ora.dl', JSON.stringify({ folder: body.folder, format: body.format, subfolder: body.subfolder }));
+        localStorage.setItem('ora.dl', JSON.stringify({ folder: body.folder, format: body.format, subfolder: body.subfolder, mode: wanted }));
+        chosenFolder = body.folder;
+        if (!newRow.hidden) { newRow.hidden = true; newBtn.hidden = false; newInput.value = ''; }
         urlInput.value = '';
-        updateForm();
-        toast(job.playlist ? 'Playlist ist in der Warteschlange.' : 'Video ist in der Warteschlange.');
+        toast(job.playlist ? 'Playlist ist in der Warteschlange.' : 'Lied ist in der Warteschlange.');
         await refresh();
         urlInput.focus();
       } catch (err) {
@@ -1174,7 +1220,8 @@
 
     function render() {
       submit.disabled = !data.available || !data.writable;
-      folderList.replaceChildren(...data.folders.map((f) => h('option', { value: f })));
+      fillFolders();
+      updateForm();
       // replaceChildren() macht aus null den Text „null“ – deshalb leeren und über append() (filtert null) füllen.
       statusPanel.replaceChildren();
       append(statusPanel, [

@@ -181,8 +181,8 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 
 Menüpunkt **Downloads** in der Web-Oberfläche (`#/downloads`).
 
-1. Link einfügen: ein Video (`youtube.com/watch?v=…`, `youtu.be/…`, `/shorts/…`, `music.youtube.com/…`) oder eine Playlist (`/playlist?list=…`). Bei einem Video aus einer Playlist (`watch?v=…&list=…`) erscheint **„Ganze Playlist laden“**.
-2. **Ordner** wählen oder neu eintippen, z. B. `Remix1/YouTube` (wird angelegt, höchstens 8 Ebenen). Leer = direkt in den Musikordner.
+1. Link einfügen: ein Video (`youtube.com/watch?v=…`, `youtu.be/…`, `/shorts/…`, `music.youtube.com/…`) oder eine Playlist (`/playlist?list=…`). Unter **„Was laden?“** wählst du **„Nur dieses Lied“** oder **„Ganze Playlist“** – die Wahl gilt bei Videos aus einer Playlist (`watch?v=…&list=…`); ein reiner Video-Link lädt immer nur das Lied, ein `/playlist?list=…`-Link immer die ganze Playlist. Die letzte Wahl wird gemerkt.
+2. **Ordner** aus der Liste der vorhandenen Ordner wählen („Musik (Hauptordner)“ = direkt in den Musikordner). Mit **„Neuer Ordner“** legst du darin einen neuen Ordner an, z. B. `YouTube` oder `Mixe/2026` (wird beim Download angelegt, höchstens 8 Ebenen). Unter dem Formular steht immer das genaue Ziel.
 3. Bei Playlists: **„Eigener Unterordner mit dem Namen der Playlist“** (Standard an) → `Remix1/YouTube/<Playlist>/01 - Titel.opus`. Einzelne Videos landen als `<Interpret> - <Titel>.<ext>` im Ordner.
 4. **Format:**
    - *Original* – beste Qualität, so wie YouTube sie liefert (meist Opus, sonst M4A), ohne Umwandlung.

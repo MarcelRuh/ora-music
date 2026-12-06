@@ -30,6 +30,7 @@
   <symbol id="i-settings" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="10" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 11v6M9 14h6"/></symbol>
   <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="2.5"/><path fill="none" stroke="currentColor" stroke-width="1" opacity=".5" d="M12 5.5a6.5 6.5 0 0 1 6.5 6.5M12 7.8a4.2 4.2 0 0 1 4.2 4.2"/></symbol>
 </svg>
 
@@ -56,16 +57,16 @@
       <ul aria-labelledby="nav-lib">
         <li><a href="#/ordner" data-nav="ordner"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>Ordner</span></a></li>
         <li><a href="#/alben" data-nav="alben album"><svg aria-hidden="true"><use href="#i-album"/></svg><span>Alben</span></a></li>
-        <li><a href="#/interpreten" data-nav="interpreten interpret"><svg aria-hidden="true"><use href="#i-artist"/></svg><span>Interpreten</span></a></li>
+        <li><a href="#/interpreten" data-nav="interpreten interpret" aria-label="Interpreten"><svg aria-hidden="true"><use href="#i-artist"/></svg><span data-short="Künstler">Interpreten</span></a></li>
         <li><a href="#/titel" data-nav="titel"><svg aria-hidden="true"><use href="#i-note"/></svg><span>Titel</span></a></li>
       </ul>
       <p class="nav-group" id="nav-listen">Hören</p>
       <ul aria-labelledby="nav-listen">
-        <li><a href="#/warteschlange" data-nav="warteschlange"><svg aria-hidden="true"><use href="#i-queue"/></svg><span>Warteschlange</span></a></li>
+        <li><a href="#/warteschlange" data-nav="warteschlange" aria-label="Warteschlange"><svg aria-hidden="true"><use href="#i-queue"/></svg><span data-short="Liste">Warteschlange</span></a></li>
         <li><a href="#/downloads" data-nav="downloads"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Downloads</span></a></li>
       </ul>
       <ul class="nav-end">
-        <li><a href="#/verwaltung" data-nav="verwaltung"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>Verwaltung</span></a></li>
+        <li><a href="#/verwaltung" data-nav="verwaltung" aria-label="Verwaltung"><svg aria-hidden="true"><use href="#i-settings"/></svg><span data-short="Admin">Verwaltung</span></a></li>
       </ul>
     </nav>
   </aside>

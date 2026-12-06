@@ -101,7 +101,7 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
 
 - ✅ Server: `app/downloads.py` + `GET/POST/DELETE /api/downloads`, 18 Tests in `tests/test_downloads.py` (URL-Prüfung inkl. `youtube.com.evil.com`/`file://`, Ordnerprüfung, Ablauf mit Fake-yt-dlp, Rechte 644/755, Fehler „Video ist privat.“, Abbrechen, 503/409/422/401). Server-Tests gesamt: 44 bestanden.
 - ✅ Image 1.1.0 (amd64 lokal gebaut): yt-dlp 2026.12.06, ffmpeg, deno. Container mit `ORA_MUSIC_CHOWN=true`: Einzelvideo als MP3 → `YouTube/Me at the zoo.mp3`; Playlist (4 Titel) nach `Remix1` mit Unterordner → `Remix1/JODA15/01…04`, alle 4 in der Bibliothek. Ohne Schreibrechte: Warnung im Log, Downloads gesperrt (409), Abspielen geht weiter.
-- ✅ Web (Playwright): Seite *Downloads*, „Ganze Playlist laden“ nur bei `watch?v=…&list=…`, MP3-Download nach `Remix1/YouTube` → „fertig · 1 Datei gespeichert“, „Öffnen“ führt in die Ordneransicht; Handy-Ansicht geprüft.
+- ✅ Web (Playwright): Seite *Downloads*, Auswahl „Nur dieses Lied / Ganze Playlist“ (reiner Video-Link → nur Lied, `/playlist?list=` → nur Playlist, `watch?v=…&list=…` → frei wählbar), Ordner-Auswahl aus vorhandenen Ordnern plus „Neuer Ordner“ (Ziel `Remix1/YouTube Mix` korrekt gesendet), untere Handy-Navigation ohne Überlauf bei 360/390 px, MP3-Download nach `Remix1/YouTube` → „fertig · 1 Datei gespeichert“, „Öffnen“ führt in die Ordneransicht; Handy-Ansicht geprüft.
 - ✅ GitHub Actions: zusätzlich jeden Montag 04:00 UTC neu bauen (`YTDLP_REFRESH`), damit yt-dlp aktuell bleibt.
 - ⏳ **ZimaOS:** `:ro` beim Musik-Volume entfernen, `ORA_MUSIC_CHOWN: "true"` setzen (oder Rechte selbst vergeben), App aktualisieren, eine eigene Playlist nach `Remix1/YouTube` laden.
 

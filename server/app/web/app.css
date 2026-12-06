@@ -276,6 +276,22 @@ label { display: block; font-size: .78rem; text-transform: uppercase; letter-spa
 .check[hidden] { display: none; }
 .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--pink); flex: none; }
 .dl-target { overflow-wrap: anywhere; }
+.dl-row { display: flex; gap: 10px; align-items: stretch; }
+.dl-row select, .dl-row input { flex: 1; min-width: 0; }
+.dl-row .button { margin-top: 0; flex: none; white-space: nowrap; }
+.dl-row .button[hidden], .dl-new[hidden] { display: none; }
+.dl-new label { margin-top: 12px; text-transform: none; letter-spacing: 0; font-size: .88rem; overflow-wrap: anywhere; }
+.dl-hint { margin-top: 8px; font-size: .86rem; }
+.field-label { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
+.seg { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.seg label { margin: 0; text-transform: none; letter-spacing: 0; font-size: .95rem; color: var(--text); cursor: pointer; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg label span { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 12px; text-align: center; transition: background .2s, color .2s; }
+.seg label span svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
+.seg label + label span { border-left: 1px solid var(--line); }
+.seg input:checked + span { background: var(--fill); color: #fff; font-weight: 700; }
+.seg input:focus-visible + span { box-shadow: inset 0 0 0 2px var(--pink); }
+.seg input:disabled + span { color: var(--muted); opacity: .45; cursor: not-allowed; }
 .dl-jobs { margin-top: 18px; }
 .dl-jobs-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 4px; }
 .dl-jobs-head h2 { margin: 0; }
@@ -379,15 +395,17 @@ label { display: block; font-size: .78rem; text-transform: uppercase; letter-spa
   }
   .side { padding: 0 4px env(safe-area-inset-bottom); flex-direction: row; overflow: visible; border-right: 0; border-top: 1px solid var(--line); }
   .side .wordmark { display: none; }
-  .nav { flex-direction: row; }
+  .nav { flex-direction: row; min-width: 0; }
   .nav ul, .nav .nav-end { display: contents; }
-  .nav li { flex: 1; min-width: 0; }
+  .nav li { flex: 1 1 0; min-width: 0; }
   .nav a {
     flex-direction: column; justify-content: center; gap: 2px; width: 100%; height: 100%; min-height: 0;
-    padding: 6px 2px; font-size: .62rem; letter-spacing: .03em; line-height: 1.15; text-align: center;
+    padding: 6px 0; font-size: .62rem; letter-spacing: 0; text-transform: none; font-weight: 600; line-height: 1.15; text-align: center;
   }
   .nav a span { position: static; width: auto; height: auto; overflow: hidden; clip: auto; max-width: 100%; text-overflow: ellipsis; }
   .nav a[aria-current=page] { background: transparent; box-shadow: inset 0 2px 0 var(--pink); }
+  .nav a span[data-short] { font-size: 0; }
+  .nav a span[data-short]::after { content: attr(data-short); font-size: .62rem; }
   .nav a[aria-current=page] svg { filter: drop-shadow(0 0 6px var(--pink-glow)); }
   .top { padding: 12px 16px 0; }
   .view { padding: 20px 16px 32px; }
@@ -419,7 +437,7 @@ label { display: block; font-size: .78rem; text-transform: uppercase; letter-spa
   .target { max-width: 132px; min-height: 34px; padding: 0 10px; font-size: .85rem; }
 }
 @media (max-width: 380px) {
-  .nav a { font-size: .58rem; }
+  .nav a, .nav a span[data-short]::after { font-size: .58rem; }
   .target { max-width: 104px; }
 }
 @media (hover: none) {
