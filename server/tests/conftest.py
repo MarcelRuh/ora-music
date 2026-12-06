@@ -22,7 +22,7 @@ def env(tmp_path, monkeypatch):
     music, data = tmp_path / "music", tmp_path / "data"
     music.mkdir()
     password = secrets.token_urlsafe(24)
-    for k in ("ORA_ADMIN_PASSWORD_FILE", "ORA_SPOTIFY_CLIENT_ID", "ORA_PUBLIC_URL"):
+    for k in ("ORA_ADMIN_PASSWORD_FILE",):
         monkeypatch.delenv(k, raising=False)
     for k, v in dict(ORA_ADMIN_USER="admin", ORA_ADMIN_PASSWORD=password, ORA_SCAN_INTERVAL="0",
                      ORA_DATA_DIR=str(data), ORA_MUSIC_DIR=str(music), ORA_SERVER_SPEAKER="off").items():

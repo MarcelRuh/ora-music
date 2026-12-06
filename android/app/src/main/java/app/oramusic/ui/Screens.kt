@@ -38,7 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -102,8 +102,9 @@ import app.oramusic.data.Target
 import app.oramusic.data.Track
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
-import app.oramusic.spotify.SpotifyEngineState
-import app.oramusic.data.SpotifyItem
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import app.oramusic.R
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.material3.LinearProgressIndicator
@@ -111,10 +112,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Headphones
 
 enum class Tab(val label: String, val icon: ImageVector) {
-    LIBRARY("Bibliothek", Icons.Filled.LibraryMusic),
+    FOLDERS("Ordner", Icons.Filled.Folder),
+    ALBUMS("Alben", Icons.Filled.Album),
     SEARCH("Suche", Icons.Filled.Search),
     PLAYER("Player", Icons.Filled.MusicNote),
-    SPOTIFY("Spotify", Icons.Filled.Headphones),
 }
 
 // ======================= Anmeldung =======================
@@ -133,8 +134,16 @@ fun LoginScreen(vm: MainViewModel) {
         Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("ora-music", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        Text("Bei deinem Musik-Server anmelden", style = MaterialTheme.typography.bodyMedium)
+        Image(
+            painterResource(R.drawable.ora_logo), "ORA Music",
+            Modifier.fillMaxWidth().height(180.dp), contentScale = ContentScale.Fit,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Bei deinem Musik-Server anmelden", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
         Spacer(Modifier.height(24.dp))
         OutlinedTextField(
             url, { url = it }, label = { Text("Server-Adresse") },
@@ -177,16 +186,16 @@ fun LoginScreen(vm: MainViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit, actions: PlatformActions) {
+fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
     var openAlbum by rememberSaveable { mutableStateOf<String?>(null) }
-    // Bibliothek nach Alben (Tags) oder nach Ordnern (Dateisystem) durchsuchen
-    var showFolders by rememberSaveable { mutableStateOf(false) }
+    // Startansicht: die Ordnerstruktur des Musikordners (z. B. "Remix1" mit seinen Liedern)
     var folderPath by rememberSaveable { mutableStateOf("") }
     val connError by vm.connectionError.collectAsState()
-    val inFolder = tab == Tab.LIBRARY && openAlbum == null && showFolders && folderPath.isNotEmpty()
-    val canGoBack = tab == Tab.LIBRARY && openAlbum != null || inFolder
+    val inFolder = tab == Tab.FOLDERS && folderPath.isNotEmpty()
+    val inAlbum = tab == Tab.ALBUMS && openAlbum != null
+    val canGoBack = inAlbum || inFolder
     val goBack = {
-        if (openAlbum != null) openAlbum = null
+        if (inAlbum) openAlbum = null
         else folderPath = BrowseIds.parentPath(folderPath)
     }
     BackHandler(enabled = canGoBack) { goBack() }
@@ -197,7 +206,7 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit, actions: Platf
                 title = {
                     Text(
                         when {
-                            tab == Tab.LIBRARY && openAlbum != null -> "Album"
+                            inAlbum -> "Album"
                             inFolder -> folderPath.substringAfterLast('/')
                             else -> tab.label
                         },
@@ -210,14 +219,14 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit, actions: Platf
                     }
                 },
                 actions = {
-                    if (tab == Tab.LIBRARY) IconButton({ vm.rescan() }) { Icon(Icons.Filled.Refresh, "Bibliothek neu einlesen") }
-                    IconButton({ vm.logout() }) { Icon(Icons.Filled.Logout, "Abmelden") }
+                    if (tab == Tab.FOLDERS || tab == Tab.ALBUMS) IconButton({ vm.rescan() }) { Icon(Icons.Filled.Refresh, "Bibliothek neu einlesen") }
+                    IconButton({ vm.logout() }) { Icon(Icons.AutoMirrored.Filled.Logout, "Abmelden") }
                 },
             )
         },
         bottomBar = {
             Column {
-                if (tab != Tab.PLAYER && tab != Tab.SPOTIFY) MiniPlayer(vm) { onTab(Tab.PLAYER) }
+                if (tab != Tab.PLAYER) MiniPlayer(vm) { onTab(Tab.PLAYER) }
                 NavigationBar {
                     Tab.entries.forEach { t ->
                         NavigationBarItem(
@@ -231,16 +240,12 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit, actions: Platf
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             connError?.let { ConnectionBanner(it) { vm.refreshAll() } }
-            if (tab != Tab.SPOTIFY) TargetSelector(vm)
+            TargetSelector(vm)
             when (tab) {
-                Tab.LIBRARY -> if (openAlbum != null) AlbumScreen(vm, openAlbum!!) else Column {
-                    LibraryModeSwitch(showFolders) { showFolders = it }
-                    if (showFolders) FolderScreen(vm, folderPath) { folderPath = it }
-                    else LibraryScreen(vm) { openAlbum = it }
-                }
-                Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; onTab(Tab.LIBRARY) }
+                Tab.FOLDERS -> FolderScreen(vm, folderPath) { folderPath = it }
+                Tab.ALBUMS -> if (openAlbum != null) AlbumScreen(vm, openAlbum!!) else LibraryScreen(vm) { openAlbum = it }
+                Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; onTab(Tab.ALBUMS) }
                 Tab.PLAYER -> PlayerScreen(vm)
-                Tab.SPOTIFY -> SpotifyScreen(vm, actions)
             }
         }
     }
@@ -308,21 +313,6 @@ fun LibraryScreen(vm: MainViewModel, onAlbum: (String) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(albums, key = { it.id }) { a -> AlbumTile(vm, a) { onAlbum(a.id) } }
-    }
-}
-
-/** Umschalter oberhalb der Bibliothek: Alben oder Ordner. */
-@Composable
-fun LibraryModeSwitch(showFolders: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(
-            selected = !showFolders, onClick = { onChange(false) }, label = { Text("Alben") },
-            leadingIcon = { Icon(Icons.Filled.Album, null, Modifier.size(18.dp)) },
-        )
-        FilterChip(
-            selected = showFolders, onClick = { onChange(true) }, label = { Text("Ordner") },
-            leadingIcon = { Icon(Icons.Filled.Folder, null, Modifier.size(18.dp)) },
-        )
     }
 }
 
@@ -625,292 +615,4 @@ fun PlayerScreen(vm: MainViewModel) {
 fun formatMs(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(s / 60, s % 60)
-}
-
-// ======================= Spotify =======================
-
-/** Plattform-Aktionen, die eine Activity brauchen (Browser, Spotify-App). */
-interface PlatformActions {
-    fun openUrl(url: String)
-    fun openSpotifyApp()
-    val spotifyInstalled: Boolean
-}
-
-@Composable
-fun SpotifyScreen(vm: MainViewModel, actions: PlatformActions) {
-    DisposableEffect(Unit) { vm.setSpotifyVisible(true); onDispose { vm.setSpotifyVisible(false) } }
-    val ui by vm.spotify.collectAsState()
-    val engine by vm.spotifyEngine.collectAsState()
-    val browse by vm.spotifyBrowse.collectAsState()
-    val search by vm.spotifySearch.collectAsState()
-    val st = ui.status
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ui.message?.let { m ->
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Warning, null)
-                        Text(m, Modifier.padding(start = 8.dp))
-                    }
-                }
-            }
-        }
-        when {
-            ui.loading && st == null -> item { CircularProgressIndicator() }
-            st == null -> item { TextButton({ vm.refreshSpotify() }) { Text("Erneut versuchen") } }
-            !st.configured -> item {
-                Text("Spotify ist am Server nicht eingerichtet (ORA_SPOTIFY_CLIENT_ID fehlt). Details in der Anleitung.")
-            }
-            !st.connected || st.needsReconnect || !st.streaming -> item {
-                Text("Spotify direkt in ora-music", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Suchen, neue Titel, Playlists und Lieblingssongs – abgespielt auf diesem Handy, ohne Spotify-App. " +
-                        "Voraussetzung: Spotify Premium.",
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp),
-                )
-                Button({ vm.spotifyAuthorize(actions::openUrl) }, Modifier.fillMaxWidth()) {
-                    Text(if (st.connected) "Spotify neu verbinden (Wiedergabe freischalten)" else "Mit Spotify verbinden")
-                }
-            }
-            else -> {
-                item { SpotifyHereCard(vm, engine, ui) }
-                item {
-                    OutlinedTextField(
-                        value = search.query,
-                        onValueChange = { vm.searchSpotify(it) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Filled.Search, null) },
-                        trailingIcon = {
-                            if (search.query.isNotEmpty()) IconButton({ vm.searchSpotify("") }) { Icon(Icons.Filled.Close, "Suche leeren") }
-                        },
-                        placeholder = { Text("Spotify durchsuchen") },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { vm.searchSpotify(search.query, immediate = true) }),
-                    )
-                }
-                if (search.query.isNotBlank()) {
-                    if (search.loading && search.result == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    val r = search.result
-                    if (r != null) {
-                        if (r.tracks.isEmpty() && r.albums.isEmpty() && r.artists.isEmpty() && r.playlists.isEmpty())
-                            item { Text("Keine Treffer.", style = MaterialTheme.typography.bodySmall) }
-                        if (r.tracks.isNotEmpty()) {
-                            item { SectionTitle("Titel") }
-                            itemsIndexed(r.tracks, key = { i, t -> "st$i${t.uri}" }) { i, t ->
-                                SpotifyRow(vm, t, engine.uri == t.uri) { vm.playSpotifyTracks(r.tracks, i) }
-                            }
-                        }
-                        if (r.artists.isNotEmpty()) {
-                            item { SectionTitle("Künstler") }
-                            items(r.artists, key = { "sa${it.uri}" }) { a -> SpotifyRow(vm, a, false) { vm.playSpotifyContext(a) } }
-                        }
-                        if (r.albums.isNotEmpty()) {
-                            item { SectionTitle("Alben") }
-                            items(r.albums, key = { "sal${it.uri}" }) { a -> SpotifyRow(vm, a, false) { vm.playSpotifyContext(a) } }
-                        }
-                        if (r.playlists.isNotEmpty()) {
-                            item { SectionTitle("Playlists") }
-                            items(r.playlists, key = { "sp${it.uri}" }) { a -> SpotifyRow(vm, a, false) { vm.playSpotifyContext(a) } }
-                        }
-                    }
-                } else {
-                    item {
-                        LaunchedEffect(Unit) { vm.loadShelf(browse.shelf) }
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            SpotifyShelf.entries.forEachIndexed { i, s ->
-                                SegmentedButton(
-                                    selected = browse.shelf == s,
-                                    onClick = { vm.loadShelf(s) },
-                                    shape = SegmentedButtonDefaults.itemShape(i, SpotifyShelf.entries.size),
-                                ) { Text(s.label, maxLines = 1) }
-                            }
-                        }
-                    }
-                    if (browse.loading && browse.items.isEmpty()) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    if (browse.loaded && browse.items.isEmpty()) item {
-                        Text(
-                            when (browse.shelf) {
-                                SpotifyShelf.NEW -> "Gerade keine Neuerscheinungen."
-                                SpotifyShelf.PLAYLISTS -> "Noch keine Playlists."
-                                SpotifyShelf.LIKED -> "Noch keine Lieblingssongs."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    itemsIndexed(browse.items, key = { i, t -> "b${browse.shelf}$i${t.uri}" }) { i, t ->
-                        SpotifyRow(vm, t, engine.uri == t.uri) {
-                            if (t.kind == "track" || t.kind == "episode") vm.playSpotifyTracks(browse.items, i)
-                            else vm.playSpotifyContext(t)
-                        }
-                    }
-                    if (browse.nextOffset != null) item {
-                        TextButton({ vm.loadShelf(browse.shelf, more = true) }, Modifier.fillMaxWidth(), enabled = !browse.loading) {
-                            Text(if (browse.loading) "Lädt …" else "Mehr laden")
-                        }
-                    }
-                }
-                item { SectionTitle("Spotify-Geräte") }
-                items(ui.devices, key = { it.id ?: it.name }) { d ->
-                    val own = d.id != null && d.id == engine.deviceId
-                    ListItem(
-                        headlineContent = { Text(if (own) "Dieses Handy (ora-music)" else d.name) },
-                        supportingContent = {
-                            Text((d.type ?: "") + when {
-                                d.isActive && ui.playback?.isPlaying == true -> " · spielt gerade"
-                                d.isActive -> " · aktiv, pausiert"
-                                else -> ""
-                            })
-                        },
-                        leadingContent = {
-                            Icon(if (own || d.type == "Smartphone") Icons.Filled.Smartphone else Icons.Filled.Speaker, null)
-                        },
-                        trailingContent = {
-                            if (!d.isActive && d.id != null && !d.isRestricted) {
-                                if (own) TextButton({ vm.spotifyHere() }) { Text("Hierher holen") }
-                                else TextButton({ vm.spotifyTransfer(d.id) }) { Text("Dort abspielen") }
-                            }
-                        },
-                    )
-                }
-                item {
-                    Text(
-                        "Konto: ${st.account?.displayName ?: "verbunden"}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    TextButton({ vm.spotifyDisconnect() }) { Text("Spotify-Verbindung trennen") }
-                }
-            }
-        }
-        item { HorizontalDivider() }
-        item {
-            OutlinedButton({ actions.openSpotifyApp() }, Modifier.fillMaxWidth()) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, null)
-                Text(if (actions.spotifyInstalled) "  Spotify-App öffnen (optional)" else "  Spotify-App installieren (optional)")
-            }
-            Text(
-                "Die Spotify-App brauchst du nicht – nur für Android Auto oder falls der eingebaute Player auf diesem Gerät nicht startet.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-    }
-}
-
-/** Karte "Auf diesem Handy": eingebauter Spotify-Player (Web Playback SDK in der App). */
-@Composable
-private fun SpotifyHereCard(vm: MainViewModel, e: SpotifyEngineState, ui: SpotifyUi) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Headphones, null, tint = MaterialTheme.colorScheme.primary)
-                Text(
-                    when (e.status) {
-                        SpotifyEngineState.Status.READY -> if (e.active) "Spielt auf diesem Handy" else "Bereit auf diesem Handy"
-                        SpotifyEngineState.Status.LOADING -> "Spotify-Player startet …"
-                        SpotifyEngineState.Status.ERROR -> "Spotify-Player gestoppt"
-                        SpotifyEngineState.Status.OFF -> "Spotify-Player aus"
-                    },
-                    style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 8.dp).weight(1f),
-                )
-                if (e.status == SpotifyEngineState.Status.LOADING) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            }
-            if (e.status == SpotifyEngineState.Status.ERROR) {
-                Text(e.error ?: "Unbekannter Fehler.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-                TextButton({ vm.restartSpotifyPlayer() }) { Text("Erneut starten") }
-            }
-            if (e.active && e.title != null) {
-                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Cover(vm, e.imageUrl, Modifier.size(64.dp))
-                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                        Text(e.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            listOfNotNull(e.artists, e.album).filter { it.isNotBlank() }.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-                LaunchedEffect(e.isPlaying) {
-                    while (e.isPlaying) { now = android.os.SystemClock.elapsedRealtime(); delay(500) }
-                }
-                val pos = e.positionAt(now)
-                var drag by remember { mutableStateOf<Float?>(null) }
-                if (e.durationMs > 0) {
-                    Slider(
-                        value = drag ?: (pos.toFloat() / e.durationMs).coerceIn(0f, 1f),
-                        onValueChange = { drag = it },
-                        onValueChangeFinished = { drag?.let { vm.spotifySeek((it * e.durationMs).toLong()) }; drag = null },
-                    )
-                    Row(Modifier.fillMaxWidth()) {
-                        Text(formatMs(drag?.let { (it * e.durationMs).toLong() } ?: pos), style = MaterialTheme.typography.labelSmall)
-                        Spacer(Modifier.weight(1f))
-                        Text(formatMs(e.durationMs), style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ vm.spotifyPrevious() }) { Icon(Icons.Filled.SkipPrevious, "Vorheriger Titel") }
-                    FilledIconButton({ vm.spotifyToggle() }, Modifier.size(56.dp)) {
-                        Icon(if (e.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (e.isPlaying) "Pause" else "Abspielen")
-                    }
-                    IconButton({ vm.spotifyNext() }) { Icon(Icons.Filled.SkipNext, "Nächster Titel") }
-                }
-            } else {
-                val pb = ui.playback
-                if (pb?.device != null && pb.track != null && e.status == SpotifyEngineState.Status.READY) {
-                    Text(
-                        "Läuft gerade auf „${pb.device.name}“: ${pb.track.name ?: ""}",
-                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp),
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton({ vm.spotifyCommand("previous") }) { Icon(Icons.Filled.SkipPrevious, "Vorheriger Titel") }
-                        IconButton({ vm.spotifyCommand("toggle") }) {
-                            Icon(if (pb.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Abspielen/Pause dort")
-                        }
-                        IconButton({ vm.spotifyCommand("next") }) { Icon(Icons.Filled.SkipNext, "Nächster Titel") }
-                        Spacer(Modifier.weight(1f))
-                        Button({ vm.spotifyHere() }) { Text("Hierher holen") }
-                    }
-                } else if (e.status == SpotifyEngineState.Status.READY) {
-                    Text(
-                        "Tippe unten auf einen Titel, ein Album oder eine Playlist – die Musik kommt direkt aus diesem Handy.",
-                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SpotifyRow(vm: MainViewModel, t: SpotifyItem, current: Boolean, onClick: () -> Unit) {
-    val sub = when (t.kind) {
-        "track", "episode" -> listOfNotNull(t.artists.joinToString(", ").ifBlank { null }, t.album).joinToString(" · ")
-        "album" -> listOfNotNull(if (t.albumType == "single") "Single" else "Album", t.artists.joinToString(", ").ifBlank { null }, t.year)
-            .joinToString(" · ")
-        "playlist" -> listOfNotNull("Playlist", t.owner, t.total?.let { "$it Titel" }).joinToString(" · ")
-        "artist" -> listOfNotNull("Künstler", t.genres.take(2).joinToString(", ").ifBlank { null }).joinToString(" · ")
-        else -> t.artists.joinToString(", ")
-    }
-    ListItem(
-        modifier = Modifier.clickable(onClick = onClick),
-        headlineContent = {
-            Text(
-                t.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                fontWeight = if (current) FontWeight.SemiBold else null,
-            )
-        },
-        supportingContent = { Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingContent = {
-            val shape = if (t.kind == "artist") CircleShape else RoundedCornerShape(8.dp)
-            Box(Modifier.size(48.dp).clip(shape)) { Cover(vm, t.imageUrl, Modifier.fillMaxSize()) }
-        },
-        trailingContent = {
-            t.durationMs?.let { Text(formatMs(it), style = MaterialTheme.typography.labelSmall) }
-                ?: Icon(Icons.Filled.PlayArrow, "Abspielen")
-        },
-    )
 }

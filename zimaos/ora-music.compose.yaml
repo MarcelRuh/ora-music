@@ -17,8 +17,6 @@ services:
       ORA_ADMIN_USER: admin
       ORA_ADMIN_PASSWORD: bitte-aendern
       ORA_TRUSTED_PROXIES: ""
-      ORA_PUBLIC_URL: ""
-      ORA_SPOTIFY_CLIENT_ID: ""
       ORA_SCAN_INTERVAL: "120"
       ORA_SERVER_SPEAKER: auto
       ORA_AUDIO_DEVICE: auto

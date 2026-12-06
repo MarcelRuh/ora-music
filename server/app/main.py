@@ -12,7 +12,6 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
-from . import spotify
 from .core import COOKIE, Problem, Store, missing
 from .library import ARTISTS, ORDER, TRACKS, Library
 from .player import Player
@@ -30,14 +29,13 @@ class PasswordChange(BaseModel):
 
 
 WEB = Path(__file__).parent / "web"
-WEB_FILES = {"app.js": "text/javascript", "app.css": "text/css", "icon.svg": "image/svg+xml",
+WEB_FILES = {"app.js": "text/javascript", "app.css": "text/css", "favicon-32.png": "image/png",
+             "apple-touch-icon.png": "image/png", "icon-512.png": "image/png", "logo.png": "image/png",
+             "logo-mark.png": "image/png", "logo-word.png": "image/png",
              "AtkinsonHyperlegible-Regular.woff2": "font/woff2", "AtkinsonHyperlegible-Bold.woff2": "font/woff2"}
-# Spotify Web Playback SDK: Skript und unsichtbarer iframe von sdk.scdn.co, Cover von i.scdn.co.
-CSP = ("default-src 'none'; script-src 'self' https://sdk.scdn.co; style-src 'self'; font-src 'self'; "
-       "img-src 'self' data: https://i.scdn.co https://*.scdn.co https://*.spotifycdn.com; "
-       "media-src 'self' blob:; frame-src https://sdk.scdn.co; "
-       "connect-src 'self' https://*.spotify.com wss://*.spotify.com https://*.scdn.co https://*.spotifycdn.com; "
-       "manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
+       "media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; "
+       "frame-ancestors 'none'")
 SECURITY = {"Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY", "Cache-Control": "no-cache"}
 
@@ -129,9 +127,8 @@ def create_app():
         store = Store()
         lib = Library(store)
         player = Player(store, lib)
-        remote = spotify.Spotify(store)
         state = app.state
-        state.store, state.library, state.player, state.spotify = store, lib, player, remote
+        state.store, state.library, state.player = store, lib, player
         wake, done = threading.Event(), threading.Event()
         state.wake = wake
 
@@ -158,7 +155,6 @@ def create_app():
             wake.set()
             worker.join()
             player.close()
-            remote.client.close()
 
     app = FastAPI(title="ora-music", version="1.0.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -203,8 +199,7 @@ def create_app():
     @app.get("/api/info")
     def info():
         reason = state.player.reason()
-        return dict(name="ora-music", version="1.0.0", server_speaker=dict(available=reason is None, reason=reason),
-                    spotify=dict(configured=state.spotify.configured))
+        return dict(name="ora-music", version="1.0.0", server_speaker=dict(available=reason is None, reason=reason))
 
     @app.post("/api/auth/login")
     def login(body: Login, request: Request):
@@ -362,7 +357,6 @@ def create_app():
             return values
 
     app.include_router(api)
-    app.include_router(spotify.routes(auth))
     return app
 
 

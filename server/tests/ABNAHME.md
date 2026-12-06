@@ -1,5 +1,7 @@
 # ora-music – Serverabnahme vom 5. Dezember 2026
 
+> Nachtrag 06.12.2026: Die Spotify-Anbindung wurde vollständig entfernt (siehe `docs/ABNAHME.md`, Ablauf 7).
+
 Das lokal gebaute Image `ora-music-server:1.0.0` für Linux/amd64 läuft mit Python 3.12.12. Image-ID `sha256:e59df2c1441a1a07249fdd209b4f0aa0bc2ef3336295f98748748d1b57e555dd`. Der API-Vertrag im Projektstamm hat den SHA-256-Wert `5bb19197f0fb8c62d7e72ac38808af18fcb739dca0000c018dc5270afcc096ad`. Bei der Prüfung ergab sich keine Abweichung vom Vertrag.
 
 ## Ergebnisse
@@ -12,7 +14,6 @@ Das lokal gebaute Image `ora-music-server:1.0.0` für Linux/amd64 läuft mit Pyt
 | Anmeldung | Ungültiger oder fehlender Bearer wurde abgewiesen. Die Sperre nach fünf Fehlversuchen und das Verhalten bei vertrauenswürdigem und fremdem Proxy wurden am Uvicorn-Proxy-Middleware geprüft. |
 | Stream | HEAD mit Dateigröße, 206 mit korrekten Bytes und Content-Range, 416 bei ungültigem Bereich. Smoke-Test direkt auf Port 8780, im Compose-Container und über einen eigenen Nginx auf Port 8781. Ohne Anmeldung lieferte derselbe Titel jeweils 401. |
 | Server-Player | Ohne Soundgerät meldete die API einen deutschen Grund und beim Startversuch 503. Ein echter mpv-Kindprozess mit zeitgesteuerter Nullausgabe spielte die lokale Queue, pausierte, sprang und wechselte ohne Client-Befehl zum nächsten Titel. Der Test mit simuliertem mpv prüfte zusätzlich Absturz/Wiederanlauf, Index, Lautstärke und Zurückspringen. |
-| Spotify | PKCE mit Einmal-State, automatischer Refresh, Gerätesteuerung, 403/404/429 und Verhalten ohne Client-ID mit simuliertem Spotify geprüft. |
 | Compose | Grunddatei, Audio-Override und ZimaOS-Importdatei gültig. Docker-Healthcheck vor und nach Restart erfolgreich. Derselbe Bearer lieferte anschließend identische Trackdaten, Einstellungen und Player-Lautstärke 37. Testcontainer anschließend gestoppt. |
 
 Beide finalen pytest-Läufe meldeten eine Deprecation-Warnung von Starlettes TestClient für den httpx-Adapter. In einem Vorlauf verbrauchte das virtuelle ALSA-Gerät `alsa/null` die Testdatei vor dem Seek-Test. Der finale Test verwendet die zeitgesteuerte Nullausgabe von mpv.
@@ -21,18 +22,17 @@ Beide finalen pytest-Läufe meldeten eine Deprecation-Warnung von Starlettes Tes
 
 | Bereich | Dateien |
 |---|---|
-| API, Datenbank, Scanner, Audio, Spotify | `server/app/__init__.py`, `server/app/__main__.py`, `server/app/main.py`, `server/app/core.py`, `server/app/library.py`, `server/app/player.py`, `server/app/spotify.py` |
+| API, Datenbank, Scanner, Audio | `server/app/__init__.py`, `server/app/__main__.py`, `server/app/main.py`, `server/app/core.py`, `server/app/library.py`, `server/app/player.py` |
 | Container und Abhängigkeiten | `server/Dockerfile`, `server/.dockerignore`, `server/requirements.txt`, `server/requirements-dev.txt` |
 | Installation | `compose.yaml`, `compose.audio.yaml`, `zimaos/ora-music.compose.yaml`, `.env.example`, `.dockerignore`, `.gitignore` |
-| Tests und Nachweis | `scripts/server-smoketest.sh`, `server/tests/conftest.py`, `server/tests/test_server.py`, `server/tests/test_player.py`, `server/tests/test_spotify.py`, `server/tests/ABNAHME.md` |
+| Tests und Nachweis | `scripts/server-smoketest.sh`, `server/tests/conftest.py`, `server/tests/test_server.py`, `server/tests/test_player.py`, `server/tests/ABNAHME.md` |
 
 ## Offene Geräteabnahme
 
 - **ZimaOS und Hardware.** Das vorhandene Image wurde auf amd64 gebaut. Auf dem Zielhost `docker build -t ora-music-server:1.0.0 ./server` ausführen oder ein für diesen Host gebautes Image mit `docker load` laden. Datenverzeichnis für UID/GID 1000 vorbereiten bzw. PUID/PGID anpassen. Im ZimaOS-Importdialog die mitgelieferte YAML laden, Passwort ersetzen, App starten und den gesunden Status prüfen. Der grafische Import und ein ARM64-Build wurden hier nicht ausgeführt.
 - **Hörprobe.** Auf dem Zielhost mit `aplay -l` die Karte bestimmen, passende Geräteknoten und GID im Audio-Override auswählen und Compose mit beiden Dateien starten. Zwei Titel auf „Server-Lautsprecher“ starten, die Handy-App schließen, erneut öffnen und Titel, Position, hörbaren Ton und Pause prüfen. Auf dem Projektserver fehlte `/dev/snd`.
 - **Mobilfunk und Nginx Proxy Manager.** Im bestehenden Proxy den internen HTTP-Zielport 8780 und die LAN-IP des Servers hinterlegen, die IP des Proxys unter `ORA_TRUSTED_PROXIES` setzen und TLS am Proxy aktivieren. WLAN am Handy ausschalten, über die öffentliche HTTPS-Adresse anmelden, neue Datei suchen und im Titel zur Mitte springen. Der lokale Nginx-Test deckt HTTP-Weiterleitung und Range ab. Für den Mobilfunkweg fehlen die öffentliche Installation und ein Handy.
-- **Spotify.** Für den realen Test im Dashboard Client-ID, HTTPS-Redirect und Nutzerfreigabe einrichten, ein Premiumkonto verbinden und Spotify auf einem vorhandenen Connect-Gerät öffnen. Gerät wählen, übertragen, pausieren und die Audioausgabe dort hören. Der Server steuert dieses Gerät. Es standen kein Konto und kein Connect-Gerät für eine Hörprobe zur Verfügung. [Spotify-Kontingente und Nutzerfreigabe](https://developer.spotify.com/documentation/web-api/concepts/quota-modes) · [Transfer Playback](https://developer.spotify.com/documentation/web-api/reference/transfer-a-users-playback)
-- **Android und Auto.** Die App- und DHU-Abnahme liegt beim Android-Teilprojekt. Spotify-Metadaten gehören außerhalb der lokalen Mediensitzung. Für Spotify-Sprachsteuerung und kombinierte Inhalte gelten die Vorgaben des Anbieters. Das Feld `account.product` bleibt vorhanden und kann bei Development-Mode-Konten `null` sein. [Spotify Developer Policy](https://developer.spotify.com/policy) · [Änderungen an Profilfeldern](https://developer.spotify.com/documentation/web-api/references/changes/february-2026)
+- **Android und Auto.** Die App- und DHU-Abnahme liegt beim Android-Teilprojekt.
 
 ## Ausgeführte Build- und Testbefehle
 

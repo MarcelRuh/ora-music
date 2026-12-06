@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ora_bg">#FF121416</color>
-    <color name="ora_accent">#FF3DBFA0</color>
+    <!-- Ora-Design (wie Proxora): Neon auf fast Schwarz -->
+    <color name="ora_bg">#FF0A0A0F</color>
+    <color name="ora_surface">#FF0D0D15</color>
+    <color name="ora_pink">#FFFF006E</color>
+    <color name="ora_purple">#FF8338EC</color>
+    <color name="ora_blue">#FF00B4D8</color>
+    <color name="ora_accent">#FFFF006E</color>
+    <color name="ora_icon_bg">#FF000313</color>
 </resources>

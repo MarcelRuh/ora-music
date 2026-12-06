@@ -15,9 +15,8 @@ import java.util.concurrent.TimeUnit
 /** Fehler eines API-Aufrufs. code = Fehlercode des Servers oder NETWORK. */
 class ApiException(val status: Int, val code: String, message: String) : Exception(message) {
     val isNetwork: Boolean get() = code == NETWORK
-    /** Nur die eigene Sitzung ist ungueltig (nicht z. B. eine abgelaufene Spotify-Verbindung). */
+    /** Nur die eigene Sitzung ist ungueltig. */
     val isUnauthorized: Boolean get() = status == 401 && code in SESSION_CODES
-    val isSpotifyDisconnected: Boolean get() = code == "SPOTIFY_NOT_CONNECTED"
 
     companion object {
         const val NETWORK = "NETWORK"
@@ -105,24 +104,6 @@ class ApiClient(
     suspend fun serverCommand(cmd: String): PlayerState = postNoBody("/api/player/$cmd")
     suspend fun serverSeek(posMs: Long): PlayerState = post("/api/player/seek", SeekRequest(posMs))
     suspend fun serverVolume(v: Int): PlayerState = post("/api/player/volume", VolumeRequest(v))
-
-    // ---------- Spotify (Fernsteuerung) ----------
-    suspend fun spotifyStatus(): SpotifyStatus = get("/api/spotify/status")
-    suspend fun spotifyLogin(): SpotifyAuthorize = postNoBody("/api/spotify/login")
-    suspend fun spotifyLogout() { postEmpty("/api/spotify/logout") }
-    suspend fun spotifyDevices(): SpotifyDevices = get("/api/spotify/devices")
-    suspend fun spotifyPlayback(): SpotifyPlayback = get("/api/spotify/playback")
-    suspend fun spotifyTransfer(deviceId: String) { postUnit("/api/spotify/transfer", SpotifyTransfer(deviceId, true)) }
-    suspend fun spotifyCommand(cmd: String) { postEmpty("/api/spotify/$cmd") }
-
-    // ---------- Spotify (Wiedergabe direkt in der App) ----------
-    suspend fun spotifyToken(): SpotifyToken = get("/api/spotify/token")
-    suspend fun spotifySearch(q: String): SpotifySearchResult =
-        get("/api/spotify/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&type=all")
-    suspend fun spotifyNew(offset: Int = 0): SpotifyPage = get("/api/spotify/new?offset=$offset")
-    suspend fun spotifyPlaylists(offset: Int = 0): SpotifyPage = get("/api/spotify/playlists?offset=$offset")
-    suspend fun spotifyLiked(offset: Int = 0): SpotifyPage = get("/api/spotify/library/tracks?offset=$offset")
-    suspend fun spotifyPlay(req: SpotifyPlay) { postUnit("/api/spotify/play", req) }
 
     // ---------- intern ----------
     private suspend inline fun <reified T> get(path: String, base: String? = null, auth: Boolean = true): T {

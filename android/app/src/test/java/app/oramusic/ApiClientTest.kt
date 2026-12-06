@@ -64,12 +64,8 @@ class ApiClientTest {
         try { api.player(); fail() } catch (e: ApiException) { assertTrue(e.isUnauthorized) }
     }
 
-    @Test fun spotifyDisconnectDoesNotLogOut() {
-        val e = ApiException(409, "SPOTIFY_NOT_CONNECTED", "x")
-        assertFalse(e.isUnauthorized)
-        assertTrue(e.isSpotifyDisconnected)
-        // auch ein aelterer Server mit 401 darf die ora-Sitzung nicht beenden
-        assertFalse(ApiException(401, "SPOTIFY_NOT_CONNECTED", "x").isUnauthorized)
+    @Test fun onlySessionCodesLogOut() {
+        assertFalse(ApiException(401, "SOMETHING_ELSE", "x").isUnauthorized)
         assertTrue(ApiException(401, "BAD_CREDENTIALS", "x").isUnauthorized)
     }
 

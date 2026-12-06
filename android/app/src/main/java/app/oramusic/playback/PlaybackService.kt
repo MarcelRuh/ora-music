@@ -35,8 +35,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 /**
  * Ein Dienst fuer alles: Handy-App, Sperrbildschirm/Benachrichtigung und Android Auto
@@ -77,16 +75,9 @@ class PlaybackService : MediaLibraryService() {
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = saveResume()
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) app.spotifyPlayer.pause() // eingebautes Spotify anhalten – nie beides gleichzeitig
-                else saveResume()
+                if (!isPlaying) saveResume()
             }
         })
-        // Umgekehrt: startet Spotify in der App, pausiert die eigene Musik.
-        scope.launch {
-            app.spotifyPlayer.state.map { it.isPlaying }.distinctUntilChanged().collect { playing ->
-                if (playing && player.isPlaying) player.pause()
-            }
-        }
 
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
@@ -170,7 +161,7 @@ class PlaybackService : MediaLibraryService() {
                 putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
                 putBoolean("android.media.browse.SEARCH_SUPPORTED", true)
             }
-            val root = folderItem(BrowseIds.ROOT, "ora-music", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+            val root = folderItem(BrowseIds.ROOT, "ORA Music", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
             return Futures.immediateFuture(
                 LibraryResult.ofItem(root, LibraryParams.Builder().setExtras(extras).build())
             )
@@ -188,7 +179,7 @@ class PlaybackService : MediaLibraryService() {
             if (b == null) {
                 // Anmeldung erfolgt vor der Fahrt auf dem Handy
                 return@future LibraryResult.ofItemList(
-                    listOf(folderItem(BrowseIds.LOGIN_HINT, "Bitte zuerst ora-music auf dem Handy anmelden", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)),
+                    listOf(folderItem(BrowseIds.LOGIN_HINT, "Bitte zuerst ORA Music auf dem Handy anmelden", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)),
                     params,
                 )
             }
@@ -198,8 +189,8 @@ class PlaybackService : MediaLibraryService() {
                 }
                 val items: List<MediaItem> = when {
                     parentId == BrowseIds.ROOT -> listOf(
-                        folderItem(BrowseIds.ALBUMS, "Alben", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
                         folderItem(BrowseIds.FOLDERS, "Ordner", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listStyle = true),
+                        folderItem(BrowseIds.ALBUMS, "Alben", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
                         folderItem(BrowseIds.TRACKS, "Alle Titel", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
                     )
                     parentId == BrowseIds.ALBUMS -> api.albums().map { it.toMediaItem(b) }
@@ -264,7 +255,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        // Suche aus Android Auto (nur lokale Bibliothek, kein Spotify)
+        // Suche aus Android Auto (lokale Bibliothek)
         override fun onSearch(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
