@@ -697,7 +697,7 @@
   async function viewAlbums() {
     const { items } = await api('/api/albums');
     if (!items.length) {
-      return [head('Alben'), empty('Noch keine Musik gefunden. Lege Dateien in den Musikordner und starte unter „Verwaltung“ einen Scan.')];
+      return [head('Alben'), empty('Noch keine Musik gefunden. Lege Dateien in den Musikordner – sie werden automatisch erkannt (oder unter „Verwaltung“ neu scannen).')];
     }
     const grid = shelf(items);
     const nothing = h('p', { class: 'empty', hidden: true, text: 'Kein Album passt zum Filter.' });
@@ -805,7 +805,7 @@
     if (crumbs.length) parts.push(h('nav', { class: 'crumbs', 'aria-label': 'Ordnerpfad' }, crumbs));
     parts.push(head(title, facts || null, ...(ids.length ? libraryActions(ids) : [])));
     if (!data.folders.length && !data.tracks.length) {
-      parts.push(empty('Noch keine Musik gefunden. Lege Dateien in den Musikordner und starte unter „Verwaltung“ einen Scan.'));
+      parts.push(empty('Noch keine Musik gefunden. Lege Dateien in den Musikordner – sie werden automatisch erkannt (oder unter „Verwaltung“ neu scannen).'));
       return parts;
     }
     if (data.folders.length) {
@@ -931,8 +931,10 @@
         h('dl', { class: 'readout' },
           h('dt', { text: 'Musikordner' }),
           h('dd', null, h('span', { class: st.music_dir_readable ? 'lamp on' : 'lamp warn', text: st.music_dir_readable ? 'lesbar' : 'nicht lesbar' })),
+          h('dt', { text: 'Live-Erkennung' }),
+          h('dd', null, h('span', { class: st.watching ? 'lamp on' : 'lamp warn', text: st.watching ? 'aktiv – Änderungen erscheinen nach wenigen Sekunden' : 'aus – nur Intervall-Scan' })),
           h('dt', { text: 'Letzter Scan' }), h('dd', { text: fmtDate(st.last_scan_at) })),
-        h('label', { for: 'scan-interval', text: 'Automatisch scannen' }), interval,
+        h('label', { for: 'scan-interval', text: st.watching ? 'Zusätzlich regelmäßig scannen (Rückfall)' : 'Automatisch scannen' }), interval,
         scanButton);
     };
     renderLibrary(library);
@@ -1292,7 +1294,22 @@
     return { name: ROUTES[name] ? name : 'ordner', arg };
   }
 
-  async function route({ focus = false } = {}) {
+  /* Bibliothek live nachladen, sobald der Server neue, geänderte oder gelöschte Musik erkannt hat */
+  const LIBRARY_VIEWS = new Set(['ordner', 'alben', 'album', 'interpreten', 'interpret', 'titel']);
+  let libraryChanged;
+  async function watchLibrary() {
+    if ($('#shell').hidden || document.hidden) return;
+    let st;
+    try { st = await api('/api/library/status'); } catch { return; }
+    const changed = libraryChanged !== undefined && st.changed_at !== libraryChanged;
+    libraryChanged = st.changed_at;
+    if (!changed || !LIBRARY_VIEWS.has(currentRoute)) return;
+    /* Nicht neu aufbauen, während jemand in der Ansicht tippt oder filtert */
+    if ([...view.querySelectorAll('input, select')].some((el) => el === document.activeElement || (el.type !== 'checkbox' && el.value))) return;
+    route({ quiet: true });
+  }
+
+  async function route({ focus = false, quiet = false } = {}) {
     if ($('#shell').hidden) return;
     clearInterval(viewTimer);
     viewTimer = null;
@@ -1307,15 +1324,21 @@
     }
     if (name !== 'suche') $('#search').value = '';
     const token = ++routeToken;
-    view.replaceChildren(h('p', { class: 'loading', text: 'Lade …' }));
+    const scroll = [window.scrollX, window.scrollY, view.scrollTop];
+    if (!quiet) view.replaceChildren(h('p', { class: 'loading', text: 'Lade …' }));
     try {
       const content = await ROUTES[name](arg);
       if (token !== routeToken) return;
       view.replaceChildren();
       append(view, [content]);
       markPlaying();
+      if (quiet) {
+        view.scrollTop = scroll[2];
+        window.scrollTo(scroll[0], scroll[1]);
+        return;
+      }
     } catch (err) {
-      if (token !== routeToken || err.status === 401) return;
+      if (token !== routeToken || err.status === 401 || quiet) return;
       view.replaceChildren(head(err.status === 404 ? 'Nicht gefunden' : 'Das hat nicht geklappt'),
         h('p', { class: 'form-error', text: err.message }),
         h('a', { class: 'button', href: '#/ordner', text: 'Zu den Ordnern' }));
@@ -1386,6 +1409,8 @@
       }
       setupPlayer();
       window.addEventListener('hashchange', () => route({ focus: true }));
+      watchLibrary(); /* Ausgangsstand sofort merken, damit keine Änderung verloren geht */
+      setInterval(watchLibrary, 3000);
     }
     schedulePoll();
     renderPlayer();

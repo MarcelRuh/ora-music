@@ -105,6 +105,13 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
 - ✅ GitHub Actions: zusätzlich jeden Montag 04:00 UTC neu bauen (`YTDLP_REFRESH`), damit yt-dlp aktuell bleibt.
 - ⏳ **ZimaOS:** `:ro` beim Musik-Volume entfernen, `ORA_MUSIC_CHOWN: "true"` setzen (oder Rechte selbst vergeben), App aktualisieren, eine eigene Playlist nach `Remix1/YouTube` laden.
 
+## Ablauf 9: Live-Erkennung der Bibliothek
+
+- ✅ Server: `app/watcher.py` (inotify über ctypes, rekursiv, neue Unterordner werden nachüberwacht, Entprellung 2 s/max. 20 s, Musikordner fehlt → alle 15 s neu versuchen), `ORA_WATCH` (Standard an). 7 Tests in `tests/test_watcher.py` (Filter, Bündelung 5 Dateien → 1 Scan, `.part`/`.txt` ignoriert, Unterordner anlegen/umbenennen/löschen, Ordner fehlt, Ende-zu-Ende über die API). Server-Tests gesamt: 51 bestanden.
+- ✅ Testserver: MP3 in neuen Ordner kopiert → nach ca. 2 s in `/api/folders`, Log „Live-Erkennung: 1 neu“; gelöscht → nach ca. 4 s weg („1 entfernt“).
+- ✅ Web (Playwright): Ordneransicht offen, Ordner `LiveAlbum` angelegt → erscheint nach 4,3 s ohne Neuladen; gelöscht → verschwindet. Verwaltung zeigt „Live-Erkennung: aktiv“.
+- ⏳ **ZimaOS:** Image neu ziehen, MP3 in `/media/RAID5/music/…` kopieren und prüfen, dass es nach wenigen Sekunden in der App erscheint.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh

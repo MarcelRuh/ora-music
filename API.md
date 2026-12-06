@@ -65,10 +65,10 @@ IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Al
 | GET | `/api/tracks/{id}/stream` | Datei, korrekter `Content-Type` (audio/mpeg, audio/flac …), `Accept-Ranges: bytes`, **HTTP Range → 206** mit `Content-Range`; ungültiger Range → 416 |
 | GET | `/api/covers/{album_id}?sig=` | Bild (jpeg/png), `Cache-Control: private, max-age=86400`; `sig` = HMAC-SHA256(secret, album_id) hex, erste 32 Zeichen. Alternativ Bearer. Fehlt beides → 401 |
 | POST | `/api/library/rescan` | `{"added","updated","removed","total","duration_ms"}` (synchron; parallele Scans serialisieren) |
-| GET | `/api/library/status` | `{"total_tracks","total_albums","last_scan_at"(ISO),"scanning":bool,"music_dir_readable":bool}` |
+| GET | `/api/library/status` | `{"total_tracks","total_albums","last_scan_at"(ISO),"scanning":bool,"music_dir_readable":bool,"watching":bool,"changed_at"(ISO\|null)}` – `watching` = Live-Erkennung aktiv, `changed_at` = letzte Änderung der Bibliothek (Clients laden damit nach) |
 
 Scan: rekursiv `ORA_MUSIC_DIR` (Default `/music`; nur für Downloads beschreibbar nötig), Endungen .mp3 .flac (Pflicht) + .ogg .opus .m4a .wav.
-Inkrementell (mtime+size). Beim Start, dann alle `ORA_SCAN_INTERVAL` Sekunden (Default 120, 0 = aus) und per `/rescan`.
+Inkrementell (mtime+size). Beim Start, per `/rescan` und **live**: Linux-inotify überwacht den Musikordner rekursiv (`ORA_WATCH`, Default `on`); nach einer Änderung wird gescannt, sobald 2 s Ruhe ist (spätestens nach 20 s). `.part`- und andere Fremddateien lösen nichts aus. Zusätzlich als Rückfall alle `ORA_SCAN_INTERVAL` Sekunden (Default 120, 0 = aus).
 Fehlende Tags: Dateiname `"<Interpret> - <Titel>"`, `"01 - <Titel>"`, `"01. <Titel>"`, `"01 <Titel>"`; Album = Name des Elternordners,
 Interpret = Großelternordner (bei `Interpret/Album/Datei`) – sonst „Unbekannter Interpret“ / „Unbekanntes Album“.
 Cover: eingebettet (ID3 APIC, FLAC-Picture, MP4 covr) sonst `cover.jpg|folder.jpg|front.jpg|cover.png|folder.png` im Ordner;

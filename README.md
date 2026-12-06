@@ -36,7 +36,7 @@ Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITU
 
 ## 3. Erster Wiedergabetest
 
-1. Einen Ordner mit MP3-Dateien (z. B. `Remix1/`) in den Musikordner legen und in der App oben auf das Aktualisieren-Symbol („Bibliothek neu einlesen“) tippen (sonst automatisch nach `ORA_SCAN_INTERVAL` Sekunden).
+1. Einen Ordner mit MP3-Dateien (z. B. `Remix1/`) in den Musikordner legen – neue, geänderte und gelöschte Songs werden nach wenigen Sekunden automatisch erkannt (Live-Erkennung), die offene Ansicht lädt sich selbst nach. `ORA_SCAN_INTERVAL` ist nur noch der Rückfall, z. B. für Netzwerk-Freigaben.
 2. Im Tab *Ordner* den Ordner öffnen, einen Titel antippen und als Ziel **„Dieses Gerät“** wählen: Die Wiedergabe läuft auf dem Handy, Vorspulen geht per Seek-Leiste.
 3. Als Ziel **„Server-Lautsprecher“** wählen: Der Server spielt, auch wenn die App geschlossen ist. Ohne freigegebene Soundkarte erscheint „nicht verfügbar“.
 4. Server-Schnelltest ohne Handy: `ORA_ADMIN_PASSWORD=… BASE_URL=http://127.0.0.1:8780 sh scripts/server-smoketest.sh`

@@ -16,6 +16,7 @@ from .core import COOKIE, Problem, Store, missing
 from .downloads import Downloads
 from .library import ARTISTS, ORDER, TRACKS, Library
 from .player import Player
+from .watcher import Watcher
 
 
 class Login(BaseModel):
@@ -144,9 +145,15 @@ def create_app():
 
         def scan():
             try:
-                lib.scan()
+                return lib.scan()
             except Problem as exc:
                 logging.getLogger("uvicorn.error").warning("%s", exc.detail)
+
+        def live_scan():
+            result = scan()
+            if result and (result["added"] or result["updated"] or result["removed"]):
+                logging.getLogger("uvicorn.error").info(
+                    "Live-Erkennung: %(added)d neu, %(updated)d geändert, %(removed)d entfernt", result)
 
         def schedule():
             while not done.is_set():
@@ -155,6 +162,11 @@ def create_app():
                     scan()
                 wake.clear()
 
+        watcher = None
+        if os.getenv("ORA_WATCH", "on").strip().lower() not in ("off", "0", "false", "no", "aus"):
+            watcher = Watcher(store.music, live_scan)
+            watcher.start()
+        lib.watcher = watcher
         scan()
         state.downloads = downloads = Downloads(store, scan)
         worker = threading.Thread(target=schedule, daemon=True)
@@ -165,6 +177,8 @@ def create_app():
             done.set()
             wake.set()
             worker.join()
+            if watcher:
+                watcher.close()
             downloads.close()
             player.close()
 

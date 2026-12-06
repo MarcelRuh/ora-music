@@ -73,6 +73,7 @@ class Library:
     def __init__(self, store):
         self.store = store
         self.lock = Lock()
+        self.watcher = None
 
     def scan(self):
         with self.lock:
@@ -130,6 +131,9 @@ class Library:
                     db.executemany(f"INSERT OR REPLACE INTO tracks ({','.join(keys)}) "
                                    f"VALUES ({','.join(':'+k for k in keys)})", changes)
                 db.execute("INSERT OR REPLACE INTO private_state VALUES ('last_scan',?)", (json.dumps(now()),))
+                if changes or removed:
+                    db.execute("INSERT OR REPLACE INTO private_state VALUES ('library_changed',?)",
+                               (json.dumps(now()),))
             added = len(seen - old.keys())
             return dict(added=added, updated=len(changes)-added, removed=len(removed),
                         total=len(seen), duration_ms=round((time.monotonic()-started)*1000))
@@ -138,7 +142,9 @@ class Library:
         with self.store.db() as db:
             tracks, albums = db.execute("SELECT COUNT(*), COUNT(DISTINCT album_id) FROM tracks").fetchone()
         return dict(total_tracks=tracks, total_albums=albums, last_scan_at=self.store.get("last_scan"),
-                    scanning=self.lock.locked(), music_dir_readable=self.store.music.is_dir() and
+                    changed_at=self.store.get("library_changed"),
+                    scanning=self.lock.locked(), watching=bool(self.watcher and self.watcher.active),
+                    music_dir_readable=self.store.music.is_dir() and
                     os.access(self.store.music, os.R_OK | os.X_OK))
 
     def items(self, query, args=()):

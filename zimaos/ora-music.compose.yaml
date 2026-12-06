@@ -20,6 +20,7 @@ services:
       ORA_ADMIN_PASSWORD: bitte-aendern
       # Öffentlich über Nginx Proxy Manager: IP, von der NPM ankommt (siehe docs/ANLEITUNG.md, Abschnitt 5)
       ORA_TRUSTED_PROXIES: ""
+      # Neue Songs werden live erkannt (ORA_WATCH, Standard an); das Intervall ist nur der Rückfall
       ORA_SCAN_INTERVAL: "120"
       ORA_MUSIC_CHOWN: "false"
       ORA_SERVER_SPEAKER: auto

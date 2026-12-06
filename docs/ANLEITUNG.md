@@ -39,6 +39,11 @@ Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform 
 4. Update: neues Image bauen, Tag in `.env` setzen, dann `sudo docker compose up -d`. Daten und Einstellungen bleiben in `ORA_DATA_HOST_DIR` erhalten.
    **Nie `docker compose down -v`** verwenden.
 
+**Neue Songs erkennen (Live-Erkennung):** Der Server überwacht den Musikordner samt Unterordnern (Linux-inotify). Neue, geänderte, umbenannte oder gelöschte Songs erscheinen etwa 2 Sekunden nach dem Kopieren in der Bibliothek; geöffnete Ansichten (Ordner, Alben, Interpreten, Titel) laden sich selbst nach. Große Kopiervorgänge werden gebündelt (gescannt wird, sobald 2 s Ruhe ist, spätestens alle 20 s).
+- `ORA_WATCH` (Standard `on`): `off` schaltet die Live-Erkennung ab.
+- `ORA_SCAN_INTERVAL` (Standard 120 s): nur noch Rückfall, z. B. wenn der Musikordner eine Netzwerk-Freigabe (SMB/NFS) ist – dort meldet der Kernel Änderungen anderer Rechner nicht.
+- Sehr große Sammlungen mit zehntausenden Ordnern: Meldet das Log „Live-Erkennung: zu viele Ordner für inotify“, auf dem Host `fs.inotify.max_user_watches` erhöhen (z. B. `sudo sysctl fs.inotify.max_user_watches=524288`). Bis dahin greift der Intervall-Scan.
+
 `.env` und `data/` stehen in `.gitignore`. Zugangsdaten gehören nicht ins Repository.
 
 ## 3. Server-Lautsprecher (optional, Audio-Hardware)
@@ -153,7 +158,7 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 5. **Downloads:** YouTube-Videos und Playlists direkt in einen Ordner laden – siehe Abschnitt 9.
 6. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
    - Server: Version, Server-Lautsprecher verfügbar ja/nein.
-   - Bibliothek: Anzahl Titel/Alben, letzter Scan, Musikordner lesbar, **Bibliothek neu einlesen**.
+   - Bibliothek: Anzahl Titel/Alben, Musikordner lesbar, **Live-Erkennung** (aktiv/aus), letzter Scan, Rückfall-Intervall, **Bibliothek neu einlesen**.
    - **Passwort ändern:** das neue Passwort gilt sofort; alle anderen Geräte (Handy, andere Browser) werden abgemeldet.
    - **Angemeldete Geräte:** alle App- und Browser-Sitzungen mit letzter Nutzung, einzeln abmelden oder „alle anderen abmelden“.
 
