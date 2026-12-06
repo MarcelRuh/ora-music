@@ -193,7 +193,7 @@ Menüpunkt **Downloads** in der Web-Oberfläche (`#/downloads`).
    - *Original* – beste Qualität, so wie YouTube sie liefert (meist Opus, sonst M4A), ohne Umwandlung.
    - *M4A* – AAC, gut für Apple-Geräte und ältere Player.
    - *MP3* – für alte Geräte, wird umgewandelt (VBR, beste Stufe). Höher als das Original wird die Qualität dadurch nicht.
-5. **Herunterladen.** Unter *Aufträge* sieht man Fortschritt, Titel x von y, Fehler und kann abbrechen. Es läuft immer ein Auftrag, weitere warten (höchstens 50). Danach liest der Server die Bibliothek neu ein; „Öffnen“ springt in den Zielordner.
+5. **Herunterladen.** Unter *Aufträge* stehen oben die laufenden und wartenden Downloads (*Läuft*, mit Fortschritt in Prozent, „Titel x von y“ und dem aktuellen Lied, Abbrechen), darunter der *Verlauf* mit Status-Symbol, Format, Zielordner, Uhrzeit, Anzahl gespeicherter Dateien und eventuellen Fehlern. Es läuft immer ein Auftrag, weitere warten (höchstens 50). Danach liest der Server die Bibliothek neu ein; „Öffnen“ springt in den Zielordner.
 
 Jede Datei bekommt Titel, Interpret, Album (bei Playlists der Playlist-Name), Tracknummer und ein quadratisches Cover. Vorhandene Dateien werden übersprungen – eine Playlist einfach erneut laden, um neue Titel nachzuholen. Private, gelöschte oder gesperrte Videos werden als Fehler gemeldet, der Rest der Playlist läuft weiter.
 

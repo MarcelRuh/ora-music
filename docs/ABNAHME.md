@@ -112,6 +112,11 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
 - ✅ Web (Playwright): Ordneransicht offen, Ordner `LiveAlbum` angelegt → erscheint nach 4,3 s ohne Neuladen; gelöscht → verschwindet. Verwaltung zeigt „Live-Erkennung: aktiv“.
 - ⏳ **ZimaOS:** Image neu ziehen, MP3 in `/media/RAID5/music/…` kopieren und prüfen, dass es nach wenigen Sekunden in der App erscheint.
 
+## Ablauf 10: Übersichtlichere Auftragsliste (Downloads)
+
+- ✅ Web: Aufträge getrennt in *Läuft* und *Verlauf*, Zusammenfassung im Kopf („1 lädt · 1 wartet · 2 fertig …“), farbiges Status-Symbol je Zeile, Chips für Format und Zielordner (anklickbar, sobald Dateien da sind), Zeitangabe („gerade eben“, „vor 5 Min.“, „gestern 21:04“, genaue Zeit als Tooltip), große Fortschrittsleiste mit Prozent und „Titel x von y · aktueller Titel“, Zähler gespeichert/schon da, Fehler als rote, Hinweise als gelbe Box, Warteschlangenplatz, Link statt roher URL, solange der Titel unbekannt ist; „Entfernen“ im Verlauf als kompakter ×-Knopf mit Beschriftung für Screenreader.
+- ✅ Playwright mit 6 Beispielaufträgen (läuft, wartet, fertig, fertig mit Hinweis, fehlgeschlagen, abgebrochen) bei 1280 px und 390 px geprüft – keine Überläufe.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh

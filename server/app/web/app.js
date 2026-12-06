@@ -1172,52 +1172,131 @@
     const statusPanel = h('div', { class: 'panel' });
     const jobsPanel = h('div', { class: 'panel dl-jobs' });
 
-    const jobTitle = (job) => (job.playlist ? job.playlist_title || job.title || 'Playlist' : job.title || job.url);
+    /* Kurzform eines Links, solange yt-dlp den Titel noch nicht kennt */
+    function shortLink(raw) {
+      try {
+        const url = new URL(raw);
+        const host = url.hostname.replace(/^(www|m|music)\./, '');
+        const v = url.searchParams.get('v'), list = url.searchParams.get('list');
+        return host + (v ? ' · Video ' + v : list ? ' · Playlist ' + list : url.pathname.length > 1 ? url.pathname : '');
+      } catch { return raw; }
+    }
+    const jobTitle = (job) => (job.playlist ? job.playlist_title || job.title : job.title) || null;
     function jobFolder(job) {
       if (job.last_file && job.last_file.includes('/')) return job.last_file.slice(0, job.last_file.lastIndexOf('/'));
       return job.folder || '';
     }
+    /* „gerade eben“, „vor 5 Min.“, „heute 15:02“, „gestern 21:04“, „4. Dez., 10:00“ */
+    const clock = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
+    const dayClock = new Intl.DateTimeFormat('de-DE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    function ago(iso) {
+      const date = new Date(iso);
+      if (!iso || Number.isNaN(date.getTime())) return null;
+      const now = new Date();
+      const sec = (now - date) / 1000;
+      if (sec < 45) return 'gerade eben';
+      if (sec < 3600) return `vor ${Math.max(1, Math.round(sec / 60))} Min.`;
+      const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const days = Math.round((day(now) - day(date)) / 86400000);
+      if (days === 0) return 'heute ' + clock.format(date);
+      if (days === 1) return 'gestern ' + clock.format(date);
+      return dayClock.format(date);
+    }
+    const timeTag = (iso, prefix) => {
+      const rel = ago(iso);
+      return rel ? h('time', { datetime: iso, title: fmtDate(iso) }, icon('clock'), prefix + rel) : null;
+    };
     async function drop(job) {
       await api('/api/downloads/' + encodeURIComponent(job.id), { method: 'DELETE' });
       await refresh();
     }
-    function jobLine(job) {
-      const [label, lamp] = DL_STATUS[job.status] || [job.status, ''];
+    const DL_ICON = { queued: 'clock', running: 'download', canceling: 'remove', done: 'check', failed: 'alert', canceled: 'remove' };
+    const chip = (text, cls = '') => h('span', { class: 'dl-chip ' + cls, text });
+
+    function jobLine(job, place) {
+      const [label] = DL_STATUS[job.status] || [job.status];
+      const active = dlActive(job);
       const pct = Math.round((job.progress || 0) * 100);
-      const bits = [];
-      if (job.playlist && job.items) bits.push(`Titel ${Math.min(Math.max(job.item || 0, 1), job.items)} von ${job.items}`);
-      if (job.status === 'running' && job.playlist && job.title) bits.push(job.title);
-      if (job.files) bits.push(plural(job.files, 'Datei', 'Dateien') + ' gespeichert');
-      if (job.skipped) bits.push(plural(job.skipped, 'Titel', 'Titel') + ' schon vorhanden');
-      bits.push((job.format || '').toUpperCase());
-      bits.push('→ ' + (job.folder || 'Hauptordner') + (job.subfolder ? ' / ‹Playlist›' : ''));
+      const title = jobTitle(job);
+
+      /* Titelzeile: Name oder – solange unbekannt – ein Hinweis plus Kurzlink */
+      const what = h('div', { class: 'what' },
+        h('span', { class: title ? 'dl-name' : 'dl-name pending',
+          text: title || (active ? (job.playlist ? 'Playlist wird gelesen …' : 'Titel wird ermittelt …') : (job.playlist ? 'Unbekannte Playlist' : 'Unbekannter Titel')) }),
+        job.playlist ? h('span', { class: 'badge', text: 'Playlist' }) : null);
+      const link = title || !/^https?:\/\//i.test(job.url || '') ? null : h('a', { class: 'dl-url', href: job.url, target: '_blank', rel: 'noopener noreferrer', text: shortLink(job.url), title: job.url });
+
+      /* Metazeile: Status · Format · Ziel · Zeit */
+      const where = ['Musik', ...(job.folder ? job.folder.split('/') : [])].join(' › ') + (job.subfolder ? ' › ‹Playlist›' : '');
+      const hasFiles = job.files || job.skipped;
+      const folderChip = hasFiles
+        ? h('a', { class: 'dl-chip dl-folder', href: folderHref(jobFolder(job)), title: 'Ordner öffnen' }, icon('folder'), ['Musik', ...jobFolder(job).split('/').filter(Boolean)].join(' › '))
+        : h('span', { class: 'dl-chip dl-folder' }, icon('folder'), where);
+      const statusText = job.status === 'queued' && place ? `wartet · Platz ${place}` : label;
+      const meta = h('div', { class: 'dl-meta' },
+        h('span', { class: 'dl-state', text: statusText }),
+        chip((job.format || 'original').toUpperCase(), 'fmt'),
+        folderChip,
+        job.finished_at ? timeTag(job.finished_at, '') : timeTag(job.created_at, ''));
+
+      /* Fortschritt nur bei laufenden Aufträgen */
+      let progress = null;
+      if (job.status === 'running' || job.status === 'canceling') {
+        const fill = h('span');
+        fill.style.width = `${pct}%`; /* per CSSOM, weil die CSP Inline-Styles sperrt */
+        const step = job.playlist && job.items ? `Titel ${Math.min(Math.max(job.item || 0, 1), job.items)} von ${job.items}` : null;
+        progress = h('div', { class: 'dl-progress' },
+          h('div', { class: 'dl-progress-top' },
+            h('span', { class: 'dl-step' }, step ? h('b', { text: step }) : null,
+              job.playlist && job.title ? h('span', { class: 'dl-current', text: (step ? ' · ' : '') + job.title }) : null,
+              !step && !job.playlist ? 'Lädt …' : null),
+            h('span', { class: 'dl-pct', text: `${pct} %` })),
+          h('div', { class: 'dl-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct),
+            'aria-label': 'Fortschritt ' + (title || 'Download') }, fill));
+      }
+
+      /* Zähler */
+      const counts = [];
+      if (job.files) counts.push(chip(plural(job.files, 'Datei', 'Dateien') + ' gespeichert', 'ok'));
+      if (job.skipped) counts.push(chip(plural(job.skipped, 'Titel', 'Titel') + ' schon da', ''));
+      if (job.status === 'canceled' && job.playlist && job.items > 1) counts.push(chip(`abgebrochen bei ${Math.max(job.item || 0, 1)} von ${job.items}`, ''));
+
+      const msg = job.error ? h('div', { class: 'dl-msg ' + (job.status === 'failed' ? 'bad' : 'hint'), role: job.status === 'failed' ? 'alert' : null },
+        icon('alert'), h('span', { text: job.error })) : null;
 
       const actions = [];
-      if (dlActive(job)) {
-        const stop = button('Abbrechen', null, { small: true, danger: true });
+      if (active) {
+        const stop = button(job.status === 'queued' ? 'Entfernen' : 'Abbrechen', null, { small: true, danger: true });
         stop.addEventListener('click', busy(stop, () => drop(job)));
         stop.disabled = job.status === 'canceling';
         actions.push(stop);
       } else {
-        if (job.status === 'done' && (job.files || job.skipped)) {
-          actions.push(h('a', { class: 'button small', href: folderHref(jobFolder(job)) }, icon('folder'), 'Öffnen'));
-        }
-        const remove = button('Entfernen', null, { small: true });
+        if (job.status === 'done' && hasFiles) actions.push(h('a', { class: 'button small', href: folderHref(jobFolder(job)) }, icon('folder'), 'Öffnen'));
+        const remove = h('button', { class: 'button small icon-only', type: 'button', 'aria-label': 'Auftrag aus der Liste entfernen', title: 'Aus der Liste entfernen' }, icon('remove'));
         remove.addEventListener('click', busy(remove, () => drop(job)));
         actions.push(remove);
       }
-      const fill = h('span');
-      fill.style.width = `${pct}%`; /* per CSSOM, weil die CSP Inline-Styles sperrt */
-      const bar = h('div', { class: 'dl-bar' + (job.status === 'queued' ? ' idle' : ''), role: 'progressbar',
-        'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct), 'aria-label': 'Fortschritt' }, fill);
-      return h('li', null,
-        h('div', { class: 'dl-main' },
-          h('div', { class: 'what' }, jobTitle(job), job.playlist ? h('span', { class: 'badge', text: 'Playlist' }) : null),
-          h('div', { class: 'when' }, h('span', { class: 'lamp ' + lamp, text: label }),
-            job.status === 'running' ? ` · ${pct} %` : null, ' · ', bits.join(' · ')),
-          dlActive(job) ? bar : null,
-          job.error ? h('p', { class: job.status === 'failed' ? 'form-error' : 'note', text: job.error }) : null),
+
+      return h('li', { class: 'dl-job is-' + job.status },
+        h('span', { class: 'dl-icon', title: label }, icon(DL_ICON[job.status] || 'note')),
+        h('div', { class: 'dl-main' }, what, link, meta, progress,
+          counts.length ? h('div', { class: 'dl-counts' }, counts) : null, msg),
         h('div', { class: 'actions' }, actions));
+    }
+
+    function jobGroups() {
+      const order = { running: 0, canceling: 0, queued: 1 };
+      const live = data.jobs.filter(dlActive).sort((a, b) => order[a.status] - order[b.status] || String(a.created_at).localeCompare(String(b.created_at)));
+      const past = data.jobs.filter((j) => !dlActive(j));
+      const n = (st) => data.jobs.filter((j) => st.includes(j.status)).length;
+      const sum = [[n(['running', 'canceling']), 'lädt', 'run'], [n(['queued']), 'wartet', ''], [n(['done']), 'fertig', 'ok'],
+        [n(['failed']), 'fehlgeschlagen', 'bad'], [n(['canceled']), 'abgebrochen', '']].filter(([c]) => c);
+      let place = 0;
+      const out = [];
+      if (live.length) out.push(h('h3', { class: 'dl-group', text: 'Läuft' }),
+        h('ul', { class: 'dl-list' }, live.map((j) => jobLine(j, j.status === 'queued' ? ++place : 0))));
+      if (past.length) out.push(h('h3', { class: 'dl-group', text: 'Verlauf' }), h('ul', { class: 'dl-list' }, past.map((j) => jobLine(j, 0))));
+      return { out, sum };
     }
 
     function render() {
@@ -1244,11 +1323,13 @@
         await api('/api/downloads', { method: 'DELETE' });
         await refresh();
       }));
+      const { out, sum } = jobGroups();
       jobsPanel.replaceChildren(
-        h('div', { class: 'dl-jobs-head' }, h('h2', { text: 'Aufträge' }), clear),
-        data.jobs.length
-          ? h('ul', { class: 'sessions dl-list' }, data.jobs.map(jobLine))
-          : h('p', { class: 'note', text: 'Noch keine Downloads. Füge oben einen Link ein.' }));
+        h('div', { class: 'dl-jobs-head' },
+          h('div', { class: 'dl-jobs-title' }, h('h2', { text: 'Aufträge' }),
+            sum.length ? h('p', { class: 'dl-sum', 'aria-live': 'polite' }, sum.map(([c, t, cls]) => h('span', { class: cls, text: `${c} ${t}` }))) : null),
+          clear),
+        ...(out.length ? out : [h('p', { class: 'note', text: 'Noch keine Downloads. Füge oben einen Link ein.' })]));
     }
 
     let wasActive = data.jobs.some(dlActive);
