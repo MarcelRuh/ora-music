@@ -124,12 +124,122 @@ def test_web_playback(client, auth, remote):
     assert r.status_code == 200 and r.json()["access_token"] == "fresh" and r.headers["cache-control"] == "no-store"
     found = client.get("/api/spotify/search", headers=auth, params={"q": "lied"}).json()
     assert seen["search"]["limit"] == "10"
-    assert found["tracks"] == [dict(uri="spotify:track:abc", name="Lied", artists=["Band"], album="Platte",
-                                    image_url="https://i.scdn.co/x", duration_ms=1000)]
+    assert found["tracks"] == [dict(uri="spotify:track:abc", id="abc", name="Lied", artists=["Band"],
+                                    artist_refs=[dict(id=None, name="Band")], album="Platte", album_id=None,
+                                    image_url="https://i.scdn.co/x", duration_ms=1000, explicit=False)]
+    assert found["next_offset"]["tracks"] is None and found["artists"] == []
     assert found["albums"][0]["year"] == "2001" and found["playlists"][0]["total"] == 4
     assert client.get("/api/spotify/playlists", headers=auth).json()["items"][0]["total"] == 7
     body = {"device_id": "web", "context_uri": "spotify:playlist:ghi", "offset": 2}
     assert client.post("/api/spotify/play", headers=auth, json=body).status_code == 204
     assert seen["play"] == ({"device_id": "web"}, {"context_uri": "spotify:playlist:ghi", "offset": {"position": 2}})
-    for bad in ({"context_uri": "https://evil"}, {"uris": ["spotify:album:x"]}, {"uris": []}):
+    body = {"device_id": "web", "context_uri": "spotify:playlist:ghi", "offset": 2, "offset_uri": "spotify:track:t9"}
+    assert client.post("/api/spotify/play", headers=auth, json=body).status_code == 204
+    assert seen["play"][1] == {"context_uri": "spotify:playlist:ghi", "offset": {"uri": "spotify:track:t9"}}
+    for bad in ({"context_uri": "https://evil"}, {"uris": ["spotify:album:x"]}, {"uris": []},
+                {"context_uri": "spotify:playlist:ghi", "offset_uri": "spotify:album:x"}):
         assert client.post("/api/spotify/play", headers=auth, json=bad).status_code == 422
+
+
+def test_browse_and_library(client, auth, remote):
+    import json
+    s, use = remote
+    seen = []
+    track = lambda i, artist="a1": {"uri": f"spotify:track:t{i}", "name": f"Lied {i}", "duration_ms": 1000,
+                                    "artists": [{"id": artist, "uri": f"spotify:artist:{artist}", "name": "Band"}],
+                                    "album": {"uri": "spotify:album:al", "name": "Platte", "images": []}}
+    def handle(req):
+        path, params = req.url.path, dict(req.url.params)
+        seen.append((req.method, path, params))
+        if path == "/v1/search" and params["q"] == "tag:new":
+            return httpx.Response(200, json={"albums": {"next": "x", "items": [
+                {"uri": "spotify:album:n1", "name": "Neu", "release_date": "2026-12-01", "artists": []}]}})
+        if path == "/v1/search" and params["type"] == "artist":
+            return httpx.Response(200, json={"artists": {"next": "x", "items": [
+                {"uri": "spotify:artist:a1", "name": "Band", "images": [], "genres": ["rock"]}]}})
+        if path == "/v1/search":
+            return httpx.Response(200, json={"tracks": {"items": [track(1), track(2, "fremd")]}})
+        if path == "/v1/albums/al":
+            return httpx.Response(200, json={"uri": "spotify:album:al", "name": "Platte", "artists": [],
+                                             "images": [{"url": "https://i.scdn.co/c"}], "release_date": "1999",
+                                             "tracks": {"next": "y", "items": [
+                                                 {"uri": "spotify:track:t1", "name": "Eins", "artists": []}]}})
+        if path == "/v1/albums/al/tracks":
+            return httpx.Response(200, json={"items": [{"uri": "spotify:track:t2", "name": "Zwei", "artists": []}]})
+        if path == "/v1/albums/weg":
+            return httpx.Response(404, json={"error": {"status": 404, "message": "Non existing id"}})
+        if path == "/v1/artists/a1":
+            return httpx.Response(200, json={"uri": "spotify:artist:a1", "name": "Band", "images": []})
+        if path == "/v1/artists/a1/albums":
+            return httpx.Response(200, json={"items": [{"uri": "spotify:album:al", "name": "Platte"}]})
+        if path == "/v1/playlists/mine":
+            return httpx.Response(200, json={"uri": "spotify:playlist:mine", "name": "Meine", "items": {
+                "total": 2, "items": [{"item": track(1)}, {"item": {"uri": "spotify:local:x", "name": "lokal"}}]}})
+        if path == "/v1/playlists/other":
+            return httpx.Response(200, json={"uri": "spotify:playlist:other", "name": "Fremd"})
+        if path == "/v1/me/tracks":
+            return httpx.Response(200, json={"total": 1, "items": [{"track": track(3)}]})
+        if path == "/v1/me/following":
+            return httpx.Response(200, json={"artists": {"next": "z", "cursors": {"after": "a1"}, "items": [
+                {"uri": "spotify:artist:a1", "name": "Band"}]}})
+        if path == "/v1/me/library/contains":
+            return httpx.Response(200, json=[True, False])
+        if path == "/v1/me/player/recently-played":
+            return httpx.Response(200, json={"items": [{"track": track(1)}, {"track": track(1)}, {"track": track(2)}]})
+        if path == "/v1/me/top/artists":
+            return httpx.Response(403, json={"error": {"status": 403, "message": "Insufficient client scope"}})
+        if path == "/v1/me/library":
+            return httpx.Response(200)
+        return httpx.Response(204)
+    use(handle)
+    s.store.put("spotify", dict(access="a", refresh="r", expires=time.time() + 3600, scope="streaming"))
+    status = client.get("/api/spotify/status", headers=auth).json()
+    assert status["streaming"] and status["needs_reconnect"] and "neu" in status["next_step"]
+    from app.spotify import SCOPES
+    s.store.put("spotify", dict(access="a", refresh="r", expires=time.time() + 3600, scope=SCOPES))
+    assert client.get("/api/spotify/status", headers=auth).json()["needs_reconnect"] is False
+
+    new = client.get("/api/spotify/new", headers=auth, params={"offset": 10}).json()
+    assert new["items"][0]["id"] == "n1" and new["next_offset"] == 20
+    assert seen[-1][2] == {"q": "tag:new", "type": "album", "limit": "10", "offset": "10"}
+    found = client.get("/api/spotify/search", headers=auth, params={"q": "band", "type": "artist"}).json()
+    assert found["artists"][0]["genres"] == ["rock"] and found["next_offset"]["artists"] == 10
+    assert client.get("/api/spotify/search", headers=auth, params={"q": "x", "type": "foo"}).status_code == 422
+
+    album = client.get("/api/spotify/album/al", headers=auth).json()
+    assert [t["name"] for t in album["tracks"]] == ["Eins", "Zwei"]
+    assert album["tracks"][1]["image_url"] == "https://i.scdn.co/c" and album["year"] == "1999"
+    r = client.get("/api/spotify/album/weg", headers=auth)
+    assert r.status_code == 404 and r.json()["code"] == "NOT_FOUND"
+    assert client.get("/api/spotify/album/b%C3%A4d", headers=auth).status_code == 422
+
+    artist = client.get("/api/spotify/artist/a1", headers=auth).json()
+    assert artist["albums"][0]["id"] == "al" and [t["id"] for t in artist["tracks"]] == ["t1"]
+    assert ("GET", "/v1/search", {"q": 'artist:"Band"', "type": "track", "limit": "10"}) in seen
+
+    mine = client.get("/api/spotify/playlist/mine", headers=auth).json()
+    assert mine["readable"] and [t["id"] for t in mine["tracks"]] == ["t1"] and mine["total"] == 2
+    other = client.get("/api/spotify/playlist/other", headers=auth).json()
+    assert other["readable"] is False and other["tracks"] is None
+
+    liked = client.get("/api/spotify/library/tracks", headers=auth).json()
+    assert liked["items"][0]["id"] == "t3" and liked["next_offset"] is None
+    artists = client.get("/api/spotify/library/artists", headers=auth).json()
+    assert artists["next_after"] == "a1"
+    flags = client.get("/api/spotify/library/contains", headers=auth,
+                       params={"uris": "spotify:track:t1,spotify:album:al"}).json()
+    assert flags == {"spotify:track:t1": True, "spotify:album:al": False}
+    assert client.get("/api/spotify/library/contains", headers=auth, params={"uris": "evil"}).status_code == 422
+    body = {"uris": ["spotify:track:t1", "spotify:album:al"]}
+    assert client.put("/api/spotify/library", headers=auth, json=body).status_code == 204
+    assert seen[-1][:3] == ("PUT", "/v1/me/library", {"uris": "spotify:track:t1,spotify:album:al"})
+    assert client.request("DELETE", "/api/spotify/library", headers=auth, json=body).status_code == 204
+    assert seen[-1][0] == "DELETE"
+    assert client.put("/api/spotify/library", headers=auth, json={"uris": ["x"] * 41}).status_code == 422
+
+    assert [t["id"] for t in client.get("/api/spotify/recent", headers=auth).json()["items"]] == ["t1", "t2"]
+    r = client.get("/api/spotify/top", headers=auth, params={"type": "artists"})
+    assert r.status_code == 409 and r.json()["code"] == "SPOTIFY_RECONNECT_REQUIRED"
+    assert client.post("/api/spotify/queue", headers=auth, json={"uri": "spotify:track:t1"}).status_code == 204
+    assert seen[-1][1:] == ("/v1/me/player/queue", {"uri": "spotify:track:t1"})
+    assert client.post("/api/spotify/queue", headers=auth, json={"uri": "spotify:album:al"}).status_code == 422

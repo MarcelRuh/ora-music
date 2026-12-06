@@ -138,3 +138,9 @@ unzip -p app/build/outputs/apk/debug/app-debug.apk 'classes*.dex' | strings | gr
 ```
 
 APK: `app-debug.apk`, 21,7 MB, SHA-256 `ca4b9439f17f5badd8dba5669c4c83d7601cb17422121bfe0efe2ecb8492783b`.
+
+## Spotify im Browser stöbern (Web-Oberfläche)
+- ✅ 33 Server-Tests, darunter alle neuen Routen (Suche mit Typ und Seiten, Neuerscheinungen, Album, Künstler, Playlist lesbar/fremd, Bibliothek, Speichern/Entfernen, Warteschlange, Top, zuletzt gehört, 422 bei ungültigen IDs/URIs).
+- ✅ Oberfläche gegen eine simulierte Spotify-API geprüft (Playwright, 1440 px und 390 px): Entdecken, Suche (alle/Titel, „Mehr laden“), Bibliothek (Playlists, Lieblingssongs), Album, Künstler, eigene und fremde Playlist. Keine Konsolenfehler außer dem im Test gesperrten SDK.
+- ⏳ Mit echtem Konto: einmal neu verbinden, dann suchen, ein Album ab Titel 3 abspielen, Herz setzen und in der Spotify-App prüfen.
+

@@ -143,7 +143,7 @@ Der Server gibt **keinen Spotify-Ton** selbst aus. Spotify läuft auf zwei offiz
 
 | Ort | Wer gibt den Ton aus? | Wo wird gesteuert? |
 |---|---|---|
-| Browser (PC) | Der Browser selbst (Web Playback SDK) | Web-Oberfläche, Bereich *Spotify*: Suche, Playlists, Player unten |
+| Browser (PC) | Der Browser selbst (Web Playback SDK) | Web-Oberfläche, Bereich *Spotify*: Suche, Entdecken, Bibliothek, Player unten |
 | Handy | Die offizielle Spotify-App auf dem Handy (oder ein anderes Connect-Gerät) | ora-music-Tab *Spotify* (Gerät wählen, Play/Pause/Skip) oder per **„Wechsel zur Spotify-App“** direkt dort |
 | Server | Nur ein **offizieller Spotify-Client oder Connect-Lautsprecher** am Server, angemeldet mit demselben Premium-Konto. Er erscheint dann in der Geräteliste, „Hier abspielen“ überträgt die Wiedergabe. Der Linux-Desktop-Client existiert (deb/snap), wird von Spotify aber „nicht aktiv unterstützt“. Ohne ihn ist der Server **kein** Spotify-Ziel. | ora-music-Tab *Spotify* |
 | Auto | Die Spotify-App auf dem Handy | Der **eigene Spotify-Eintrag** in Android Auto. ora-music zeigt im Auto keine Spotify-Inhalte. |
@@ -169,7 +169,7 @@ Der Server gibt **keinen Spotify-Ton** selbst aus. Spotify läuft auf zwei offiz
 3. Unter *User Management* das eigene Konto eintragen.
 4. Die Client-ID in `.env` als `ORA_SPOTIFY_CLIENT_ID` eintragen und den Container neu starten. Das Client-Secret wird nicht gebraucht.
 5. **Verbinden:** in der Web-Oberfläche unter *Spotify* bzw. *Verwaltung* oder in der App im Tab *Spotify* auf **„Mit Spotify verbinden“** und bei Spotify anmelden.
-   - Wer Spotify vor diesem Update verbunden hat, muss **einmal neu verbinden**, weil die Berechtigung `streaming` neu dazukommt. Die Oberfläche zeigt dann „Neu verbinden“.
+   - Wer Spotify vor diesem Update verbunden hat, muss **einmal neu verbinden**, weil neue Berechtigungen dazukommen (`streaming`, Bibliothek lesen/ändern, Künstlern folgen, zuletzt gehört, Top-Titel). Die Oberfläche zeigt dann „Neu verbinden“.
 6. **Im Browser:** Titel, Album oder Playlist anklicken. Der Ton kommt direkt aus dem Browser. Mit **„Wiedergabe hierher holen“** übernimmt der Browser eine laufende Wiedergabe von einem anderen Gerät. Unter *Geräte* lässt sie sich wieder an Handy oder Lautsprecher abgeben.
 7. **In der App:** Spotify auf dem Zielgerät öffnen, in ora-music das Gerät wählen und „Hier abspielen“ tippen.
 
@@ -192,7 +192,13 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - **Dieser Browser** – der Titel wird in den Browser gestreamt (Vorspulen, Lautstärke, Warteschlange). Nach dem Neuladen geht es an derselben Stelle weiter.
    - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
    - Tastatur: Leertaste = Play/Pause.
-4. **Spotify:** spielt Spotify direkt im Browser ab. Dort gibt es Suche, die eigenen Playlists, die Geräteliste und „Wiedergabe hierher holen“. Der Player unten steuert dann Spotify und färbt sich grün (siehe Abschnitt 7).
+4. **Spotify:** spielt Spotify direkt im Browser ab, ganz ohne Spotify-App. Der Player unten steuert dann Spotify und färbt sich grün (siehe Abschnitt 7).
+   - **Suchen:** Im Spotify-Bereich sucht das Suchfeld oben bei Spotify (Titel, Künstler, Alben, Playlists, mit Filter und „Mehr laden“).
+   - **Entdecken:** Neuerscheinungen, zuletzt gehört, deine Top-Titel und Top-Künstler (4 Wochen, 6 Monate, 1 Jahr).
+   - **Bibliothek:** deine Playlists, Lieblingssongs, gespeicherten Alben und gefolgten Künstler.
+   - **Künstler-, Album- und Playlist-Seiten:** abspielen, ab einem Titel starten, mit dem Herz speichern bzw. folgen, Titel in die Warteschlange.
+   - **Geräte & Konto:** Geräteliste und „Wiedergabe hierher holen“.
+   - Grenzen des Spotify Development Mode: je Suchseite höchstens 10 Treffer; „Beliebte Titel“ eines Künstlers kommen aus der Suche; bei fremden Playlists (z. B. von Spotify) zeigt Spotify keine Titelliste, „Abspielen“ geht trotzdem.
 5. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
    - Server: Version, Server-Lautsprecher verfügbar ja/nein, Spotify eingerichtet ja/nein.
    - Bibliothek: Anzahl Titel/Alben, letzter Scan, Musikordner lesbar, **Bibliothek neu einlesen**.

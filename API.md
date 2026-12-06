@@ -108,9 +108,22 @@ Tokens (access/refresh) nur in der DB, nie im Log.
 |---|---|---|
 | GET | `/api/spotify/status` | `{"configured":bool,"connected":bool,"streaming":bool,"needs_reconnect":bool,"redirect_uri":str\|null,"account":{"display_name","product"}\|null,"next_step":str\|null}` |
 | GET | `/api/spotify/token` | `{"access_token","expires_in"}` für das Web Playback SDK im Browser (`Cache-Control: no-store`, wird bei Bedarf erneuert); 409 `SPOTIFY_RECONNECT_REQUIRED` ohne Scope `streaming` |
-| GET | `/api/spotify/search?q=` | `{"tracks":[{"uri","name","artists","album","image_url","duration_ms"}],"albums":[{"uri","name","artists","image_url","year","total"}],"playlists":[{"uri","name","owner","image_url","total"}]}` (je höchstens 10, Development Mode) |
-| GET | `/api/spotify/playlists` | `{"items":[{"uri","name","owner","image_url","total"}]}` (eigene und gefolgte, max. 50) |
-| POST | `/api/spotify/play` | Body `{"device_id"?, "context_uri"?, "uris"?, "offset"?}` → 204. `context_uri` = `spotify:album:…`/`spotify:playlist:…`, `uris` = Titel-URIs (max. 100); ungültige URIs → 422 |
+| GET | `/api/spotify/search?q=&type=all\|track\|album\|artist\|playlist&offset=` | `{"tracks":[Track],"albums":[Album],"artists":[Artist],"playlists":[Playlist],"next_offset":{"tracks":int\|null,…}}` – je Seite höchstens 10 (Development Mode), `offset` ≤ 1000 |
+| GET | `/api/spotify/new?offset=` | Neuerscheinungen `{"items":[Album],"next_offset"}` (Suche mit `tag:new`, der Browse-Endpunkt fehlt im Development Mode) |
+| GET | `/api/spotify/album/{id}` | `Album` + `release_date`, `tracks:[Track]` (bis 500 Titel) |
+| GET | `/api/spotify/artist/{id}` | `Artist` + `tracks:[Track]` (beliebte Titel über die Suche), `albums:[Album]`, `albums_next_offset` |
+| GET | `/api/spotify/artist/{id}/albums?offset=` | `{"items":[Album],"next_offset"}` |
+| GET | `/api/spotify/playlist/{id}` | `Playlist` + `readable:bool`, `tracks:[Track]\|null`, `next_offset`. Fremde Playlists liefert Spotify im Development Mode ohne Titel → `readable:false` (Abspielen per `context_uri` geht trotzdem) |
+| GET | `/api/spotify/playlist/{id}/items?offset=` | `{"items":[Track],"next_offset"}` |
+| GET | `/api/spotify/library/tracks?offset=` · `/library/albums?offset=` | Lieblingssongs bzw. gespeicherte Alben `{"items","total","next_offset"}` |
+| GET | `/api/spotify/library/artists?after=` | gefolgte Künstler `{"items":[Artist],"total","next_after"}` |
+| GET | `/api/spotify/library/contains?uris=a,b` | `{"spotify:track:…":bool,…}` (gespeichert/gefolgt?) |
+| PUT · DELETE | `/api/spotify/library` | Body `{"uris":[…]}` (max. 40; Titel, Alben, Playlists, Künstler) → 204: speichern/folgen bzw. entfernen |
+| GET | `/api/spotify/recent` | `{"items":[Track]}` zuletzt gehört (ohne Doppelte) |
+| GET | `/api/spotify/top?type=tracks\|artists&range=short_term\|medium_term\|long_term` | `{"items":[Track]\|[Artist]}` (max. 20) |
+| POST | `/api/spotify/queue` | Body `{"uri","device_id"?}` → 204 (Titel in die Spotify-Warteschlange) |
+| GET | `/api/spotify/playlists?offset=` | `{"items":[Playlist],"next_offset"}` (eigene und gefolgte, je 50) |
+| POST | `/api/spotify/play` | Body `{"device_id"?, "context_uri"?, "uris"?, "offset"?, "offset_uri"?}` → 204. `context_uri` = `spotify:album:…`/`spotify:playlist:…`/`spotify:artist:…`, `uris` = Titel-URIs (max. 100), Start per Position `offset` oder Titel `offset_uri`; ungültige URIs → 422 |
 | POST | `/api/spotify/login` | `{"authorize_url":"https://accounts.spotify.com/authorize?…"}` (state+verifier serverseitig, 10 min gültig) |
 | GET | `/api/spotify/callback?code&state` | HTML-Seite (deutsch) „Spotify verbunden – zurück zur App“ mit Link `ora-music://spotify` |
 | POST | `/api/spotify/logout` | 204 |
@@ -118,6 +131,10 @@ Tokens (access/refresh) nur in der DB, nie im Log.
 | GET | `/api/spotify/playback` | `{"active":bool,"device":{"id","name","type"}\|null,"is_playing":bool,"track":{"name","artists","album","image_url"}\|null,"progress_ms","duration_ms","next_step":str\|null}` |
 | POST | `/api/spotify/transfer` | Body `{"device_id","play":true}` → 204 |
 | POST | `/api/spotify/toggle` · `/next` · `/previous` | 204 |
+Objekte: `Track` = `{"uri","id","name","artists","artist_refs":[{"id","name"}],"album","album_id","image_url","duration_ms","explicit"}`,
+`Album` = `{"uri","id","name","artists","artist_refs","image_url","year","total","album_type"}`, `Artist` = `{"uri","id","name","image_url","genres"}`,
+`Playlist` = `{"uri","id","name","owner","image_url","total","description"}`.
+
 Fehlerabbildung → 4xx mit `code`: `SPOTIFY_NOT_CONFIGURED`, `SPOTIFY_NOT_CONNECTED` (409 – nie 401, damit die App nicht von ora-music abmeldet), `PREMIUM_REQUIRED` (403 der Web API),
 `NO_ACTIVE_DEVICE` (404), `USER_NOT_ALLOWLISTED` (403 dev mode), `SPOTIFY_RATE_LIMITED` (429); `detail` = nächster Schritt auf Deutsch.
 

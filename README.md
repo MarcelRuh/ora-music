@@ -44,7 +44,7 @@ Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITU
 Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und mit `ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD` anmelden.
 
 - **Web-Player:** Alben, Interpreten, Titel, Suche und Warteschlange. Abspielen wahlweise **im Browser** oder auf den **Server-Lautsprechern** (Umschalter unten rechts). Leertaste = Play/Pause, Wiedergabe wird nach dem Neuladen fortgesetzt.
-- **Spotify direkt im Browser** (ohne Spotify-App): Der Browser wird selbst zum Spotify-Gerät. Suche, eigene Playlists, Alben abspielen, Wiedergabe auf andere Geräte (Handy, Lautsprecher) übertragen. Braucht Premium, einen Desktop-Browser und https (oder `localhost`). Details: [Anleitung §7](docs/ANLEITUNG.md#7-spotify-offizieller-weg).
+- **Spotify direkt im Browser** (ohne Spotify-App): Der Browser wird selbst zum Spotify-Gerät. Komplett im Browser stöbern: Suche (Titel, Künstler, Alben, Playlists), Neuerscheinungen, Künstler-, Album- und Playlist-Seiten, die eigene Bibliothek (Playlists, Lieblingssongs, Alben, Künstler), zuletzt gehört und Top-Titel, Herz zum Speichern, Titel in die Warteschlange und Wiedergabe auf andere Geräte (Handy, Lautsprecher) übertragen. Braucht Premium, einen Desktop-Browser und https (oder `localhost`). Details: [Anleitung §7](docs/ANLEITUNG.md#7-spotify-offizieller-weg).
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, Spotify verbinden/trennen, Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden.
 
 Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten (meldet alle Geräte ab).

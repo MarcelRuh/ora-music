@@ -1032,38 +1032,214 @@
   }
 
   let viewTimer = null;
+  let spSearch = null;   // Brücke vom Suchfeld oben zur Spotify-Ansicht
 
-  /* Spotify: Der Browser ist selbst das Spotify-Gerät (Web Playback SDK) */
-  function spotifyCard(item, kind) {
-    const sub = kind === 'album'
-      ? [(item.artists || []).join(', '), item.year].filter(Boolean).join(', ')
-      : [item.owner ? `von ${item.owner}` : null, item.total != null ? plural(item.total, 'Titel', 'Titel') : null].filter(Boolean).join(', ');
-    return h('button', { class: 'record sp-card', type: 'button', 'aria-label': `${item.name} abspielen`,
-      onclick: () => spotifyPlay({ context_uri: item.uri }).catch(fail) },
-      h('div', { class: 'sleeve' }, cover(item.image_url), h('span', { class: 'sleeve-play', 'aria-hidden': 'true' }, icon('play'))),
-      h('div', { class: 'title', text: item.name }),
-      h('div', { class: 'meta' }, h('span', { text: sub })));
+  /* Spotify: Der Browser ist selbst das Spotify-Gerät (Web Playback SDK).
+     Suche, Entdecken, Bibliothek und Detailseiten laufen über /api/spotify/*. */
+  const spLink = (kind, id) => `#/sp-${kind}/${encodeURIComponent(id)}`;
+  const spLast = { q: '', type: 'all', lib: 'playlists', range: 'short_term' };
+  const SAVED = new Map();
+  const uriKind = (uri) => String(uri || '').split(':')[1] || '';
+
+  function artistLinks(item) {
+    const refs = item.artist_refs && item.artist_refs.length ? item.artist_refs
+      : (item.artists || []).map((name) => ({ id: null, name }));
+    const out = [];
+    refs.forEach((ref, i) => {
+      if (i) out.push(', ');
+      out.push(ref.id ? h('a', { href: spLink('artist', ref.id), text: ref.name, onclick: (event) => event.stopPropagation() }) : ref.name);
+    });
+    return out;
   }
 
-  function spotifyTracks(tracks) {
-    const uris = tracks.map((t) => t.uri);
-    const play = (i) => spotifyPlay({ uris, offset: i }).catch(fail);
-    return h('table', { class: 'tracks' },
+  const SAVE_TEXT = {
+    track: ['Zu deinen Lieblingssongs hinzugefügt.', 'Aus deinen Lieblingssongs entfernt.'],
+    album: ['In deiner Bibliothek gespeichert.', 'Aus deiner Bibliothek entfernt.'],
+    artist: ['Du folgst jetzt diesem Künstler.', 'Du folgst diesem Künstler nicht mehr.'],
+    playlist: ['Playlist gespeichert.', 'Playlist aus deiner Bibliothek entfernt.'],
+  };
+
+  function heartButton(uri, { big = false } = {}) {
+    const kind = uriKind(uri);
+    const btn = big
+      ? h('button', { class: 'button heart', type: 'button', 'data-heart': uri, 'data-big': '' },
+        icon('heart'), h('span', { class: 'heart-text' }))
+      : h('button', { class: 'mini heart', type: 'button', 'data-heart': uri,
+        'aria-label': kind === 'track' ? 'Gefällt mir' : 'Speichern', title: kind === 'track' ? 'Gefällt mir' : 'Speichern' }, icon('heart'));
+    btn.addEventListener('click', (event) => { event.stopPropagation(); });
+    btn.addEventListener('click', busy(btn, () => toggleSaved(uri)));
+    paintHeart(btn);
+    return btn;
+  }
+
+  function paintHeart(btn) {
+    const uri = btn.dataset.heart;
+    const on = SAVED.get(uri) === true;
+    btn.classList.toggle('on', on);
+    btn.querySelector('svg').replaceWith(icon(on ? 'heart-fill' : 'heart'));
+    if (btn.dataset.big !== undefined) {
+      const artist = uriKind(uri) === 'artist';
+      btn.querySelector('.heart-text').textContent = artist ? (on ? 'Folge ich' : 'Folgen') : (on ? 'Gespeichert' : 'Speichern');
+    }
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  async function loadSaved(nodes) {
+    const buttons = [nodes].flat(Infinity).filter(Boolean)
+      .flatMap((node) => node.matches && node.matches('[data-heart]') ? [node] : [...(node.querySelectorAll ? node.querySelectorAll('[data-heart]') : [])]);
+    const unknown = [...new Set(buttons.map((b) => b.dataset.heart).filter((uri) => !SAVED.has(uri)))];
+    for (let i = 0; i < unknown.length; i += 40) {
+      const batch = unknown.slice(i, i + 40);
+      try {
+        const data = await api('/api/spotify/library/contains?uris=' + batch.map(encodeURIComponent).join(','));
+        for (const uri of batch) SAVED.set(uri, Boolean(data[uri]));
+      } catch { return; }
+    }
+    buttons.forEach(paintHeart);
+  }
+
+  async function toggleSaved(uri) {
+    const on = SAVED.get(uri) === true;
+    await api('/api/spotify/library', { method: on ? 'DELETE' : 'PUT', body: { uris: [uri] } });
+    SAVED.set(uri, !on);
+    for (const btn of document.querySelectorAll('[data-heart]')) if (btn.dataset.heart === uri) paintHeart(btn);
+    const text = SAVE_TEXT[uriKind(uri)];
+    if (text) toast(text[on ? 1 : 0]);
+  }
+
+  async function spotifyQueue(uri) {
+    await api('/api/spotify/queue', { method: 'POST', body: { uri, device_id: SP.deviceId || undefined } });
+    toast('In die Spotify-Warteschlange gestellt.');
+  }
+
+  function spotifyCard(item, kind) {
+    let sub;
+    if (kind === 'album') sub = [(item.artists || []).join(', '), item.year].filter(Boolean).join(' · ');
+    else if (kind === 'artist') sub = (item.genres || []).slice(0, 2).join(', ') || 'Künstler';
+    else sub = [item.owner ? `von ${item.owner}` : null, item.total != null ? plural(item.total, 'Titel', 'Titel') : null].filter(Boolean).join(', ');
+    const play = h('button', { class: 'sleeve-play', type: 'button', 'aria-label': `${item.name} abspielen`, title: 'Abspielen',
+      onclick: (event) => { event.preventDefault(); event.stopPropagation(); spotifyPlay({ context_uri: item.uri }).catch(fail); } }, icon('play'));
+    return h('div', { class: `sp-card${kind === 'artist' ? ' artist' : ''}` },
+      h('a', { class: 'record', href: spLink(kind, item.id) },
+        h('div', { class: 'sleeve' }, cover(item.image_url)),
+        h('div', { class: 'title', text: item.name }),
+        h('div', { class: 'meta' }, h('span', { text: sub }))),
+      h('div', { class: 'sleeve-hit' }, play));
+  }
+
+  function windowPlay(items) {
+    return (i) => {
+      const start = Math.max(0, Math.min(i - 20, items.length - 100));
+      return spotifyPlay({ uris: items.slice(start, start + 100).map((t) => t.uri), offset: i - start });
+    };
+  }
+
+  function spotifyTracks(list, { play = null, album = true } = {}) {
+    const items = [];
+    const run = (i) => (play ? play(i, items) : windowPlay(items)(i)).catch(fail);
+    const tbody = h('tbody');
+    function row(t, i) {
+      return h('tr', { class: 'row', 'data-id': t.uri, onclick: () => run(i) },
+        h('td', { class: 'num', text: i + 1 }),
+        h('td', null, h('div', { class: 'cell-track' },
+          album ? h('div', { class: 'thumb' }, cover(t.image_url)) : null,
+          h('div', null,
+            h('button', { class: 'play-btn t-title', type: 'button', text: t.name,
+              onclick: (event) => { event.stopPropagation(); run(i); } }),
+            h('div', { class: 't-sub' }, t.explicit ? h('span', { class: 'explicit', title: 'Explizit', text: 'E' }) : null, artistLinks(t))))),
+        album ? h('td', { class: 'hide-s t-sub' }, t.album_id ? h('a', { href: spLink('album', t.album_id), text: t.album || '', onclick: (event) => event.stopPropagation() }) : (t.album || '')) : null,
+        h('td', { class: 'dur', text: fmt(t.duration_ms) }),
+        h('td', { class: 'ops' }, heartButton(t.uri), miniButton('queue', `${t.name} in die Warteschlange`, () => spotifyQueue(t.uri).catch(fail))));
+    }
+    function addTracks(more) {
+      const rows = more.map((t) => { items.push(t); return row(t, items.length - 1); });
+      tbody.append(...rows);
+      loadSaved(rows);
+      markPlaying();
+    }
+    const table = h('table', { class: 'tracks' },
       h('thead', null, h('tr', null,
         h('th', { class: 'num' }, h('span', { class: 'sr', text: 'Nummer' }), '#'),
         h('th', { text: 'Titel' }),
-        h('th', { class: 'hide-s', text: 'Album' }),
-        h('th', { class: 'dur', text: 'Dauer' }))),
-      h('tbody', null, tracks.map((t, i) => h('tr', { class: 'row', 'data-id': t.uri, onclick: () => play(i) },
-        h('td', { class: 'num', text: i + 1 }),
-        h('td', null, h('div', { class: 'cell-track' },
-          h('div', { class: 'thumb' }, cover(t.image_url)),
-          h('div', null,
-            h('button', { class: 'play-btn t-title', type: 'button', text: t.name,
-              onclick: (event) => { event.stopPropagation(); play(i); } }),
-            h('div', { class: 't-sub', text: (t.artists || []).join(', ') })))),
-        h('td', { class: 'hide-s t-sub', text: t.album || '' }),
-        h('td', { class: 'dur', text: fmt(t.duration_ms) })))));
+        album ? h('th', { class: 'hide-s', text: 'Album' }) : null,
+        h('th', { class: 'dur', text: 'Dauer' }),
+        h('th', { class: 'ops' }, h('span', { class: 'sr', text: 'Aktionen' })))),
+      tbody);
+    list.forEach((t) => { items.push(t); tbody.append(row(t, items.length - 1)); });
+    table.addTracks = addTracks;
+    table.items = items;
+    return table;
+  }
+
+  /* "Mehr laden": load(cursor) liefert { items, next } */
+  function moreButton(next, load, add) {
+    if (next == null) return null;
+    let cursor = next;
+    const wrap = h('div', { class: 'more' });
+    const btn = button('Mehr laden', null, { small: true });
+    btn.addEventListener('click', busy(btn, async () => {
+      const { items, next: after } = await load(cursor);
+      add(items);
+      cursor = after;
+      if (cursor == null || !items.length) wrap.remove();
+    }));
+    wrap.append(btn);
+    return wrap;
+  }
+
+  function spList(kind, items, opts = {}) {
+    return kind === 'track' ? spotifyTracks(items, opts) : h('div', { class: 'shelf' }, items.map((item) => spotifyCard(item, kind)));
+  }
+  function spAdd(kind, node, items) {
+    if (kind === 'track') node.addTracks(items);
+    else { const cards = items.map((item) => spotifyCard(item, kind)); node.append(...cards); loadSaved(cards); }
+  }
+  function pagedList(kind, first, next, load, opts) {
+    const list = spList(kind, first, opts);
+    return [list, moreButton(next, load, (items) => spAdd(kind, list, items))];
+  }
+
+  function sectionError(err) {
+    if (/^SPOTIFY_(RECONNECT_REQUIRED|NOT_CONNECTED)$/.test(err.code)) {
+      return h('div', { class: 'sp-error' }, h('p', { class: 'form-error', text: err.message }), spotifyConnectButton('Neu verbinden'));
+    }
+    return h('p', { class: 'form-error', text: err.message });
+  }
+
+  function spSection(title, load, { actions = null } = {}) {
+    const body = h('div');
+    const section = h('section', { class: 'section' },
+      h('div', { class: 'section-head' }, h('h2', { text: title }), actions), body);
+    let seq = 0;
+    section.reload = async (fn = load) => {
+      const mine = ++seq;
+      body.replaceChildren(h('p', { class: 'loading', text: 'Lade …' }));
+      try {
+        const content = await fn();
+        if (mine !== seq) return;
+        body.replaceChildren();
+        append(body, [content]);
+        markPlaying();
+        loadSaved(body);
+      } catch (err) {
+        if (mine !== seq || err.status === 401) return;
+        body.replaceChildren(sectionError(err));
+      }
+    };
+    section.reload();
+    return section;
+  }
+
+  function chips(label, options, current, onpick) {
+    const group = h('div', { class: 'chips', role: 'group', 'aria-label': label });
+    const buttons = options.map(([value, text]) => h('button', { class: 'chip', type: 'button', 'data-value': value,
+      'aria-pressed': value === current ? 'true' : 'false', text, onclick: () => group.pick(value) }));
+    group.pick = (value) => {
+      for (const b of buttons) b.setAttribute('aria-pressed', b.dataset.value === value ? 'true' : 'false');
+      onpick(value);
+    };
+    group.append(...buttons);
+    return group;
   }
 
   function spotifyConnectButton(label) {
@@ -1076,10 +1252,16 @@
     return connect;
   }
 
-  async function viewSpotify() {
+  const SP_TABS = [['', 'Entdecken'], ['bibliothek', 'Bibliothek'], ['geraete', 'Geräte & Konto']];
+  const SEARCH_TYPES = [['all', 'Alle'], ['track', 'Titel'], ['artist', 'Künstler'], ['album', 'Alben'], ['playlist', 'Playlists']];
+  const SEARCH_KEYS = { track: 'tracks', artist: 'artists', album: 'albums', playlist: 'playlists' };
+  const SEARCH_TITLES = { track: 'Titel', artist: 'Künstler', album: 'Alben', playlist: 'Playlists' };
+
+  async function viewSpotify(arg) {
     const status = await api('/api/spotify/status');
     SP.status = status;
-    const intro = 'Spotify läuft direkt hier im Browser. Suche Musik, starte deine Playlists und steuere alles unten im Player.';
+    SAVED.clear();
+    const intro = 'Spotify läuft direkt hier im Browser: suchen, Neues entdecken, deine Bibliothek – ohne Spotify-App.';
 
     if (!status.configured || !status.connected || status.needs_reconnect) {
       const title = !status.configured ? 'Spotify ist noch nicht eingerichtet'
@@ -1094,6 +1276,8 @@
     }
 
     if (!SP.player && !SP.error) spotifyInit();
+    const tab = SP_TABS.some(([key]) => key === arg) ? arg : '';
+    if (tab) { spLast.q = ''; $('#search').value = ''; }   // Bibliothek/Geräte direkt aufgerufen: keine alte Suche zeigen
 
     /* Dieser Browser */
     const here = h('section', { class: 'sp-here', 'aria-live': 'polite' });
@@ -1103,7 +1287,7 @@
       if (SP.error) { lamp = 'warn'; text = SP.error; }
       else if (!SP.ready) { lamp = ''; text = 'Der Spotify-Player startet …'; }
       else if (track) { lamp = 'on'; text = `Spielt hier: ${track.title}, ${track.artist}`; }
-      else { lamp = 'on'; text = 'Bereit. Wähle unten einen Titel oder eine Playlist.'; }
+      else { lamp = 'on'; text = 'Bereit. Suche etwas oder wähle unten Musik aus.'; }
       const take = button('Wiedergabe hierher holen', null, { small: true, iconName: 'volume' });
       take.disabled = !SP.ready;
       take.addEventListener('click', busy(take, async () => { await spotifyHere(true); toast('Spotify spielt jetzt in diesem Browser.'); }));
@@ -1114,88 +1298,205 @@
         SP.error && /neu/.test(SP.error) ? spotifyConnectButton('Neu verbinden') : take);
     }
 
+    const content = h('div', { class: 'sp-content' });
+    const tabs = h('nav', { class: 'sp-tabs', 'aria-label': 'Spotify-Bereiche' }, SP_TABS.map(([key, text]) => h('a', {
+      href: key ? `#/spotify/${key}` : '#/spotify', text, 'aria-current': key === tab ? 'page' : null,
+      onclick: (event) => {
+        spLast.q = '';
+        $('#search').value = '';
+        if (key === tab) { event.preventDefault(); route(); }
+      },
+    })));
+
     /* Suche */
-    const input = h('input', { type: 'search', id: 'sp-q', placeholder: 'Titel, Album oder Playlist', autocomplete: 'off', enterkeyhint: 'search' });
-    const results = h('div', { class: 'sp-results', 'aria-live': 'polite' });
-    let lastQuery = '';
+    const input = $('#search');   // im Spotify-Bereich sucht das Suchfeld oben bei Spotify
     let searchSeq = 0;
+    let lastSig = null;
+    let typeChips = null;
+
+    function searchView(q) {
+      const results = h('div', { class: 'sp-results', 'aria-live': 'polite' });
+      typeChips = chips('Ergebnisse filtern', SEARCH_TYPES, spLast.type, (type) => { spLast.type = type; lastSig = null; runSearch(); });
+      content.replaceChildren(typeChips, results);
+      return results;
+    }
+
     async function runSearch() {
       const q = input.value.trim();
-      if (q === lastQuery) return;
-      lastQuery = q;
+      spLast.q = q;
+      const sig = `${q}|${spLast.type}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
       const seq = ++searchSeq;
-      if (q.length < 2) { results.replaceChildren(); return; }
+      if (q.length < 2) { typeChips = null; showTab(); return; }
+      const results = content.querySelector('.sp-results') || searchView(q);
       results.replaceChildren(h('p', { class: 'loading', text: 'Suche …' }));
+      const type = spLast.type;
+      const url = (t, offset = 0) => `/api/spotify/search?q=${encodeURIComponent(q)}&type=${t}&offset=${offset}`;
       try {
-        const data = await api('/api/spotify/search?q=' + encodeURIComponent(q));
+        const data = await api(url(type));
         if (seq !== searchSeq) return;
         const blocks = [];
-        if (data.tracks.length) blocks.push(h('section', { class: 'section' }, h('h2', { text: 'Titel' }), spotifyTracks(data.tracks)));
-        if (data.albums.length) blocks.push(h('section', { class: 'section' }, h('h2', { text: 'Alben' }),
-          h('div', { class: 'shelf' }, data.albums.map((a) => spotifyCard(a, 'album')))));
-        if (data.playlists.length) blocks.push(h('section', { class: 'section' }, h('h2', { text: 'Playlists' }),
-          h('div', { class: 'shelf' }, data.playlists.map((p) => spotifyCard(p, 'playlist')))));
+        if (type === 'all') {
+          for (const kind of ['track', 'artist', 'album', 'playlist']) {
+            const items = data[SEARCH_KEYS[kind]];
+            if (!items.length) continue;
+            const all = button('Alle zeigen', () => typeChips.pick(kind), { small: true });
+            blocks.push(h('section', { class: 'section' },
+              h('div', { class: 'section-head' }, h('h2', { text: SEARCH_TITLES[kind] }), all),
+              spList(kind, kind === 'track' ? items.slice(0, 5) : items)));
+          }
+        } else {
+          const key = SEARCH_KEYS[type];
+          const items = data[key];
+          if (items.length) {
+            blocks.push(h('section', { class: 'section' }, h('h2', { text: SEARCH_TITLES[type] }),
+              pagedList(type, items, data.next_offset[key], async (offset) => {
+                const more = await api(url(type, offset));
+                return { items: more[key], next: more.next_offset[key] };
+              })));
+          }
+        }
         results.replaceChildren(...(blocks.length ? blocks : [empty(`Nichts gefunden für „${q}“.`)]));
         markPlaying();
+        loadSaved(results);
       } catch (err) {
         if (seq !== searchSeq || err.status === 401) return;
-        results.replaceChildren(h('p', { class: 'form-error', text: err.message }));
+        results.replaceChildren(sectionError(err));
       }
     }
     let typing;
-    input.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(runSearch, 350); });
-    const searchForm = h('form', { class: 'sp-search', role: 'search', onsubmit: (event) => { event.preventDefault(); clearTimeout(typing); lastQuery = null; runSearch(); } },
-      h('label', { class: 'sr', for: 'sp-q', text: 'Auf Spotify suchen' }),
-      icon('search'), input);
+    spSearch = {
+      alive: () => content.isConnected,
+      later: () => { clearTimeout(typing); typing = setTimeout(runSearch, 350); },
+      now: () => { clearTimeout(typing); lastSig = null; runSearch(); },
+    };
 
-    /* Meine Playlists */
-    const mine = h('section', { class: 'section' }, h('h2', { text: 'Meine Playlists' }), h('p', { class: 'loading', text: 'Lade …' }));
-    api('/api/spotify/playlists').then(({ items }) => {
-      mine.replaceChildren(h('h2', { text: 'Meine Playlists' }),
-        items.length ? h('div', { class: 'shelf' }, items.map((p) => spotifyCard(p, 'playlist'))) : empty('Du hast noch keine Playlists.'));
-    }, (err) => {
-      if (err.status !== 401) mine.replaceChildren(h('h2', { text: 'Meine Playlists' }), h('p', { class: 'form-error', text: err.message }));
-    });
-
-    /* Andere Geräte */
-    const devices = h('section', { class: 'section' });
-    async function refreshDevices() {
-      try {
-        const { items } = await api('/api/spotify/devices');
-        const others = items.filter((d) => d.id !== SP.deviceId);
-        devices.replaceChildren(h('h2', { text: 'Andere Geräte' }),
-          others.length ? h('ul', { class: 'devices' }, others.map((d) => {
-            const move = button(d.is_active ? 'Spielt dort' : 'Dorthin wechseln', null, { small: true });
-            move.disabled = Boolean(d.is_active || d.is_restricted || !d.id);
-            move.addEventListener('click', busy(move, async () => {
-              leaveSpotify();
-              await api('/api/spotify/transfer', { method: 'POST', body: { device_id: d.id, play: true } });
-              toast(`Spotify spielt jetzt auf „${d.name}“.`);
-              setTimeout(refreshDevices, 800);
-            }));
-            const info = [d.type, d.volume_percent != null ? `Lautstärke ${d.volume_percent} %` : null, d.is_restricted ? 'nicht steuerbar' : null].filter(Boolean).join(', ');
-            return h('li', null, h('div', null, h('div', { class: 'what', text: d.name }), h('div', { class: 'when', text: info })), move);
-          })) : h('p', { class: 'muted', text: 'Keine weiteren Geräte. Öffne Spotify auf Handy oder Lautsprecher, damit sie hier erscheinen.' }));
-      } catch (err) {
-        if (err.status !== 401) devices.replaceChildren(h('h2', { text: 'Andere Geräte' }), h('p', { class: 'form-error', text: err.message }));
-      }
+    /* Entdecken */
+    function discover() {
+      const fresh = spSection('Neuerscheinungen', async () => {
+        const data = await api('/api/spotify/new');
+        if (!data.items.length) return empty('Gerade keine Neuerscheinungen gefunden.');
+        return pagedList('album', data.items, data.next_offset, async (offset) => {
+          const more = await api('/api/spotify/new?offset=' + offset);
+          return { items: more.items, next: more.next_offset };
+        });
+      });
+      const recent = spSection('Zuletzt gehört', async () => {
+        const { items } = await api('/api/spotify/recent');
+        if (!items.length) return empty('Noch nichts gehört. Sobald du etwas abspielst, taucht es hier auf.');
+        const table = spotifyTracks(items.slice(0, 10));
+        return [table, moreButton(items.length > 10 ? 10 : null, async (from) => ({ items: items.slice(from), next: null }), (more) => table.addTracks(more))];
+      });
+      const loadTop = (type) => async () => {
+        const { items } = await api(`/api/spotify/top?type=${type}&range=${spLast.range}`);
+        if (!items.length) return empty('Spotify kennt für diesen Zeitraum noch keine Favoriten.');
+        return type === 'tracks' ? spotifyTracks(items) : spList('artist', items);
+      };
+      const ranges = chips('Zeitraum', [['short_term', '4 Wochen'], ['medium_term', '6 Monate'], ['long_term', '1 Jahr']], spLast.range,
+        (range) => { spLast.range = range; topTracks.reload(); topArtists.reload(); });
+      const topTracks = spSection('Deine Top-Titel', loadTop('tracks'), { actions: ranges });
+      const topArtists = spSection('Deine Top-Künstler', loadTop('artists'));
+      return [fresh, recent, topTracks, topArtists];
     }
-    refreshDevices();
 
-    /* Konto */
-    const account = status.account || {};
-    const disconnect = button('Verbindung trennen', null, { danger: true, small: true });
-    disconnect.addEventListener('click', busy(disconnect, async () => {
-      await api('/api/spotify/logout', { method: 'POST' });
-      spotifyDisconnect();
-      SP.status = null;
-      renderPlayer();
-      toast('Spotify ist getrennt.');
-      route();
-    }));
-    const accountBox = h('section', { class: 'section sp-account' }, h('h2', { text: 'Konto' }),
-      h('p', null, 'Angemeldet als ', h('strong', { text: account.display_name || account.id || 'Spotify-Nutzer' }), '.'),
-      disconnect);
+    /* Bibliothek */
+    function library() {
+      const LIBS = [['playlists', 'Playlists'], ['tracks', 'Lieblingssongs'], ['albums', 'Alben'], ['artists', 'Künstler']];
+      if (!LIBS.some(([key]) => key === spLast.lib)) spLast.lib = 'playlists';
+      const loaders = {
+        playlists: async () => {
+          const data = await api('/api/spotify/playlists');
+          if (!data.items.length) return empty('Du hast noch keine Playlists.');
+          return pagedList('playlist', data.items, data.next_offset, async (offset) => {
+            const more = await api('/api/spotify/playlists?offset=' + offset);
+            return { items: more.items, next: more.next_offset };
+          });
+        },
+        tracks: async () => {
+          const data = await api('/api/spotify/library/tracks');
+          if (!data.items.length) return empty('Noch keine Lieblingssongs. Tippe bei einem Titel auf das Herz.');
+          const [table, more] = pagedList('track', data.items, data.next_offset, async (offset) => {
+            const page = await api('/api/spotify/library/tracks?offset=' + offset);
+            return { items: page.items, next: page.next_offset };
+          });
+          const all = button('Alle abspielen', () => windowPlay(table.items)(0).catch(fail), { primary: true, iconName: 'play', small: true });
+          return [h('div', { class: 'lib-bar' }, h('p', { class: 'muted', text: plural(data.total, 'Lieblingssong', 'Lieblingssongs') }), all), table, more];
+        },
+        albums: async () => {
+          const data = await api('/api/spotify/library/albums');
+          if (!data.items.length) return empty('Noch keine gespeicherten Alben.');
+          return pagedList('album', data.items, data.next_offset, async (offset) => {
+            const more = await api('/api/spotify/library/albums?offset=' + offset);
+            return { items: more.items, next: more.next_offset };
+          });
+        },
+        artists: async () => {
+          const data = await api('/api/spotify/library/artists');
+          if (!data.items.length) return empty('Du folgst noch keinen Künstlern.');
+          return pagedList('artist', data.items, data.next_after, async (after) => {
+            const more = await api('/api/spotify/library/artists?after=' + encodeURIComponent(after));
+            return { items: more.items, next: more.next_after };
+          });
+        },
+      };
+      const title = () => LIBS.find(([key]) => key === spLast.lib)[1];
+      const section = spSection(title(), loaders[spLast.lib]);
+      const picker = chips('Bibliothek', LIBS, spLast.lib, (lib) => {
+        spLast.lib = lib;
+        section.querySelector('h2').textContent = title();
+        section.reload(loaders[lib]);
+      });
+      return [picker, section];
+    }
+
+    /* Geräte & Konto */
+    function devicesAndAccount() {
+      const devices = h('section', { class: 'section' }, h('h2', { text: 'Andere Geräte' }), h('p', { class: 'loading', text: 'Lade …' }));
+      async function refreshDevices() {
+        try {
+          const { items } = await api('/api/spotify/devices');
+          const others = items.filter((d) => d.id !== SP.deviceId);
+          devices.replaceChildren(h('h2', { text: 'Andere Geräte' }),
+            others.length ? h('ul', { class: 'devices' }, others.map((d) => {
+              const move = button(d.is_active ? 'Spielt dort' : 'Dorthin wechseln', null, { small: true });
+              move.disabled = Boolean(d.is_active || d.is_restricted || !d.id);
+              move.addEventListener('click', busy(move, async () => {
+                leaveSpotify();
+                await api('/api/spotify/transfer', { method: 'POST', body: { device_id: d.id, play: true } });
+                toast(`Spotify spielt jetzt auf „${d.name}“.`);
+                setTimeout(refreshDevices, 800);
+              }));
+              const info = [d.type, d.volume_percent != null ? `Lautstärke ${d.volume_percent} %` : null, d.is_restricted ? 'nicht steuerbar' : null].filter(Boolean).join(', ');
+              return h('li', null, h('div', null, h('div', { class: 'what', text: d.name }), h('div', { class: 'when', text: info })), move);
+            })) : h('p', { class: 'muted', text: 'Keine weiteren Geräte. Du brauchst auch keine: Dieser Browser ist selbst ein Spotify-Gerät.' }));
+        } catch (err) {
+          if (err.status !== 401) devices.replaceChildren(h('h2', { text: 'Andere Geräte' }), sectionError(err));
+        }
+      }
+      refreshDevices();
+      viewTimer = setInterval(() => { if (!document.hidden && devices.isConnected) refreshDevices(); }, 15000);
+
+      const account = status.account || {};
+      const disconnect = button('Verbindung trennen', null, { danger: true, small: true });
+      disconnect.addEventListener('click', busy(disconnect, async () => {
+        await api('/api/spotify/logout', { method: 'POST' });
+        spotifyDisconnect();
+        SP.status = null;
+        renderPlayer();
+        toast('Spotify ist getrennt.');
+        route();
+      }));
+      const accountBox = h('section', { class: 'section sp-account' }, h('h2', { text: 'Konto' }),
+        h('p', null, 'Angemeldet als ', h('strong', { text: account.display_name || account.id || 'Spotify-Nutzer' }), '.'),
+        disconnect);
+      return [devices, accountBox];
+    }
+
+    function showTab() {
+      content.replaceChildren();
+      append(content, [tab === 'bibliothek' ? library() : tab === 'geraete' ? devicesAndAccount() : discover()]);
+    }
 
     renderHere();
     const onChange = () => {
@@ -1204,9 +1505,92 @@
       markPlaying();
     };
     document.addEventListener('ora:spotify', onChange);
-    viewTimer = setInterval(() => { if (!document.hidden) refreshDevices(); }, 15000);
 
-    return [head('Spotify', intro), here, searchForm, results, mine, devices, accountBox];
+    if (spLast.q.length >= 2) runSearch(); else showTab();
+    return [head('Spotify', intro), here, tabs, content];
+  }
+
+  /* Spotify-Detailseiten */
+  function spView(fn) {
+    return async (id) => {
+      if (!id) { location.hash = '#/spotify'; return []; }
+      SAVED.clear();
+      try {
+        const out = await fn(id);
+        if (!SP.player && !SP.error) spotifyInit();
+        return out;
+      } catch (err) {
+        if (err.status === 409 && /^SPOTIFY_/.test(err.code)) return [head('Spotify'), sectionError(err)];
+        throw err;
+      }
+    };
+  }
+
+  function spHead({ item, kind, kicker, round = false, by = null, facts = [], playBody }) {
+    const play = button('Abspielen', null, { primary: true, iconName: 'play' });
+    play.addEventListener('click', busy(play, () => spotifyPlay(playBody)));
+    return h('div', { class: `album-head${round ? ' sp-artist-head' : ''}` },
+      h('div', { class: 'sleeve' }, cover(item.image_url)),
+      h('div', null,
+        h('p', { class: 'kicker' }, icon('spotify'), kicker),
+        h('h1', { text: item.name }),
+        by ? h('p', { class: 'by' }, by) : null,
+        facts.length ? h('ul', { class: 'facts' }, facts.filter(Boolean).map((f) => h('li', { text: f }))) : null,
+        h('div', { class: 'actions' }, play, heartButton(item.uri, { big: true }))));
+  }
+
+  const ALBUM_TYPES = { album: 'Album', single: 'Single', compilation: 'Compilation' };
+
+  async function viewSpAlbum(id) {
+    const a = await api('/api/spotify/album/' + encodeURIComponent(id));
+    const total = a.tracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0);
+    const out = [
+      spHead({ item: a, kind: 'album', kicker: `Spotify · ${ALBUM_TYPES[a.album_type] || 'Album'}`, by: artistLinks(a),
+        facts: [a.year, plural(a.total || a.tracks.length, 'Titel', 'Titel'), total ? fmtLong(total) : null], playBody: { context_uri: a.uri } }),
+      a.tracks.length ? spotifyTracks(a.tracks, { album: false, play: (i, items) => spotifyPlay({ context_uri: a.uri, offset_uri: items[i].uri }) }) : empty('Dieses Album hat keine abspielbaren Titel.'),
+    ];
+    loadSaved(out);
+    return out;
+  }
+
+  async function viewSpArtist(id) {
+    const a = await api('/api/spotify/artist/' + encodeURIComponent(id));
+    const out = [
+      spHead({ item: a, kind: 'artist', kicker: 'Spotify · Künstler', round: true,
+        facts: [(a.genres || []).slice(0, 3).join(', ') || null], playBody: { context_uri: a.uri } }),
+      a.tracks.length ? h('section', { class: 'section' }, h('h2', { text: 'Beliebte Titel' }), spotifyTracks(a.tracks)) : null,
+      h('section', { class: 'section' }, h('h2', { text: 'Alben und Singles' }),
+        a.albums.length ? pagedList('album', a.albums, a.albums_next_offset, async (offset) => {
+          const more = await api(`/api/spotify/artist/${encodeURIComponent(id)}/albums?offset=${offset}`);
+          return { items: more.items, next: more.next_offset };
+        }) : empty('Keine Alben gefunden.')),
+    ];
+    loadSaved(out);
+    return out;
+  }
+
+  async function viewSpPlaylist(id) {
+    const p = await api('/api/spotify/playlist/' + encodeURIComponent(id));
+    const description = p.description ? new DOMParser().parseFromString(p.description, 'text/html').body.textContent.trim() : '';
+    let body;
+    if (!p.readable || !p.tracks) {
+      body = h('p', { class: 'note', text: 'Spotify zeigt die Titel fremder Playlists in diesem Modus nicht an. Mit „Abspielen“ läuft sie trotzdem komplett.' });
+    } else if (!p.tracks.length) {
+      body = empty('Diese Playlist ist leer.');
+    } else {
+      body = pagedList('track', p.tracks, p.next_offset, async (offset) => {
+        const more = await api(`/api/spotify/playlist/${encodeURIComponent(id)}/items?offset=${offset}`);
+        return { items: more.items, next: more.next_offset };
+      }, { play: (i, items) => spotifyPlay({ context_uri: p.uri, offset_uri: items[i].uri }) });
+    }
+    const out = [
+      spHead({ item: p, kind: 'playlist', kicker: 'Spotify · Playlist',
+        facts: [p.owner ? `von ${p.owner}` : null, p.total != null ? plural(p.total, 'Titel', 'Titel') : null], playBody: { context_uri: p.uri } }),
+      description ? h('p', { class: 'sp-desc', text: description }) : null,
+      body,
+    ];
+    loadSaved(out);
+    return out;
   }
 
   const SCAN_STEPS = [[0, 'Aus'], [60, 'jede Minute'], [120, 'alle 2 Minuten'], [300, 'alle 5 Minuten'], [900, 'alle 15 Minuten'], [3600, 'jede Stunde']];
@@ -1381,6 +1765,7 @@
   const ROUTES = {
     alben: viewAlbums, album: viewAlbum, interpreten: viewArtists, interpret: viewArtist, titel: viewTracks,
     suche: viewSearch, warteschlange: viewQueue, spotify: viewSpotify, verwaltung: viewAdmin,
+    'sp-album': spView(viewSpAlbum), 'sp-artist': spView(viewSpArtist), 'sp-playlist': spView(viewSpPlaylist),
   };
   let routeToken = 0;
   let currentRoute = '';
@@ -1406,7 +1791,10 @@
       }
       else link.removeAttribute('aria-current');
     }
-    if (name !== 'suche') $('#search').value = '';
+    const spArea = name === 'spotify' || name.startsWith('sp-');
+    $('#search').placeholder = spArea ? 'Bei Spotify suchen: Titel, Künstler, Alben, Playlists' : 'Titel, Interpret oder Album suchen';
+    $('label[for=search]').textContent = spArea ? 'Bei Spotify suchen' : 'Bibliothek durchsuchen';
+    if (name !== 'suche') $('#search').value = name === 'spotify' ? spLast.q : '';
     const token = ++routeToken;
     view.replaceChildren(h('p', { class: 'loading', text: 'Lade …' }));
     try {
@@ -1538,15 +1926,23 @@
 
   /* Suche: Enter springt zur Suche, Tippen aktualisiert sie nach kurzer Pause */
   let searchTimer;
+  const inSpotify = () => currentRoute === 'spotify' || currentRoute.startsWith('sp-');
+  function spotifySearch(q, now) {
+    spLast.q = q;
+    if (currentRoute === 'spotify' && spSearch && spSearch.alive()) { if (now) spSearch.now(); else spSearch.later(); }
+    else if (q.length >= 2) searchTimer = setTimeout(() => { location.hash = '#/spotify'; }, now ? 0 : 350);
+  }
   $('#search-form').addEventListener('submit', (event) => {
     event.preventDefault();
     clearTimeout(searchTimer);
     const q = $('#search').value.trim();
-    if (q) location.hash = '#/suche/' + encodeURIComponent(q);
+    if (inSpotify()) spotifySearch(q, true);
+    else if (q) location.hash = '#/suche/' + encodeURIComponent(q);
   });
   $('#search').addEventListener('input', () => {
     clearTimeout(searchTimer);
     const q = $('#search').value.trim();
+    if (inSpotify()) { spotifySearch(q, false); return; }
     if (q.length < 2) return;
     searchTimer = setTimeout(() => {
       const target = '#/suche/' + encodeURIComponent(q);
