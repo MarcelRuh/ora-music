@@ -1037,11 +1037,202 @@
     ];
   }
 
+  /* ---------- Downloads (YouTube) ---------- */
+
+  const DL_FORMATS = [
+    ['original', 'Original – beste Qualität (Opus oder M4A, ohne Umwandlung)'],
+    ['m4a', 'M4A/AAC – sehr kompatibel'],
+    ['mp3', 'MP3 – für alte Geräte (wird umgewandelt)'],
+  ];
+  const DL_STATUS = {
+    queued: ['wartet', ''], running: ['lädt', 'on'], canceling: ['bricht ab', 'warn'],
+    canceled: ['abgebrochen', ''], done: ['fertig', 'on'], failed: ['fehlgeschlagen', 'warn'],
+  };
+  const dlActive = (job) => ['queued', 'running', 'canceling'].includes(job.status);
+
+  /* Welche Art Link? only = reine Playlist, optional = Video aus einer Playlist, no = einzelnes Video */
+  function playlistKind(raw) {
+    let url;
+    try { url = new URL(raw.trim()); } catch { return 'no'; }
+    const list = url.searchParams.get('list');
+    if (!list) return 'no';
+    return url.pathname.replace(/\/+$/, '') === '/playlist' ? 'only' : 'optional';
+  }
+
+  async function viewDownloads() {
+    let data = await api('/api/downloads');
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem('ora.dl') || '{}') || {}; } catch { /* nichts gespeichert */ }
+
+    const urlInput = h('input', { id: 'dl-url', type: 'url', inputmode: 'url', autocomplete: 'off', spellcheck: 'false',
+      placeholder: 'https://www.youtube.com/watch?v=… oder …/playlist?list=…', required: true });
+    const wholeList = h('input', { id: 'dl-whole', type: 'checkbox', checked: true });
+    const wholeRow = h('label', { class: 'check', for: 'dl-whole', hidden: true }, wholeList, h('span', { text: 'Ganze Playlist laden (sonst nur dieses Video)' }));
+    const folderList = h('datalist', { id: 'dl-folders' });
+    const folderInput = h('input', { id: 'dl-folder', type: 'text', list: 'dl-folders', autocomplete: 'off', placeholder: 'leer = Hauptordner', value: saved.folder ?? 'YouTube' });
+    const subfolder = h('input', { id: 'dl-sub', type: 'checkbox', checked: saved.subfolder !== false });
+    const subRow = h('label', { class: 'check', for: 'dl-sub', hidden: true }, subfolder, h('span', { text: 'Eigener Unterordner mit dem Namen der Playlist' }));
+    const format = h('select', { id: 'dl-format' }, DL_FORMATS.map(([value, text]) => h('option', { value, text })));
+    format.value = DL_FORMATS.some(([v]) => v === saved.format) ? saved.format : 'original';
+    const formError = h('p', { class: 'form-error', role: 'alert' });
+    const target = h('p', { class: 'note dl-target' });
+    const submit = h('button', { class: 'button primary', type: 'submit' }, icon('download'), 'Herunterladen');
+
+    function isPlaylist() {
+      const kind = playlistKind(urlInput.value);
+      return kind === 'only' || (kind === 'optional' && wholeList.checked);
+    }
+    function updateForm() {
+      wholeRow.hidden = playlistKind(urlInput.value) !== 'optional';
+      subRow.hidden = !isPlaylist();
+      const folder = folderInput.value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const parts = ['Musikordner', folder || null, isPlaylist() && subfolder.checked ? '‹Playlist-Name›' : null].filter(Boolean);
+      target.textContent = 'Ziel: ' + parts.join(' / ');
+    }
+    for (const el of [urlInput, folderInput]) el.addEventListener('input', updateForm);
+    for (const el of [wholeList, subfolder]) el.addEventListener('change', updateForm);
+
+    const form = h('form', { class: 'panel dl-form', novalidate: true },
+      h('h2', { text: 'Von YouTube laden' }),
+      h('label', { for: 'dl-url', text: 'Link zu Video oder Playlist' }), urlInput, wholeRow,
+      h('label', { for: 'dl-folder', text: 'Ordner' }), folderInput, folderList, subRow,
+      h('label', { for: 'dl-format', text: 'Format' }), format,
+      target, formError, submit,
+      h('p', { class: 'note', text: 'Lade nur Inhalte herunter, die du herunterladen darfst – etwa eigene Uploads, gemeinfreie Musik oder Titel mit passender Lizenz. Die Nutzungsbedingungen von YouTube und das Urheberrecht gelten weiter.' }));
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      formError.textContent = '';
+      const url = urlInput.value.trim();
+      if (!url) { formError.textContent = 'Füge zuerst einen YouTube-Link ein.'; urlInput.focus(); return; }
+      const body = { url, folder: folderInput.value.trim(), format: format.value, subfolder: subfolder.checked };
+      if (playlistKind(url) === 'optional') body.playlist = wholeList.checked;
+      submit.disabled = true;
+      try {
+        const job = await api('/api/downloads', { method: 'POST', body });
+        localStorage.setItem('ora.dl', JSON.stringify({ folder: body.folder, format: body.format, subfolder: body.subfolder }));
+        urlInput.value = '';
+        updateForm();
+        toast(job.playlist ? 'Playlist ist in der Warteschlange.' : 'Video ist in der Warteschlange.');
+        await refresh();
+        urlInput.focus();
+      } catch (err) {
+        if (err.status !== 401) formError.textContent = err.message;
+      } finally { submit.disabled = !data.available || !data.writable; }
+    });
+
+    const statusPanel = h('div', { class: 'panel' });
+    const jobsPanel = h('div', { class: 'panel dl-jobs' });
+
+    const jobTitle = (job) => (job.playlist ? job.playlist_title || job.title || 'Playlist' : job.title || job.url);
+    function jobFolder(job) {
+      if (job.last_file && job.last_file.includes('/')) return job.last_file.slice(0, job.last_file.lastIndexOf('/'));
+      return job.folder || '';
+    }
+    async function drop(job) {
+      await api('/api/downloads/' + encodeURIComponent(job.id), { method: 'DELETE' });
+      await refresh();
+    }
+    function jobLine(job) {
+      const [label, lamp] = DL_STATUS[job.status] || [job.status, ''];
+      const pct = Math.round((job.progress || 0) * 100);
+      const bits = [];
+      if (job.playlist && job.items) bits.push(`Titel ${Math.min(Math.max(job.item || 0, 1), job.items)} von ${job.items}`);
+      if (job.status === 'running' && job.playlist && job.title) bits.push(job.title);
+      if (job.files) bits.push(plural(job.files, 'Datei', 'Dateien') + ' gespeichert');
+      if (job.skipped) bits.push(plural(job.skipped, 'Titel', 'Titel') + ' schon vorhanden');
+      bits.push((job.format || '').toUpperCase());
+      bits.push('→ ' + (job.folder || 'Hauptordner') + (job.subfolder ? ' / ‹Playlist›' : ''));
+
+      const actions = [];
+      if (dlActive(job)) {
+        const stop = button('Abbrechen', null, { small: true, danger: true });
+        stop.addEventListener('click', busy(stop, () => drop(job)));
+        stop.disabled = job.status === 'canceling';
+        actions.push(stop);
+      } else {
+        if (job.status === 'done' && (job.files || job.skipped)) {
+          actions.push(h('a', { class: 'button small', href: folderHref(jobFolder(job)) }, icon('folder'), 'Öffnen'));
+        }
+        const remove = button('Entfernen', null, { small: true });
+        remove.addEventListener('click', busy(remove, () => drop(job)));
+        actions.push(remove);
+      }
+      const fill = h('span');
+      fill.style.width = `${pct}%`; /* per CSSOM, weil die CSP Inline-Styles sperrt */
+      const bar = h('div', { class: 'dl-bar' + (job.status === 'queued' ? ' idle' : ''), role: 'progressbar',
+        'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct), 'aria-label': 'Fortschritt' }, fill);
+      return h('li', null,
+        h('div', { class: 'dl-main' },
+          h('div', { class: 'what' }, jobTitle(job), job.playlist ? h('span', { class: 'badge', text: 'Playlist' }) : null),
+          h('div', { class: 'when' }, h('span', { class: 'lamp ' + lamp, text: label }),
+            job.status === 'running' ? ` · ${pct} %` : null, ' · ', bits.join(' · ')),
+          dlActive(job) ? bar : null,
+          job.error ? h('p', { class: job.status === 'failed' ? 'form-error' : 'note', text: job.error }) : null),
+        h('div', { class: 'actions' }, actions));
+    }
+
+    function render() {
+      submit.disabled = !data.available || !data.writable;
+      folderList.replaceChildren(...data.folders.map((f) => h('option', { value: f })));
+      // replaceChildren() macht aus null den Text „null“ – deshalb leeren und über append() (filtert null) füllen.
+      statusPanel.replaceChildren();
+      append(statusPanel, [
+        h('h2', { text: 'Downloader' }),
+        h('dl', { class: 'readout' },
+          h('dt', { text: 'yt-dlp' }),
+          h('dd', null, h('span', { class: data.available ? 'lamp on' : 'lamp warn', text: data.available ? (data.version || 'bereit') : 'fehlt' })),
+          h('dt', { text: 'Musikordner' }),
+          h('dd', null, h('span', { class: data.writable ? 'lamp on' : 'lamp warn', text: data.writable ? 'beschreibbar' : 'nicht beschreibbar' })),
+          h('dt', { text: 'Pfad' }), h('dd', { text: data.music_dir })),
+        !data.available ? h('p', { class: 'form-error', text: 'yt-dlp fehlt im Container. Hol dir das aktuelle Image (docker compose pull) und starte neu.' }) : null,
+        !data.writable ? h('p', { class: 'form-error', text: 'Der Server darf nicht in den Musikordner schreiben. Entferne „:ro“ beim /music-Volume und gib UID 1000 Schreibrechte (oder setze ORA_MUSIC_CHOWN: "true"), dann den Container neu starten.' }) : null,
+        h('p', { class: 'note', text: 'Jede Datei bekommt Titel, Interpret, Album (Name der Playlist), Tracknummer und ein quadratisches Cover. Vorhandene Dateien werden übersprungen – lade eine Playlist einfach erneut, um neue Titel nachzuholen.' })]);
+
+      const clear = button('Erledigte entfernen', null, { small: true });
+      clear.disabled = !data.jobs.some((j) => !dlActive(j));
+      clear.addEventListener('click', busy(clear, async () => {
+        await api('/api/downloads', { method: 'DELETE' });
+        await refresh();
+      }));
+      jobsPanel.replaceChildren(
+        h('div', { class: 'dl-jobs-head' }, h('h2', { text: 'Aufträge' }), clear),
+        data.jobs.length
+          ? h('ul', { class: 'sessions dl-list' }, data.jobs.map(jobLine))
+          : h('p', { class: 'note', text: 'Noch keine Downloads. Füge oben einen Link ein.' }));
+    }
+
+    let wasActive = data.jobs.some(dlActive);
+    let idleTicks = 0;
+    async function refresh() {
+      try { data = await api('/api/downloads'); } catch (err) { fail(err); return; }
+      const active = data.jobs.some(dlActive);
+      if (wasActive && !active) toast('Downloads fertig – die Bibliothek ist aktualisiert.');
+      wasActive = active;
+      render();
+    }
+
+    render();
+    updateForm();
+    /* Während Downloads laufen alle 2 s, sonst alle 20 s nachsehen (z. B. Aufträge aus der App) */
+    viewTimer = setInterval(() => {
+      if (document.hidden) return;
+      idleTicks = wasActive ? 0 : idleTicks + 1;
+      if (wasActive || idleTicks % 10 === 0) refresh();
+    }, 2000);
+
+    return [
+      head('Downloads', 'Videos und ganze Playlists von YouTube als Audio in deine Ordner laden.'),
+      h('div', { class: 'panels' }, form, statusPanel),
+      jobsPanel,
+    ];
+  }
+
   /* ---------- Router ---------- */
 
   const ROUTES = {
     alben: viewAlbums, album: viewAlbum, interpreten: viewArtists, interpret: viewArtist, titel: viewTracks, ordner: viewFolders,
-    suche: viewSearch, warteschlange: viewQueue, verwaltung: viewAdmin,
+    suche: viewSearch, warteschlange: viewQueue, downloads: viewDownloads, verwaltung: viewAdmin,
   };
   let routeToken = 0;
   let currentRoute = '';

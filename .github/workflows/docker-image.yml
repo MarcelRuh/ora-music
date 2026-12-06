@@ -8,6 +8,9 @@ on:
       - "server/**"
       - ".github/workflows/docker-image.yml"
   workflow_dispatch:
+  # Wöchentlich neu bauen, damit yt-dlp aktuell bleibt (YouTube ändert sich häufig).
+  schedule:
+    - cron: "0 4 * * 1"
 
 permissions:
   contents: read
@@ -38,7 +41,7 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=1.0.0,enable={{is_default_branch}}
+            type=raw,value=1.1.0,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=sha,format=short
           labels: |
@@ -54,3 +57,5 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          build-args: |
+            YTDLP_REFRESH=${{ github.run_id }}

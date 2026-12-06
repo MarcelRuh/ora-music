@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from .core import COOKIE, Problem, Store, missing
+from .downloads import Downloads
 from .library import ARTISTS, ORDER, TRACKS, Library
 from .player import Player
 
@@ -62,6 +63,15 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     server_volume: int | None = Field(default=None, ge=0, le=100)
     scan_interval: int | None = Field(default=None, ge=0, le=2147483647)
+
+
+class DownloadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(max_length=2048)
+    folder: str = Field(default="", max_length=1024)
+    format: str = Field(default="original", max_length=8)
+    playlist: bool | None = None
+    subfolder: bool = True
 
 
 class AudioResponse(StreamingResponse):
@@ -146,6 +156,7 @@ def create_app():
                 wake.clear()
 
         scan()
+        state.downloads = downloads = Downloads(store, scan)
         worker = threading.Thread(target=schedule, daemon=True)
         worker.start()
         try:
@@ -154,6 +165,7 @@ def create_app():
             done.set()
             wake.set()
             worker.join()
+            downloads.close()
             player.close()
 
     app = FastAPI(title="ora-music", version="1.0.0", lifespan=lifespan,
@@ -355,6 +367,24 @@ def create_app():
             values = state.store.settings(changes)
             state.wake.set()
             return values
+
+    @api.get("/downloads")
+    def downloads_status():
+        return state.downloads.status()
+
+    @api.post("/downloads", status_code=201)
+    def download_add(body: DownloadRequest):
+        return state.downloads.add(body.url, body.folder, body.format, body.playlist, body.subfolder)
+
+    @api.delete("/downloads")
+    def downloads_clear():
+        state.downloads.clear()
+        return Response(status_code=204)
+
+    @api.delete("/downloads/{jid}")
+    def download_cancel(jid: str):
+        job = state.downloads.cancel(jid)
+        return job if job else Response(status_code=204)
 
     app.include_router(api)
     return app

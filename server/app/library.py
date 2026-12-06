@@ -65,7 +65,7 @@ def read_tags(file, relative, sidecar):
                 album_artist=album_artist, album_id=album_id,
                 track_no=number(first("tracknumber", "TRCK")) or (number(numeric[1]) if numeric else None),
                 disc_no=number(first("discnumber", "TPOS")) or 1,
-                year=number(first("date", "TDRC")), duration_ms=round(getattr(meta.info, "length", 0) * 1000),
+                year=number(first("date", "TDRC")[:4]), duration_ms=round(getattr(meta.info, "length", 0) * 1000),
                 format=relative.suffix[1:].lower()), image
 
 

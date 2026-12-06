@@ -2,6 +2,8 @@
 # Das Image wird von GitHub Actions gebaut (amd64 und arm64) und beim Installieren geladen.
 # Vor dem Import ORA_ADMIN_PASSWORD ersetzen und bei Bedarf den Musikpfad anpassen.
 # Den Datenordner legt der Container selbst mit den richtigen Rechten an.
+# Downloads (YouTube) schreiben in den Musikordner – er muss für UID 1000 beschreibbar sein
+# (oder ORA_MUSIC_CHOWN: "true" setzen, dann übernimmt der Container das beim Start).
 name: ora-music
 services:
   ora-music:
@@ -11,7 +13,7 @@ services:
     ports:
       - "8780:8780"
     volumes:
-      - /DATA/Media/Music:/music:ro
+      - /DATA/Media/Music:/music
       - /DATA/AppData/ora-music:/data
     environment:
       ORA_ADMIN_USER: admin
@@ -19,6 +21,7 @@ services:
       # Öffentlich über Nginx Proxy Manager: IP, von der NPM ankommt (siehe docs/ANLEITUNG.md, Abschnitt 5)
       ORA_TRUSTED_PROXIES: ""
       ORA_SCAN_INTERVAL: "120"
+      ORA_MUSIC_CHOWN: "false"
       ORA_SERVER_SPEAKER: auto
       ORA_AUDIO_DEVICE: auto
       TZ: Europe/Berlin

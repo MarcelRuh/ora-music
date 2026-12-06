@@ -67,7 +67,7 @@ IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Al
 | POST | `/api/library/rescan` | `{"added","updated","removed","total","duration_ms"}` (synchron; parallele Scans serialisieren) |
 | GET | `/api/library/status` | `{"total_tracks","total_albums","last_scan_at"(ISO),"scanning":bool,"music_dir_readable":bool}` |
 
-Scan: rekursiv `ORA_MUSIC_DIR` (Default `/music`, read-only), Endungen .mp3 .flac (Pflicht) + .ogg .opus .m4a .wav.
+Scan: rekursiv `ORA_MUSIC_DIR` (Default `/music`; nur für Downloads beschreibbar nötig), Endungen .mp3 .flac (Pflicht) + .ogg .opus .m4a .wav.
 Inkrementell (mtime+size). Beim Start, dann alle `ORA_SCAN_INTERVAL` Sekunden (Default 120, 0 = aus) und per `/rescan`.
 Fehlende Tags: Dateiname `"<Interpret> - <Titel>"`, `"01 - <Titel>"`, `"01. <Titel>"`, `"01 <Titel>"`; Album = Name des Elternordners,
 Interpret = Großelternordner (bei `Interpret/Album/Datei`) – sonst „Unbekannter Interpret“ / „Unbekanntes Album“.
@@ -93,6 +93,23 @@ PlayerState:
 | POST | `/api/player/volume` | `{"volume":0..100}` | PlayerState |
 Nicht verfügbar → 503 `SPEAKER_UNAVAILABLE`. Ende der Queue → `stopped`. `previous` bei Position > 3 s = an Titelanfang.
 Lautstärke, Queue, Index werden in der DB gespeichert (nach Neustart: Zustand `stopped`, Queue erhalten).
+
+## Downloads (YouTube → Musikordner)
+yt-dlp + ffmpeg im Server, ein Auftrag gleichzeitig, Warteschlange im Speicher (nach Neustart leer).
+
+| Methode | Pfad | Body | Antwort |
+|---|---|---|---|
+| GET | `/api/downloads` | – | `{"available","version","writable","music_dir","folders":["Remix1","Remix1/YouTube",…],"jobs":[Job…]}` (neueste zuerst) |
+| POST | `/api/downloads` | `{"url","folder":"Remix1/YouTube","format":"original"\|"m4a"\|"mp3","playlist":bool\|null,"subfolder":true}` | `201` Job |
+| DELETE | `/api/downloads` | – | `204` (fertige, fehlgeschlagene und abgebrochene Aufträge entfernen) |
+| DELETE | `/api/downloads/{id}` | – | laufend/wartend → Job mit `canceling`/`canceled`; erledigt → `204` (entfernt) · unbekannt → 404 |
+
+`playlist`: `null` = nur bei reinen Playlist-Links; bei `watch?v=…&list=…` entscheidet der Wert; `/playlist?list=` ist immer eine Playlist.
+Job: `{"id":"d_…","url","folder","format","playlist","subfolder","status":"queued|running|canceling|done|failed|canceled","title","playlist_title","progress":0..1,"item","items","files","skipped","last_file","error","created_at","finished_at"}`.
+Nach jedem Auftrag mit neuen Dateien wird die Bibliothek eingelesen.
+
+Fehler: 503 `DOWNLOADER_MISSING` (kein yt-dlp) · 409 `MUSIC_DIR_READONLY` · 422 `INVALID_URL` / `UNSUPPORTED_URL` (nur youtube.com, music.youtube.com, youtu.be) / `INVALID_FOLDER` (`..`, absolut, > 8 Ebenen, außerhalb) / `INVALID_FORMAT` · 429 `TOO_MANY_DOWNLOADS` (> 50 offen) · 401 ohne Anmeldung.
+Umgebung: `ORA_DOWNLOAD_UMASK` (Default `022`), `ORA_MUSIC_CHOWN` (Default `false`, nur bei Start als root).
 
 ## Einstellungen
 | GET | `/api/settings` | `{"server_volume":70,"scan_interval":120, …}` |

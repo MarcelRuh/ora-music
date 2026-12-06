@@ -28,12 +28,13 @@ Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform 
 ## 2. Docker Compose
 
 1. `cp .env.example .env` und dann anpassen:
-   - `ORA_MUSIC_HOST_DIR`: Musikordner, wird **read-only** eingebunden.
+   - `ORA_MUSIC_HOST_DIR`: Musikordner. Er wird beschreibbar eingebunden, damit die Downloads (Abschnitt 9) dort speichern können. Wer keine Downloads braucht, kann in `compose.yaml` `:ro` anhängen.
    - `ORA_DATA_HOST_DIR`: Datenordner für SQLite, Cover-Cache und Schlüssel.
    - `ORA_ADMIN_PASSWORD`: eigenes Passwort. Alternativ `ORA_ADMIN_PASSWORD_FILE` verwenden.
    - `ORA_TRUSTED_PROXIES`: siehe Abschnitt 5.
 2. Den Datenordner für uid/gid 1000 anlegen (oder `PUID`/`PGID` anpassen):
    `sudo install -d -o 1000 -g 1000 /DATA/AppData/ora-music`
+   Für Downloads muss auch der Musikordner für diese uid beschreibbar sein, z. B. `sudo chown -R 1000:1000 /DATA/Media/Music`.
 3. Starten mit `sudo docker compose up -d`. `sudo docker compose ps` muss `healthy` zeigen.
 4. Update: neues Image bauen, Tag in `.env` setzen, dann `sudo docker compose up -d`. Daten und Einstellungen bleiben in `ORA_DATA_HOST_DIR` erhalten.
    **Nie `docker compose down -v`** verwenden.
@@ -67,6 +68,8 @@ Der Server spielt eigenständig mit mpv. App schließen oder Handy ausschalten b
    - bei Bedarf `ORA_TRUSTED_PROXIES`.
 2. Im ZimaOS-Dashboard **App Store → „+“ / Benutzerdefinierte App installieren → Import** wählen, die YAML einfügen und installieren. ZimaOS lädt das Image `ghcr.io/marcelruh/ora-music:latest` selbst, ein Build oder `docker load` ist nicht nötig. Den Datenordner legt der Container mit den richtigen Rechten an.
 3. Für die Soundkarte den auskommentierten `devices`/`group_add`-Block in der YAML aktivieren.
+4. Für Downloads (Abschnitt 9): Das Volume `/DATA/Media/Music:/music` darf **kein** `:ro` haben, und der Ordner muss für UID 1000 beschreibbar sein. Am einfachsten `ORA_MUSIC_CHOWN: "true"` setzen; der Container übergibt den Musikordner dann bei jedem Start an UID 1000 (`chown -R`). Ohne Schreibrechte läuft alles andere normal, nur die Downloads sind gesperrt – das Log meldet dann „/music ist für UID 1000 nicht beschreibbar“.
+5. Update: In ZimaOS die App aktualisieren bzw. das Image `ghcr.io/marcelruh/ora-music:latest` neu ziehen. Das Image wird jeden Montag neu gebaut, damit yt-dlp mit YouTube Schritt hält.
 
 ## 5. Nginx Proxy Manager (Domain + TLS)
 
@@ -147,7 +150,8 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
    - Tastatur: Leertaste = Play/Pause.
 4. **Ordneransicht:** Startseite des Web-Players. Die Pfadleiste („Musik › Remix1 › …“) führt zurück nach oben, Unterordner erscheinen als Kacheln (mit dem Cover des ersten Titels, sonst mit Ordnersymbol), darunter die Titel. **Ordner abspielen** spielt alle Titel direkt in diesem Ordner; ein angeklickter Titel startet den Ordner ab dieser Stelle.
-5. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
+5. **Downloads:** YouTube-Videos und Playlists direkt in einen Ordner laden – siehe Abschnitt 9.
+6. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
    - Server: Version, Server-Lautsprecher verfügbar ja/nein.
    - Bibliothek: Anzahl Titel/Alben, letzter Scan, Musikordner lesbar, **Bibliothek neu einlesen**.
    - **Passwort ändern:** das neue Passwort gilt sofort; alle anderen Geräte (Handy, andere Browser) werden abgemeldet.
@@ -172,3 +176,26 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 - In der App liegt das Token im Android-Keystore (EncryptedSharedPreferences) und ist vom Backup ausgeschlossen.
 - Die APK enthält keine Zugangsdaten.
 - Es gibt kein Access-Log, die Logs enthalten keine Tokens.
+
+## 9. Downloads von YouTube (Videos und Playlists)
+
+Menüpunkt **Downloads** in der Web-Oberfläche (`#/downloads`).
+
+1. Link einfügen: ein Video (`youtube.com/watch?v=…`, `youtu.be/…`, `/shorts/…`, `music.youtube.com/…`) oder eine Playlist (`/playlist?list=…`). Bei einem Video aus einer Playlist (`watch?v=…&list=…`) erscheint **„Ganze Playlist laden“**.
+2. **Ordner** wählen oder neu eintippen, z. B. `Remix1/YouTube` (wird angelegt, höchstens 8 Ebenen). Leer = direkt in den Musikordner.
+3. Bei Playlists: **„Eigener Unterordner mit dem Namen der Playlist“** (Standard an) → `Remix1/YouTube/<Playlist>/01 - Titel.opus`. Einzelne Videos landen als `<Interpret> - <Titel>.<ext>` im Ordner.
+4. **Format:**
+   - *Original* – beste Qualität, so wie YouTube sie liefert (meist Opus, sonst M4A), ohne Umwandlung.
+   - *M4A* – AAC, gut für Apple-Geräte und ältere Player.
+   - *MP3* – für alte Geräte, wird umgewandelt (VBR, beste Stufe). Höher als das Original wird die Qualität dadurch nicht.
+5. **Herunterladen.** Unter *Aufträge* sieht man Fortschritt, Titel x von y, Fehler und kann abbrechen. Es läuft immer ein Auftrag, weitere warten (höchstens 50). Danach liest der Server die Bibliothek neu ein; „Öffnen“ springt in den Zielordner.
+
+Jede Datei bekommt Titel, Interpret, Album (bei Playlists der Playlist-Name), Tracknummer und ein quadratisches Cover. Vorhandene Dateien werden übersprungen – eine Playlist einfach erneut laden, um neue Titel nachzuholen. Private, gelöschte oder gesperrte Videos werden als Fehler gemeldet, der Rest der Playlist läuft weiter.
+
+**Rechtliches:** Lade nur Inhalte herunter, die du herunterladen darfst – etwa eigene Uploads, gemeinfreie Musik oder Titel mit passender Lizenz. Die Nutzungsbedingungen von YouTube und das Urheberrecht gelten weiter.
+
+**Technik und Einstellungen**
+- Der Download läuft mit yt-dlp und ffmpeg im Container. GitHub Actions baut das Image jeden Montag neu und holt dabei das neueste yt-dlp. Funktioniert ein Download plötzlich nicht mehr, hilft meist das aktuelle Image.
+- Schreibrechte: `/music` darf kein `:ro` haben und muss für UID 1000 (bzw. `PUID`) beschreibbar sein. Optional `ORA_MUSIC_CHOWN=true` (nur wenn der Container als root startet, wie in der ZimaOS-YAML).
+- `ORA_DOWNLOAD_UMASK` (Standard `022`): neue Dateien `644`, Ordner `755`, damit Samba/andere Apps sie lesen können. `002` macht sie für die Gruppe beschreibbar.
+- Eine Anmeldung ist nötig; nur Adressen von youtube.com, music.youtube.com und youtu.be werden angenommen, Zielordner können den Musikordner nicht verlassen.

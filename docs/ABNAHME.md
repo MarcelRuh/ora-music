@@ -97,16 +97,24 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
 - ✅ Android-App im Ora-Design: immer dunkles Farbschema (Pink/Violett/Blau, Radius 4 px), Logo im Anmeldebildschirm, Tabs *Ordner* (Start) · *Alben* · *Suche* · *Player*; Spotify-Tab, eingebauter Spotify-Player und Deep-Link entfernt.
 - ✅ Server-Tests: 26 bestanden. Android: BUILD SUCCESSFUL, 18 Unit-Tests, 0 Fehler, dex-Prüfung leer (auch kein „spotify“).
 
+## Ablauf 8: Downloads von YouTube (Videos und Playlists in Ordner)
+
+- ✅ Server: `app/downloads.py` + `GET/POST/DELETE /api/downloads`, 18 Tests in `tests/test_downloads.py` (URL-Prüfung inkl. `youtube.com.evil.com`/`file://`, Ordnerprüfung, Ablauf mit Fake-yt-dlp, Rechte 644/755, Fehler „Video ist privat.“, Abbrechen, 503/409/422/401). Server-Tests gesamt: 44 bestanden.
+- ✅ Image 1.1.0 (amd64 lokal gebaut): yt-dlp 2026.12.06, ffmpeg, deno. Container mit `ORA_MUSIC_CHOWN=true`: Einzelvideo als MP3 → `YouTube/Me at the zoo.mp3`; Playlist (4 Titel) nach `Remix1` mit Unterordner → `Remix1/JODA15/01…04`, alle 4 in der Bibliothek. Ohne Schreibrechte: Warnung im Log, Downloads gesperrt (409), Abspielen geht weiter.
+- ✅ Web (Playwright): Seite *Downloads*, „Ganze Playlist laden“ nur bei `watch?v=…&list=…`, MP3-Download nach `Remix1/YouTube` → „fertig · 1 Datei gespeichert“, „Öffnen“ führt in die Ordneransicht; Handy-Ansicht geprüft.
+- ✅ GitHub Actions: zusätzlich jeden Montag 04:00 UTC neu bauen (`YTDLP_REFRESH`), damit yt-dlp aktuell bleibt.
+- ⏳ **ZimaOS:** `:ro` beim Musik-Volume entfernen, `ORA_MUSIC_CHOWN: "true"` setzen (oder Rechte selbst vergeben), App aktualisieren, eine eigene Playlist nach `Remix1/YouTube` laden.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh
-# Server-Unit-Tests (26 passed)
+# Server-Unit-Tests (44 passed)
 # Web-Oberfläche: Syntaxprüfung
 node --check server/app/web/app.js
 cd server && PYTHONPATH=. .venv/bin/pytest -q
 
 # Image (EXIT=0)
-sudo docker build -t ora-music-server:1.0.0 ./server
+sudo docker build -t ora-music-server:1.1.0 ./server
 
 # Container-E2E
 mkdir -p /tmp/ora-e2e/{music,data,run} && sudo chown 1000:1000 /tmp/ora-e2e/data

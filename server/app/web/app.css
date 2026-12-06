@@ -90,7 +90,7 @@ code { font-size: .92em; background: var(--muted-bg); padding: 2px 6px; border-r
 .button.small { min-height: 34px; padding: 0 12px; font-size: .78rem; }
 .button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 
-input[type=text], input[type=password], input[type=search], input[type=number], input:not([type]), select {
+input[type=text], input[type=password], input[type=search], input[type=number], input[type=url], input:not([type]), select {
   width: 100%; min-height: 42px; padding: 0 14px;
   background: var(--muted-bg); border: 1px solid var(--input); border-radius: var(--radius);
   transition: border-color .15s, box-shadow .15s;
@@ -270,6 +270,26 @@ label { display: block; font-size: .78rem; text-transform: uppercase; letter-spa
 .what { font-weight: 700; }
 .when { color: var(--muted); font-size: .9rem; }
 .badge { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: var(--radius); font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; background: rgba(0, 180, 216, .12); border: 1px solid rgba(0, 180, 216, .4); color: var(--blue); }
+
+/* Downloads */
+.check { display: flex; align-items: center; gap: 10px; margin: 12px 0 0; text-transform: none; letter-spacing: 0; font-size: .95rem; color: var(--text); cursor: pointer; }
+.check[hidden] { display: none; }
+.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--pink); flex: none; }
+.dl-target { overflow-wrap: anywhere; }
+.dl-jobs { margin-top: 18px; }
+.dl-jobs-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 4px; }
+.dl-jobs-head h2 { margin: 0; }
+.dl-jobs-head .button { margin-top: 0; }
+.dl-list li { align-items: flex-start; }
+.dl-main { flex: 1; min-width: 0; }
+.dl-main .what { overflow-wrap: anywhere; }
+.dl-main .when { overflow-wrap: anywhere; margin-top: 4px; }
+.dl-main .form-error, .dl-main .note { margin: 8px 0 0; font-size: .88rem; }
+.dl-list .actions { flex: none; justify-content: flex-end; }
+.dl-bar { height: 6px; margin-top: 10px; border-radius: 3px; background: var(--muted-bg); overflow: hidden; }
+.dl-bar span { display: block; height: 100%; min-width: 2px; background: var(--fill); border-radius: 3px; transition: width .6s var(--ease); }
+.dl-bar.idle span { background: var(--line-hi); }
+@media (max-width: 640px) { .dl-list li { flex-direction: column; } .dl-list .actions { justify-content: flex-start; } }
 
 /* Player-Leiste */
 .player {
