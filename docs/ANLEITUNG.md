@@ -136,23 +136,24 @@ ANDROID_HOME=$HOME/android-sdk ./gradlew assembleDebug testDebugUnitTest --no-da
 
 ## 7. Spotify (offizieller Weg)
 
-Der Server gibt **keinen Spotify-Ton** selbst aus. Spotify läuft auf zwei offiziellen Wegen (Authorization Code + PKCE, ohne Client-Secret). Lokale Musik funktioniert ganz ohne Spotify-Konto.
+Der Server gibt **keinen Spotify-Ton** selbst aus. Spotify läuft auf zwei offiziellen Wegen – beide **ohne Spotify-App** (Authorization Code + PKCE, ohne Client-Secret). Lokale Musik funktioniert ganz ohne Spotify-Konto.
 
 - **Web-Oberfläche:** Der Browser wird über das offizielle **Web Playback SDK** selbst zum Spotify-Gerät („ora-music (Browser auf System)“). Eine Spotify-App oder ein Launcher ist nicht nötig.
-- **Android-App:** steuert Spotify-Connect-Geräte über die **Web API**.
+- **Android-App:** Die App lädt dasselbe Web Playback SDK in einer unsichtbaren WebView und wird damit selbst zum Spotify-Gerät („ora-music (<Handyname>)“). Suche, Neuerscheinungen, Playlists und Lieblingssongs laufen über die **Web API** des Servers. Eine Spotify-App ist nicht nötig; andere Connect-Geräte lassen sich zusätzlich fernsteuern.
 
 | Ort | Wer gibt den Ton aus? | Wo wird gesteuert? |
 |---|---|---|
 | Browser (PC) | Der Browser selbst (Web Playback SDK) | Web-Oberfläche, Bereich *Spotify*: Suche, Entdecken, Bibliothek, Player unten |
-| Handy | Die offizielle Spotify-App auf dem Handy (oder ein anderes Connect-Gerät) | ora-music-Tab *Spotify* (Gerät wählen, Play/Pause/Skip) oder per **„Wechsel zur Spotify-App“** direkt dort |
+| Handy | **Die ora-music-App selbst** (Web Playback SDK in der App). Optional weiter: Spotify-App oder anderes Connect-Gerät. | ora-music-Tab *Spotify*: Suche, Neu, Playlists, Lieblingssongs, Player mit Pause/Vor/Zurück/Vorspulen, Benachrichtigung. „Hierher holen“ übernimmt eine laufende Wiedergabe. |
 | Server | Nur ein **offizieller Spotify-Client oder Connect-Lautsprecher** am Server, angemeldet mit demselben Premium-Konto. Er erscheint dann in der Geräteliste, „Hier abspielen“ überträgt die Wiedergabe. Der Linux-Desktop-Client existiert (deb/snap), wird von Spotify aber „nicht aktiv unterstützt“. Ohne ihn ist der Server **kein** Spotify-Ziel. | ora-music-Tab *Spotify* |
-| Auto | Die Spotify-App auf dem Handy | Der **eigene Spotify-Eintrag** in Android Auto. ora-music zeigt im Auto keine Spotify-Inhalte. |
+| Auto | Die Spotify-App auf dem Handy | Der **eigene Spotify-Eintrag** in Android Auto. ora-music zeigt im Auto keine Spotify-Inhalte (Policy III.5/III.7). |
 
 **Gründe (Stand 12/2026)**
 - **Web Playback SDK:**
   - Es braucht Premium und einen Desktop-Browser mit Widevine (Chrome, Edge, Firefox, Safari).
   - Die Seite muss über **https** laufen (z. B. hinter dem Nginx Proxy Manager) oder über `http://localhost`. Über `http://<LAN-IP>:8780` blockiert der Browser die Wiedergabe; dann bleibt das Steuern anderer Geräte.
-  - Mobile Browser werden nicht unterstützt; dort ist der Player nur Fernbedienung.
+  - Mobile Browser werden offiziell nicht unterstützt; im Handy-Browser ist der Web-Player daher nur Fernbedienung. **Die Android-App** lädt das SDK in einer eigenen WebView von einer sicheren Adresse (`https://appassets.androidplatform.net`) und braucht dafür Widevine im Android-System WebView (bei Geräten mit Play Store vorhanden). Klappt das auf einem Gerät nicht, zeigt die App den Grund und „Erneut starten“.
+  - In der App läuft Spotify mit einer eigenen Benachrichtigung („Spotify in ora-music“). Lokale Musik und Spotify pausieren sich gegenseitig, es spielt immer nur eins.
   - Kommerzielle Nutzung ist ohne Genehmigung nicht erlaubt.
 - Im Development Mode liefert die Suche höchstens **10 Treffer** pro Art (Titel, Alben, Playlists).
 - Die Developer Policy verbietet Sprachsteuerung (III.3), die Integration mit Streams anderer Dienste (III.5) und das Mischen von Inhalten (III.7). Sie erlaubt nur Premium und private Nutzung (III.10, IV.1).
@@ -171,7 +172,7 @@ Der Server gibt **keinen Spotify-Ton** selbst aus. Spotify läuft auf zwei offiz
 5. **Verbinden:** in der Web-Oberfläche unter *Spotify* bzw. *Verwaltung* oder in der App im Tab *Spotify* auf **„Mit Spotify verbinden“** und bei Spotify anmelden.
    - Wer Spotify vor diesem Update verbunden hat, muss **einmal neu verbinden**, weil neue Berechtigungen dazukommen (`streaming`, Bibliothek lesen/ändern, Künstlern folgen, zuletzt gehört, Top-Titel). Die Oberfläche zeigt dann „Neu verbinden“.
 6. **Im Browser:** Titel, Album oder Playlist anklicken. Der Ton kommt direkt aus dem Browser. Mit **„Wiedergabe hierher holen“** übernimmt der Browser eine laufende Wiedergabe von einem anderen Gerät. Unter *Geräte* lässt sie sich wieder an Handy oder Lautsprecher abgeben.
-7. **In der App:** Spotify auf dem Zielgerät öffnen, in ora-music das Gerät wählen und „Hier abspielen“ tippen.
+7. **In der App:** Tab *Spotify* öffnen. Sobald „Bereit“ steht, Titel, Album oder Playlist antippen – der Ton kommt direkt aus dem Handy. Mit **„Hierher holen“** übernimmt die App eine laufende Wiedergabe von einem anderen Gerät; unter *Geräte* lässt sie sich mit „Dort abspielen“ wieder abgeben. Wer die App schon vorher verbunden hatte, tippt einmal auf **„Spotify neu verbinden (Wiedergabe freischalten)“**.
 
 Quellen:
 - [Web Playback SDK](https://developer.spotify.com/documentation/web-playback-sdk)

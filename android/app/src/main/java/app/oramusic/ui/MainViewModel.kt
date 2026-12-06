@@ -20,12 +20,16 @@ import app.oramusic.data.ServerInfo
 import app.oramusic.data.ServerUrl
 import app.oramusic.data.Session
 import app.oramusic.data.SpotifyDevice
+import app.oramusic.data.SpotifyItem
+import app.oramusic.data.SpotifyPlay
+import app.oramusic.data.SpotifySearchResult
 import app.oramusic.data.SpotifyPlayback
 import app.oramusic.data.SpotifyStatus
 import app.oramusic.data.Target
 import app.oramusic.data.Track
 import app.oramusic.playback.PlaybackService
 import app.oramusic.playback.toMediaItem
+import app.oramusic.spotify.SpotifyEngineState
 import coil.ImageLoader
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Job
@@ -60,6 +64,22 @@ data class SpotifyUi(
     val loading: Boolean = false,
 )
 
+enum class SpotifyShelf(val label: String) { NEW("Neu"), PLAYLISTS("Playlists"), LIKED("Lieblingssongs") }
+
+data class SpotifyBrowse(
+    val shelf: SpotifyShelf = SpotifyShelf.NEW,
+    val items: List<SpotifyItem> = emptyList(),
+    val nextOffset: Int? = null,
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+)
+
+data class SpotifySearchUi(
+    val query: String = "",
+    val result: SpotifySearchResult? = null,
+    val loading: Boolean = false,
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val ora = application as OraApp
     private val api = ora.api
@@ -87,6 +107,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var serverState: PlayerState? = null
 
     val spotify = MutableStateFlow(SpotifyUi())
+    val spotifyBrowse = MutableStateFlow(SpotifyBrowse())
+    val spotifySearch = MutableStateFlow(SpotifySearchUi())
+
+    /** Eingebauter Spotify-Player: dieses Handy spielt selbst (ohne Spotify-App). */
+    val spotifyEngine: StateFlow<SpotifyEngineState> = ora.spotifyPlayer.state
+    private var searchJob: Job? = null
 
     private var controller: MediaController? = null
     private var foreground = false
@@ -136,7 +162,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             albums.value = emptyList()
             albumDetail.value = null
             search.value = null
+            ora.spotifyPlayer.release()
             spotify.value = SpotifyUi()
+            spotifyBrowse.value = SpotifyBrowse()
+            spotifySearch.value = SpotifySearchUi()
         }
     }
 
@@ -201,6 +230,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             serverAction { api.serverPlay(tracks.map { it.id }, index) }
         } else {
             val c = controller ?: return
+            ora.spotifyPlayer.pause() // nicht doppelt abspielen
             c.setMediaItems(tracks.map { it.toMediaItem(b) }, index, 0L)
             c.prepare()
             c.play()
@@ -361,7 +391,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }, MoreExecutors.directExecutor())
     }
 
-    // ---------------- Spotify (nur Fernsteuerung, offizielle Web API) ----------------
+    // ---------------- Spotify (Web API + eingebauter Player in der App) ----------------
 
     fun refreshSpotify(quiet: Boolean = false) {
         if (session.value == null) return
@@ -370,6 +400,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val st = api.spotifyStatus()
                 var ui = spotify.value.copy(status = st, loading = false, message = st.nextStep)
+                // Eingebauten Player nur starten, wenn der Zugang die Wiedergabe erlaubt (Scope "streaming").
+                if (st.connected && st.streaming) ora.spotifyPlayer.start()
+                else if (!st.connected) ora.spotifyPlayer.release()
                 if (st.connected) {
                     val d = api.spotifyDevices()
                     val p = api.spotifyPlayback()
@@ -380,7 +413,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when {
                     e.isUnauthorized -> guard { throw e }
                     // Spotify-Token abgelaufen/widerrufen: NICHT von ora-music abmelden, nur Spotify neu verbinden
-                    e.isSpotifyDisconnected -> spotify.value = spotify.value.copy(
+                    e.isSpotifyDisconnected -> spotify.value = spotify.value.also { ora.spotifyPlayer.release() }.copy(
                         loading = false,
                         status = (spotify.value.status ?: SpotifyStatus()).copy(connected = false),
                         devices = emptyList(), playback = null,
@@ -401,8 +434,147 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun spotifyDisconnect() = viewModelScope.launch {
+        ora.spotifyPlayer.release()
         runCatching { api.spotifyLogout() }
+        spotifyBrowse.value = SpotifyBrowse()
+        spotifySearch.value = SpotifySearchUi()
         refreshSpotify()
+    }
+
+    // ---------------- Spotify direkt in der App ----------------
+
+    fun restartSpotifyPlayer() = ora.spotifyPlayer.restart()
+
+    /** Suche mit kurzer Verzoegerung beim Tippen (spart Anfragen). */
+    fun searchSpotify(q: String, immediate: Boolean = false) {
+        spotifySearch.value = spotifySearch.value.copy(query = q)
+        searchJob?.cancel()
+        val text = q.trim()
+        if (text.isEmpty()) {
+            spotifySearch.value = SpotifySearchUi()
+            return
+        }
+        searchJob = viewModelScope.launch {
+            if (!immediate) delay(450)
+            spotifySearch.value = spotifySearch.value.copy(loading = true)
+            try {
+                val r = api.spotifySearch(text)
+                spotifySearch.value = spotifySearch.value.copy(result = r, loading = false)
+            } catch (e: ApiException) {
+                spotifySearch.value = spotifySearch.value.copy(loading = false)
+                spotifyError(e)
+            }
+        }
+    }
+
+    fun loadShelf(shelf: SpotifyShelf, more: Boolean = false) {
+        val cur = spotifyBrowse.value
+        if (cur.loading) return
+        if (more && (cur.shelf != shelf || cur.nextOffset == null)) return
+        if (!more && cur.shelf == shelf && cur.loaded) return
+        val offset = if (more) cur.nextOffset ?: 0 else 0
+        spotifyBrowse.value = if (more) cur.copy(loading = true) else SpotifyBrowse(shelf = shelf, loading = true)
+        viewModelScope.launch {
+            try {
+                val page = when (shelf) {
+                    SpotifyShelf.NEW -> api.spotifyNew(offset)
+                    SpotifyShelf.PLAYLISTS -> api.spotifyPlaylists(offset)
+                    SpotifyShelf.LIKED -> api.spotifyLiked(offset)
+                }
+                val before = if (more) spotifyBrowse.value.items else emptyList()
+                spotifyBrowse.value = SpotifyBrowse(shelf, before + page.items, page.nextOffset, loading = false, loaded = true)
+            } catch (e: ApiException) {
+                spotifyBrowse.value = spotifyBrowse.value.copy(loading = false)
+                spotifyError(e)
+            }
+        }
+    }
+
+    fun reloadShelf() {
+        val shelf = spotifyBrowse.value.shelf
+        spotifyBrowse.value = SpotifyBrowse(shelf = shelf)
+        loadShelf(shelf)
+    }
+
+    /** Titelliste ab [index] auf diesem Handy abspielen (max. 100 Titel, Spotify-Grenze). */
+    fun playSpotifyTracks(items: List<SpotifyItem>, index: Int) {
+        val tracks = items.filter { it.kind == "track" || it.kind == "episode" }
+        val chosen = items.getOrNull(index) ?: return
+        val start = tracks.indexOf(chosen).coerceAtLeast(0)
+        val from = (start - 50).coerceAtLeast(0)
+        val window = tracks.subList(from, (from + 100).coerceAtMost(tracks.size))
+        playSpotify(SpotifyPlay(uris = window.map { it.uri }, offset = start - from))
+    }
+
+    /** Album, Playlist oder Kuenstler (Top-Titel) auf diesem Handy abspielen. */
+    fun playSpotifyContext(item: SpotifyItem) = playSpotify(SpotifyPlay(contextUri = item.uri))
+
+    /** Laufende Spotify-Wiedergabe (z. B. vom PC) auf dieses Handy holen. */
+    fun spotifyHere() {
+        val id = ownSpotifyDevice() ?: return
+        controller?.pause()
+        ora.spotifyPlayer.activate()
+        spotifyAction { api.spotifyTransfer(id) }
+    }
+
+    fun spotifyToggle() {
+        if (spotifyOwnActive()) {
+            if (!spotifyEngine.value.isPlaying) controller?.pause()
+            ora.spotifyPlayer.activate()
+            ora.spotifyPlayer.toggle()
+        } else spotifyCommand("toggle")
+    }
+
+    fun spotifyNext() { if (spotifyOwnActive()) ora.spotifyPlayer.next() else spotifyCommand("next") }
+    fun spotifyPrevious() { if (spotifyOwnActive()) ora.spotifyPlayer.previous() else spotifyCommand("previous") }
+    fun spotifySeek(ms: Long) { if (spotifyOwnActive()) ora.spotifyPlayer.seek(ms) }
+
+    private fun spotifyOwnActive(): Boolean = spotifyEngine.value.active && spotifyEngine.value.deviceId != null
+
+    private fun ownSpotifyDevice(): String? {
+        val e = spotifyEngine.value
+        if (e.deviceId == null) {
+            spotify.value = spotify.value.copy(
+                message = when (e.status) {
+                    SpotifyEngineState.Status.ERROR -> e.error ?: "Der Spotify-Player in der App läuft nicht."
+                    SpotifyEngineState.Status.OFF -> "Spotify ist noch nicht für die Wiedergabe in der App verbunden."
+                    else -> "Der Spotify-Player startet noch – gleich noch einmal tippen."
+                }
+            )
+            if (e.status == SpotifyEngineState.Status.OFF && spotify.value.status?.streaming == true) ora.spotifyPlayer.start()
+            return null
+        }
+        return e.deviceId
+    }
+
+    private fun playSpotify(req: SpotifyPlay) {
+        val id = ownSpotifyDevice() ?: return
+        controller?.pause() // eigene Musik anhalten – nicht doppelt abspielen
+        ora.spotifyPlayer.activate()
+        viewModelScope.launch {
+            val body = req.copy(deviceId = id)
+            try {
+                try {
+                    api.spotifyPlay(body)
+                } catch (e: ApiException) {
+                    // Direkt nach dem Start kennt Spotify das neue Geraet manchmal noch nicht.
+                    if (e.status != 404 && e.status != 502) throw e
+                    delay(1200)
+                    api.spotifyPlay(body)
+                }
+                spotify.value = spotify.value.copy(message = null)
+            } catch (e: ApiException) {
+                spotifyError(e)
+            }
+        }
+    }
+
+    private fun spotifyError(e: ApiException) {
+        when {
+            e.isUnauthorized -> viewModelScope.launch { guard { throw e } }
+            e.isSpotifyDisconnected -> refreshSpotify()
+            else -> spotify.value = spotify.value.copy(message = e.message)
+        }
     }
 
     fun spotifyTransfer(deviceId: String) = spotifyAction { api.spotifyTransfer(deviceId) }

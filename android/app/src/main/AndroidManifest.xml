@@ -56,6 +56,16 @@
             </intent-filter>
         </service>
 
+        <!-- Spotify direkt in der App (Web Playback SDK in einer unsichtbaren WebView) -->
+        <service
+            android:name=".spotify.SpotifyPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <receiver
+            android:name=".spotify.SpotifyActionReceiver"
+            android:exported="false" />
+
         <!-- Wiedergabe per Medientaste / Bluetooth / Auto fortsetzen (onPlaybackResumption) -->
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"

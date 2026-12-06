@@ -34,6 +34,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Ein Dienst fuer alles: Handy-App, Sperrbildschirm/Benachrichtigung und Android Auto
@@ -73,8 +76,17 @@ class PlaybackService : MediaLibraryService() {
             .build()
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = saveResume()
-            override fun onIsPlayingChanged(isPlaying: Boolean) { if (!isPlaying) saveResume() }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) app.spotifyPlayer.pause() // eingebautes Spotify anhalten – nie beides gleichzeitig
+                else saveResume()
+            }
         })
+        // Umgekehrt: startet Spotify in der App, pausiert die eigene Musik.
+        scope.launch {
+            app.spotifyPlayer.state.map { it.isPlaying }.distinctUntilChanged().collect { playing ->
+                if (playing && player.isPlaying) player.pause()
+            }
+        }
 
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),

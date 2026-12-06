@@ -112,6 +112,15 @@ class ApiClient(
     suspend fun spotifyTransfer(deviceId: String) { postUnit("/api/spotify/transfer", SpotifyTransfer(deviceId, true)) }
     suspend fun spotifyCommand(cmd: String) { postEmpty("/api/spotify/$cmd") }
 
+    // ---------- Spotify (Wiedergabe direkt in der App) ----------
+    suspend fun spotifyToken(): SpotifyToken = get("/api/spotify/token")
+    suspend fun spotifySearch(q: String): SpotifySearchResult =
+        get("/api/spotify/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&type=all")
+    suspend fun spotifyNew(offset: Int = 0): SpotifyPage = get("/api/spotify/new?offset=$offset")
+    suspend fun spotifyPlaylists(offset: Int = 0): SpotifyPage = get("/api/spotify/playlists?offset=$offset")
+    suspend fun spotifyLiked(offset: Int = 0): SpotifyPage = get("/api/spotify/library/tracks?offset=$offset")
+    suspend fun spotifyPlay(req: SpotifyPlay) { postUnit("/api/spotify/play", req) }
+
     // ---------- intern ----------
     private suspend inline fun <reified T> get(path: String, base: String? = null, auth: Boolean = true): T {
         val body = execute(request(path, base, auth).get().build())

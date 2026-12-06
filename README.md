@@ -1,6 +1,6 @@
 # ora-music
 
-Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver: abspielen über die **Server-Lautsprecher**, unterwegs streamen auf das **Handy** und in **Android Auto**. Spotify läuft in der **Web-Oberfläche direkt im Browser** (offizielles Web Playback SDK) und lässt sich in der App über die offizielle Web API fernsteuern.
+Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver: abspielen über die **Server-Lautsprecher**, unterwegs streamen auf das **Handy** und in **Android Auto**. Spotify läuft über das offizielle Web Playback SDK **direkt in der Web-Oberfläche und direkt in der Android-App** – ohne Spotify-App auf dem Gerät. Lokale Musik und Spotify also in einer Anwendung.
 
 | Teil | Ort |
 |---|---|
@@ -45,6 +45,7 @@ Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und 
 
 - **Web-Player:** Alben, Interpreten, Titel, Suche und Warteschlange. Abspielen wahlweise **im Browser** oder auf den **Server-Lautsprechern** (Umschalter unten rechts). Leertaste = Play/Pause, Wiedergabe wird nach dem Neuladen fortgesetzt.
 - **Spotify direkt im Browser** (ohne Spotify-App): Der Browser wird selbst zum Spotify-Gerät. Komplett im Browser stöbern: Suche (Titel, Künstler, Alben, Playlists), Neuerscheinungen, Künstler-, Album- und Playlist-Seiten, die eigene Bibliothek (Playlists, Lieblingssongs, Alben, Künstler), zuletzt gehört und Top-Titel, Herz zum Speichern, Titel in die Warteschlange und Wiedergabe auf andere Geräte (Handy, Lautsprecher) übertragen. Braucht Premium, einen Desktop-Browser und https (oder `localhost`). Details: [Anleitung §7](docs/ANLEITUNG.md#7-spotify-offizieller-weg).
+- **Spotify direkt in der Android-App** (ohne Spotify-App): Im Tab *Spotify* wird das Handy selbst zum Spotify-Gerät „ora-music (…)“. Suche (Titel, Künstler, Alben, Playlists), Neuerscheinungen, eigene Playlists und Lieblingssongs, Player mit Cover, Fortschritt und Vor/Zurück, Benachrichtigung mit Pause/Weiter. Startet man lokale Musik, pausiert Spotify automatisch und umgekehrt. Braucht Premium und ein Handy mit Widevine (Standard bei Play-Store-Geräten). Kein Spotify in Android Auto (Spotify-Richtlinie).
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, Spotify verbinden/trennen, Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden.
 
 Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten (meldet alle Geräte ab).

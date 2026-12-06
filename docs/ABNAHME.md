@@ -109,6 +109,19 @@ Getestet mit Playwright/Chromium (Desktop 1440×900, Tablet 900×1000, Handy 390
   3. Einen Titel suchen und anklicken: Der Ton kommt aus dem Browser. Pause, Weiter, Vorspulen und Lautstärke laufen über den Player unten.
   4. Unter *Geräte* das Handy wählen: Die Wiedergabe wechselt dorthin.
 
+## Ablauf 8: Spotify direkt in der Android-App
+
+- ✅ Android-Build (`assembleDebug`) BUILD SUCCESSFUL, 14 Unit-Tests, 0 Fehler. APK 21,8 MB, SHA-256 `e0e1bedcda1c861b6f52423e23f58b3ce99da239a7c719d50ce9731475d6de0c`. Keine Geheimnisse in den dex-Dateien (grep leer).
+- ✅ Umsetzung: Web Playback SDK in einer unsichtbaren WebView (`assets/spotify-player.html`, ausgeliefert über WebViewAssetLoader von `https://appassets.androidplatform.net`). Die Bridge `OraSpotify` nimmt nur Nachrichten aus dem Hauptframe dieser Adresse an. Das Token holt die App über `/api/spotify/token`; es wird nicht gespeichert und nicht geloggt.
+- ✅ Gegenseitiges Pausieren: Startet ExoPlayer, pausiert Spotify; startet Spotify, pausiert ExoPlayer.
+- ⏳ **Echtes Gerät + Premium:**
+  1. Neue APK installieren, Tab *Spotify* öffnen, ggf. „Spotify neu verbinden“.
+  2. Der Status wechselt auf „Bereit“; in Spotify auf dem PC erscheint „ora-music (<Handyname>)“.
+  3. Suchen, Titel antippen → Ton aus dem Handy. Pause, Weiter, Zurück, Vorspulen.
+  4. *Neu*, *Playlists*, *Lieblingssongs* durchblättern, „Mehr laden“.
+  5. Bildschirm aus: Wiedergabe läuft weiter, Benachrichtigung mit Pause/Weiter.
+  6. Lokales Album starten → Spotify pausiert; Spotify-Titel starten → lokales Album pausiert.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh
