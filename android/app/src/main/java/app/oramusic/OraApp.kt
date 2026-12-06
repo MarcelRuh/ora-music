@@ -3,6 +3,7 @@ package app.oramusic
 import android.app.Application
 import app.oramusic.data.ApiClient
 import app.oramusic.data.SessionStore
+import app.oramusic.spotify.SpotifyWeb
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
@@ -20,6 +21,8 @@ class OraApp : Application() {
     lateinit var mediaHttp: OkHttpClient
         private set
 
+    /** Spotify-Webplayer (open.spotify.com) – eine WebView fuer die ganze App, erst bei Bedarf angelegt. */
+    val spotify: SpotifyWeb by lazy { SpotifyWeb(this) }
 
     override fun onCreate() {
         super.onCreate()

@@ -53,5 +53,13 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
+        <!-- Spotify-Webplayer: haelt die Wiedergabe im Hintergrund am Leben -->
+        <service
+            android:name=".spotify.SpotifyService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <receiver
+            android:name=".spotify.SpotifyActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

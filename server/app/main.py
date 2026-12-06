@@ -35,7 +35,7 @@ WEB_FILES = {"app.js": "text/javascript", "app.css": "text/css", "favicon-32.png
              "AtkinsonHyperlegible-Regular.woff2": "font/woff2", "AtkinsonHyperlegible-Bold.woff2": "font/woff2"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
        "media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; "
-       "frame-ancestors 'none'")
+       "frame-src https://open.spotify.com; frame-ancestors 'none'")
 SECURITY = {"Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY", "Cache-Control": "no-cache"}
 

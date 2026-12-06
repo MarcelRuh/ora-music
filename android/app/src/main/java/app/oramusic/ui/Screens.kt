@@ -43,6 +43,9 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -116,6 +119,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
     ALBUMS("Alben", Icons.Filled.Album),
     SEARCH("Suche", Icons.Filled.Search),
     PLAYER("Player", Icons.Filled.MusicNote),
+    SPOTIFY("Spotify", Icons.Filled.GraphicEq),
 }
 
 // ======================= Anmeldung =======================
@@ -220,13 +224,18 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                 },
                 actions = {
                     if (tab == Tab.FOLDERS || tab == Tab.ALBUMS) IconButton({ vm.rescan() }) { Icon(Icons.Filled.Refresh, "Bibliothek neu einlesen") }
+                    if (tab == Tab.SPOTIFY) {
+                        val spotify = (LocalContext.current.applicationContext as app.oramusic.OraApp).spotify
+                        IconButton({ spotify.home() }) { Icon(Icons.Filled.Home, "Spotify-Startseite") }
+                        IconButton({ spotify.reload() }) { Icon(Icons.Filled.Refresh, "Spotify neu laden") }
+                    }
                     IconButton({ vm.logout() }) { Icon(Icons.AutoMirrored.Filled.Logout, "Abmelden") }
                 },
             )
         },
         bottomBar = {
             Column {
-                if (tab != Tab.PLAYER) MiniPlayer(vm) { onTab(Tab.PLAYER) }
+                if (tab != Tab.PLAYER && tab != Tab.SPOTIFY) MiniPlayer(vm) { onTab(Tab.PLAYER) }
                 NavigationBar {
                     Tab.entries.forEach { t ->
                         NavigationBarItem(
@@ -239,13 +248,16 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            connError?.let { ConnectionBanner(it) { vm.refreshAll() } }
-            TargetSelector(vm)
+            if (tab != Tab.SPOTIFY) {
+                connError?.let { ConnectionBanner(it) { vm.refreshAll() } }
+                TargetSelector(vm)
+            }
             when (tab) {
                 Tab.FOLDERS -> FolderScreen(vm, folderPath) { folderPath = it }
                 Tab.ALBUMS -> if (openAlbum != null) AlbumScreen(vm, openAlbum!!) else LibraryScreen(vm) { openAlbum = it }
                 Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; onTab(Tab.ALBUMS) }
                 Tab.PLAYER -> PlayerScreen(vm)
+                Tab.SPOTIFY -> SpotifyScreen()
             }
         }
     }
