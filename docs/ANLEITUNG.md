@@ -117,13 +117,18 @@ Der Spotify-OAuth-Rücksprung läuft immer über `ORA_PUBLIC_URL + /api/spotify/
 - Server-Adresse, Benutzername und Passwort eingeben.
 - Bei `http://` außerhalb privater Netze warnt die App. Unterwegs immer die HTTPS-Domain verwenden.
 
+**Ordner**
+- Im Tab *Bibliothek* oben zwischen **Alben** (nach Tags) und **Ordner** (nach Dateien im Musikordner) wählen.
+- Ordner antippen öffnet ihn; die Pfadleiste („Musik › Remix1 › …“), der Zurück-Pfeil und die Zurück-Geste führen wieder nach oben.
+- **Ordner abspielen** spielt alle Titel direkt in diesem Ordner, ein einzelner Titel startet den Ordner ab dieser Stelle. Titel ohne Tags erscheinen mit ihrem Dateinamen.
+
 **Wiedergabe**
 - Media3/ExoPlayer mit MediaLibraryService: Benachrichtigung, Sperrbildschirm, Bluetooth- und Lenkradtasten.
 - Bei einem Anruf oder einer Navigationsansage pausiert die App bzw. wird leiser (Audiofokus).
 - Bricht die Verbindung ab, erscheint ein Hinweis mit **„Fortsetzen“**. Die Wiedergabe geht dann an derselben Stelle weiter.
 
 **Android Auto**
-- Die App erscheint als Medien-App. Navigation: *Alben* → Album → Titel. Die Album-Warteschlange lässt sich per Lenkrad überspringen.
+- Die App erscheint als Medien-App. Navigation: *Alben* → Album → Titel oder *Ordner* → z. B. *Remix1* → Titel. Tippt man einen Titel an, kommt das ganze Album bzw. der ganze Ordner ab diesem Titel in die Warteschlange; per Lenkrad überspringen.
 - Angemeldet wird nur am Handy. Spotify-Inhalte zeigt ora-music im Auto bewusst nicht (siehe Abschnitt 7).
 - Sideload-Apps zeigt Android Auto erst, wenn in der Android-Auto-App die **Entwickleroptionen** aktiv sind (Version 10× antippen) und dort **„Unbekannte Quellen“** eingeschaltet ist.
 
@@ -189,7 +194,7 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 
 1. Im Browser `http://<LAN-IP>:8780/` öffnen (hinter dem Nginx Proxy Manager `https://<domain>/`).
 2. Mit `ORA_ADMIN_USER` und `ORA_ADMIN_PASSWORD` anmelden. Die Sitzung bleibt 90 Tage gültig.
-3. **Web-Player:** Alben, Interpreten, Titel und Suche. Unten rechts wählt man das Ziel:
+3. **Web-Player:** Alben, Ordner, Interpreten, Titel und Suche. Unter **Ordner** sieht man die lokale Musik wie im Dateisystem (z. B. *Remix1* mit seinen Liedern), mit Pfadleiste, „Ordner abspielen“ und Unterordnern. Unten rechts wählt man das Ziel:
    - **Dieser Browser** – der Titel wird in den Browser gestreamt (Vorspulen, Lautstärke, Warteschlange). Nach dem Neuladen geht es an derselben Stelle weiter.
    - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
    - Tastatur: Leertaste = Play/Pause.

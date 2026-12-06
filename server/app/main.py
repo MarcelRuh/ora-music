@@ -276,6 +276,10 @@ def create_app():
     def artists():
         return {"items": state.library.items(ARTISTS + " ORDER BY fold(artist)")}
 
+    @api.get("/folders")
+    def folders(path: str = ""):
+        return state.library.folder(path)
+
     @api.get("/tracks")
     def tracks(limit: int = Query(500, ge=0), offset: int = Query(0, ge=0), artist: str | None = None):
         where, args = (" WHERE t.artist=?", (artist,)) if artist is not None else ("", ())

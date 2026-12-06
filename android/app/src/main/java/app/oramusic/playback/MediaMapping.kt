@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import app.oramusic.data.Album
+import app.oramusic.data.Folder
 import app.oramusic.data.ServerUrl
 import app.oramusic.data.Track
 
@@ -13,6 +14,8 @@ object BrowseIds {
     const val ROOT = "root"
     const val ALBUMS = "albums"
     const val TRACKS = "tracks"
+    const val FOLDERS = "folders"
+    const val FOLDER_PREFIX = "folder:"
     const val LOGIN_HINT = "login_hint"
     const val EXTRA_ALBUM_ID = "ora.album_id"
 
@@ -22,6 +25,18 @@ object BrowseIds {
     /** Streng: nur echte Titel-IDs des Servers (t_ + SHA-256) werden abgespielt. */
     fun isValidTrackId(id: String) = TRACK_ID.matches(id)
     fun isAlbum(id: String) = id.startsWith("a_")
+
+    /** "folders" ist der Musikordner selbst, "folder:<pfad>" ein Unterordner. */
+    fun isFolder(id: String) = id == FOLDERS || id.startsWith(FOLDER_PREFIX)
+    fun folderId(path: String) = if (path.isEmpty()) FOLDERS else FOLDER_PREFIX + path
+    fun folderPath(id: String): String? = when {
+        id == FOLDERS -> ""
+        id.startsWith(FOLDER_PREFIX) -> id.removePrefix(FOLDER_PREFIX).takeIf { it.isNotEmpty() }
+        else -> null
+    }
+
+    /** Uebergeordneter Ordner ("" = Musikordner). */
+    fun parentPath(path: String) = path.trim('/').substringBeforeLast('/', "")
 }
 
 /** Reine Logik, ohne Android-Abhaengigkeit (Unit-Tests). */
@@ -74,11 +89,31 @@ fun Album.toMediaItem(base: String): MediaItem = MediaItem.Builder()
     )
     .build()
 
-fun folderItem(id: String, title: String, type: Int, playable: Boolean = false): MediaItem = MediaItem.Builder()
+fun Folder.toMediaItem(base: String): MediaItem = MediaItem.Builder()
+    .setMediaId(BrowseIds.folderId(path))
+    .setMediaMetadata(
+        MediaMetadata.Builder()
+            .setTitle(name)
+            .setSubtitle(if (trackCount == 1) "1 Titel" else "$trackCount Titel")
+            .setArtworkUri(ServerUrl.resolve(base, coverUrl)?.let(Uri::parse))
+            .setIsBrowsable(true)
+            .setIsPlayable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+            .setExtras(listStyleExtras())
+            .build()
+    )
+    .build()
+
+/** Android Auto: Inhalt dieses Eintrags als Liste statt Raster zeigen (Ordnernamen sind oft lang). */
+private const val BROWSABLE_HINT = "android.media.browse.CONTENT_STYLE_BROWSABLE_HINT"
+private fun listStyleExtras() = Bundle().apply { putInt(BROWSABLE_HINT, 1) }
+
+fun folderItem(id: String, title: String, type: Int, playable: Boolean = false, listStyle: Boolean = false): MediaItem = MediaItem.Builder()
     .setMediaId(id)
     .setMediaMetadata(
         MediaMetadata.Builder()
             .setTitle(title)
+            .apply { if (listStyle) setExtras(listStyleExtras()) }
             .setIsBrowsable(!playable && id != BrowseIds.LOGIN_HINT)
             .setIsPlayable(playable)
             .setMediaType(type)

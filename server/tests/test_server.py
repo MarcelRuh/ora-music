@@ -241,3 +241,26 @@ def test_tracks_by_artist(client, env, auth):
     client.post("/api/library/rescan", headers=auth)
     r = client.get("/api/tracks", params={"artist": "Zweite"}, headers=auth).json()
     assert r["total"] == 1 and r["items"][0]["title"] == "Zwei"
+
+
+def test_folders(client, env, auth):
+    audio_file(env[0] / "Remix1" / "b Lied.flac", {"title": "Zweites", "album": "X"})
+    audio_file(env[0] / "Remix1" / "a Lied.flac", {"title": "Erstes", "album": "Y"})
+    audio_file(env[0] / "Remix1" / "Mehr" / "c.flac", {"title": "Drittes"})
+    audio_file(env[0] / "lose.flac", {"title": "Lose"})
+    client.post("/api/library/rescan", headers=auth)
+    root = client.get("/api/folders", headers=auth).json()
+    assert root["path"] == "" and root["parent"] is None
+    assert [(f["name"], f["path"], f["track_count"]) for f in root["folders"]] == [("Remix1", "Remix1", 3)]
+    assert [t["title"] for t in root["tracks"]] == ["Lose"]
+    remix = client.get("/api/folders", params={"path": "Remix1/"}, headers=auth).json()
+    assert (remix["name"], remix["parent"]) == ("Remix1", "")
+    assert [t["title"] for t in remix["tracks"]] == ["Erstes", "Zweites"]
+    assert remix["tracks"][0]["stream_url"].startswith("/api/tracks/") and "path" not in remix["tracks"][0]
+    assert [(f["path"], f["track_count"]) for f in remix["folders"]] == [("Remix1/Mehr", 1)]
+    sub = client.get("/api/folders", params={"path": "Remix1/Mehr"}, headers=auth).json()
+    assert sub["parent"] == "Remix1" and [t["title"] for t in sub["tracks"]] == ["Drittes"]
+    assert client.get("/api/folders", params={"path": "Remix"}, headers=auth).status_code == 404
+    for bad in ("../etc", "Remix1/../x", "a//b"):
+        assert client.get("/api/folders", params={"path": bad}, headers=auth).status_code == 422
+    assert client.get("/api/folders").status_code == 401

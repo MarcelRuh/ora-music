@@ -140,6 +140,12 @@ class PlaybackService : MediaLibraryService() {
 
     private inner class LibraryCallback : MediaLibrarySession.Callback {
 
+        /**
+         * Zuletzt angezeigte Titelliste (Album oder Ordner). Waehlt Android Auto daraus einen Titel,
+         * kommt genau diese Liste in die Warteschlange – so laeuft ein Ordner wie "Remix1" komplett.
+         */
+        @Volatile private var lastBrowsed: List<Track> = emptyList()
+
         /** Nur die eigene App, System-UI/Benachrichtigung und Android Auto duerfen verbinden. */
         override fun onConnect(
             session: MediaSession,
@@ -193,10 +199,19 @@ class PlaybackService : MediaLibraryService() {
                 val items: List<MediaItem> = when {
                     parentId == BrowseIds.ROOT -> listOf(
                         folderItem(BrowseIds.ALBUMS, "Alben", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
+                        folderItem(BrowseIds.FOLDERS, "Ordner", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listStyle = true),
                         folderItem(BrowseIds.TRACKS, "Alle Titel", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
                     )
                     parentId == BrowseIds.ALBUMS -> api.albums().map { it.toMediaItem(b) }
-                    BrowseIds.isAlbum(parentId) -> api.album(parentId).tracks.map { it.toSafeMediaItem(b) }
+                    BrowseIds.isAlbum(parentId) -> api.album(parentId).tracks
+                        .also { lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                    BrowseIds.isFolder(parentId) -> {
+                        val path = BrowseIds.folderPath(parentId)
+                            ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                        val f = api.folder(path)
+                        if (f.tracks.isNotEmpty()) lastBrowsed = f.tracks
+                        f.folders.map { it.toMediaItem(b) } + f.tracks.map { it.toSafeMediaItem(b) }
+                    }
                     else -> emptyList()
                 }
                 LibraryResult.ofItemList(pageOf(items, page, pageSize), params)
@@ -235,6 +250,13 @@ class PlaybackService : MediaLibraryService() {
                 when {
                     BrowseIds.isValidTrackId(mediaId) -> LibraryResult.ofItem(api.track(mediaId).toSafeMediaItem(b), null)
                     BrowseIds.isAlbum(mediaId) -> LibraryResult.ofItem(api.album(mediaId).album.toMediaItem(b), null)
+                    BrowseIds.isFolder(mediaId) -> {
+                        val path = BrowseIds.folderPath(mediaId)
+                            ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                        val f = api.folder(path)
+                        val title = if (path.isEmpty()) "Ordner" else f.name
+                        LibraryResult.ofItem(folderItem(mediaId, title, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listStyle = true), null)
+                    }
                     else -> LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
                 }
             } catch (e: ApiException) {
@@ -300,6 +322,14 @@ class PlaybackService : MediaLibraryService() {
             val single = mediaItems.singleOrNull()
             // Einzelner Titel ohne URI (Auto/Sperrbildschirm): ganzes Album einreihen
             if (b != null && single != null && single.localConfiguration == null && BrowseIds.isValidTrackId(single.mediaId)) {
+                // Titel aus dem zuletzt geoeffneten Ordner/Album: diese Liste einreihen
+                val list = lastBrowsed
+                val pos = list.indexOfFirst { it.id == single.mediaId }
+                if (pos >= 0) {
+                    return@future MediaSession.MediaItemsWithStartPosition(
+                        list.map { it.toSafeMediaItem(b) }, pos, startPositionMs,
+                    )
+                }
                 try {
                     val t = api.track(single.mediaId)
                     val albumId = t.albumId

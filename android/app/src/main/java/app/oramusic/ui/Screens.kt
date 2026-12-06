@@ -1,6 +1,15 @@
 package app.oramusic.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.graphics.Color
+import app.oramusic.data.Folder
+import app.oramusic.playback.BrowseIds
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -170,15 +179,34 @@ fun LoginScreen(vm: MainViewModel) {
 @Composable
 fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit, actions: PlatformActions) {
     var openAlbum by rememberSaveable { mutableStateOf<String?>(null) }
+    // Bibliothek nach Alben (Tags) oder nach Ordnern (Dateisystem) durchsuchen
+    var showFolders by rememberSaveable { mutableStateOf(false) }
+    var folderPath by rememberSaveable { mutableStateOf("") }
     val connError by vm.connectionError.collectAsState()
+    val inFolder = tab == Tab.LIBRARY && openAlbum == null && showFolders && folderPath.isNotEmpty()
+    val canGoBack = tab == Tab.LIBRARY && openAlbum != null || inFolder
+    val goBack = {
+        if (openAlbum != null) openAlbum = null
+        else folderPath = BrowseIds.parentPath(folderPath)
+    }
+    BackHandler(enabled = canGoBack) { goBack() }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (tab == Tab.LIBRARY && openAlbum != null) "Album" else tab.label) },
+                title = {
+                    Text(
+                        when {
+                            tab == Tab.LIBRARY && openAlbum != null -> "Album"
+                            inFolder -> folderPath.substringAfterLast('/')
+                            else -> tab.label
+                        },
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
-                    if (tab == Tab.LIBRARY && openAlbum != null) {
-                        IconButton({ openAlbum = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurueck") }
+                    if (canGoBack) {
+                        IconButton({ goBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurueck") }
                     }
                 },
                 actions = {
@@ -205,7 +233,11 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit, actions: Platf
             connError?.let { ConnectionBanner(it) { vm.refreshAll() } }
             if (tab != Tab.SPOTIFY) TargetSelector(vm)
             when (tab) {
-                Tab.LIBRARY -> if (openAlbum == null) LibraryScreen(vm) { openAlbum = it } else AlbumScreen(vm, openAlbum!!)
+                Tab.LIBRARY -> if (openAlbum != null) AlbumScreen(vm, openAlbum!!) else Column {
+                    LibraryModeSwitch(showFolders) { showFolders = it }
+                    if (showFolders) FolderScreen(vm, folderPath) { folderPath = it }
+                    else LibraryScreen(vm) { openAlbum = it }
+                }
                 Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; onTab(Tab.LIBRARY) }
                 Tab.PLAYER -> PlayerScreen(vm)
                 Tab.SPOTIFY -> SpotifyScreen(vm, actions)
@@ -276,6 +308,125 @@ fun LibraryScreen(vm: MainViewModel, onAlbum: (String) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(albums, key = { it.id }) { a -> AlbumTile(vm, a) { onAlbum(a.id) } }
+    }
+}
+
+/** Umschalter oberhalb der Bibliothek: Alben oder Ordner. */
+@Composable
+fun LibraryModeSwitch(showFolders: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !showFolders, onClick = { onChange(false) }, label = { Text("Alben") },
+            leadingIcon = { Icon(Icons.Filled.Album, null, Modifier.size(18.dp)) },
+        )
+        FilterChip(
+            selected = showFolders, onClick = { onChange(true) }, label = { Text("Ordner") },
+            leadingIcon = { Icon(Icons.Filled.Folder, null, Modifier.size(18.dp)) },
+        )
+    }
+}
+
+/**
+ * Ordneransicht der lokalen Dateien: oben die Pfadleiste, dann Unterordner, dann die Titel
+ * direkt in diesem Ordner (z. B. "Remix1" mit seinen Liedern).
+ */
+@Composable
+fun FolderScreen(vm: MainViewModel, path: String, onFolder: (String) -> Unit) {
+    LaunchedEffect(path) { vm.openFolder(path) }
+    val detail by vm.folderDetail.collectAsState()
+    val error by vm.folderError.collectAsState()
+    val connError by vm.connectionError.collectAsState()
+    val d = detail
+    if (d == null || d.path != path) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            when {
+                error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(error ?: "", Modifier.padding(16.dp))
+                    TextButton({ onFolder("") }) { Text("Zum Musikordner") }
+                }
+                connError != null -> TextButton({ vm.openFolder(path) }) { Text("Erneut laden") }
+                else -> CircularProgressIndicator()
+            }
+        }
+        return
+    }
+    if (d.folders.isEmpty() && d.tracks.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Dieser Ordner enthaelt keine Musik.", Modifier.padding(32.dp))
+        }
+        return
+    }
+    LazyColumn {
+        item {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+                FolderCrumbs(path, onFolder)
+                val parts = listOfNotNull(
+                    d.folders.size.takeIf { it > 0 }?.let { if (it == 1) "1 Ordner" else "$it Ordner" },
+                    d.tracks.size.takeIf { it > 0 }?.let { if (it == 1) "1 Titel" else "$it Titel" },
+                )
+                Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (d.tracks.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Button({ vm.playTracks(d.tracks, 0) }) {
+                        Icon(Icons.Filled.PlayArrow, null); Text("Ordner abspielen")
+                    }
+                }
+            }
+        }
+        if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item { SectionTitle("Ordner") }
+        items(d.folders, key = { "f:" + it.path }) { f -> FolderRow(vm, f) { onFolder(f.path) } }
+        if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item { SectionTitle("Titel") }
+        itemsIndexed(d.tracks, key = { _, t -> t.id }) { i, t -> TrackRow(t, showAlbum = true) { vm.playTracks(d.tracks, i) } }
+    }
+}
+
+/** Pfadleiste "Musik › Remix1 › Extended" – jedes Stueck springt in diesen Ordner. */
+@Composable
+fun FolderCrumbs(path: String, onFolder: (String) -> Unit) {
+    val parts = if (path.isEmpty()) emptyList() else path.split('/')
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        val crumbs = listOf("Musik" to "") + parts.mapIndexed { i, p -> p to parts.take(i + 1).joinToString("/") }
+        crumbs.forEachIndexed { i, (label, target) ->
+            if (i > 0) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            val current = i == crumbs.lastIndex
+            Text(
+                label, maxLines = 1,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                    .then(if (current) Modifier else Modifier.clickable { onFolder(target) })
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun FolderRow(vm: MainViewModel, f: Folder, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
+        supportingContent = { Text(if (f.trackCount == 1) "1 Titel" else "${f.trackCount} Titel") },
+        leadingContent = { FolderCover(vm, vm.cover(f.coverUrl), Modifier.size(48.dp)) },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+/** Cover des ersten Titels im Ordner mit kleinem Ordner-Abzeichen; ohne Cover nur das Ordnersymbol. */
+@Composable
+fun FolderCover(vm: MainViewModel, url: String?, modifier: Modifier) {
+    Box(modifier.clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center) {
+        Icon(Icons.Filled.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (url != null) {
+            AsyncImage(url, null, vm.imageLoader, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.align(Alignment.BottomStart).padding(3.dp).clip(RoundedCornerShape(4.dp))
+                .background(Color.Black.copy(alpha = 0.6f)).padding(2.dp)) {
+                Icon(Icons.Filled.Folder, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary)
+            }
+        }
     }
 }
 

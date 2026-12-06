@@ -60,6 +60,7 @@ IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Al
 | GET | `/api/artists` | `{"items":[{"name","album_count","track_count"}]}` |
 | GET | `/api/tracks?limit=&offset=&artist=` | `{"items":[Track…],"total":n}` (Default limit 500; `artist` filtert exakt auf einen Interpreten) |
 | GET | `/api/tracks/{id}` | Track |
+| GET | `/api/folders?path=` | Ordneransicht der lokalen Dateien: `{"path","name","parent","folders":[{"path","name","track_count","cover_url"}],"tracks":[Track…]}`. `path` ist relativ zum Musikordner mit `/` (leer = Musikordner selbst), `parent` ist `null` an der Wurzel. Unterordner alphabetisch, Titel nach Dateiname; `track_count` zählt alle Titel darunter. Unbekannter Ordner → 404, ungültiger Pfad (`..`, absolut, Steuerzeichen) → 422 |
 | GET | `/api/search?q=` | `{"tracks":[…max 100],"albums":[…max 50],"artists":[…max 50]}` (case-insensitiv, Teilstring in Titel/Interpret/Album) |
 | GET | `/api/tracks/{id}/stream` | Datei, korrekter `Content-Type` (audio/mpeg, audio/flac …), `Accept-Ranges: bytes`, **HTTP Range → 206** mit `Content-Range`; ungültiger Range → 416 |
 | GET | `/api/covers/{album_id}?sig=` | Bild (jpeg/png), `Cache-Control: private, max-age=86400`; `sig` = HMAC-SHA256(secret, album_id) hex, erste 32 Zeichen. Alternativ Bearer. Fehlt beides → 401 |

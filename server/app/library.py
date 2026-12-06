@@ -160,6 +160,33 @@ class Library:
             result.append(row)
         return result
 
+    def folder(self, path=""):
+        """Ordneransicht aus den gespeicherten relativen Pfaden (kein Dateisystemzugriff)."""
+        path = (path or "").strip("/")
+        parts = path.split("/") if path else []
+        if any(p in ("", ".", "..") or "\0" in p for p in parts) or len(path) > 4096:
+            raise Problem(422, "INVALID_PATH", "Ungültiger Ordnerpfad.")
+        prefix = path + "/" if path else ""
+        n = len(prefix)
+        tracks = self.items(TRACKS + " WHERE substr(t.path,1,?)=? AND instr(substr(t.path,?),'/')=0"
+                            " ORDER BY fold(t.path), t.id", (n, prefix, n + 1))
+        with self.store.db() as db:
+            rows = db.execute("SELECT t.path, t.album_id, a.artwork FROM tracks t JOIN albums a ON a.id=t.album_id"
+                              " WHERE substr(t.path,1,?)=? AND instr(substr(t.path,?),'/')>0"
+                              " ORDER BY t.path", (n, prefix, n + 1)).fetchall()
+        folders = {}
+        for rel, album_id, artwork in rows:
+            name = rel[n:].split("/", 1)[0]
+            entry = folders.setdefault(name, {"path": prefix + name, "name": name, "track_count": 0, "cover_url": None})
+            entry["track_count"] += 1
+            if artwork and not entry["cover_url"]:
+                entry["cover_url"] = f"/api/covers/{album_id}?sig={self.store.sig(album_id)}"
+        if parts and not tracks and not folders:
+            raise missing()
+        return {"path": path, "name": parts[-1] if parts else "", "parent": "/".join(parts[:-1]) if parts else None,
+                "folders": sorted(folders.values(), key=lambda f: (f["name"].casefold(), f["name"])),
+                "tracks": tracks}
+
     def track(self, tid):
         rows = self.items(TRACKS + " WHERE t.id=?", (tid,))
         if not rows:

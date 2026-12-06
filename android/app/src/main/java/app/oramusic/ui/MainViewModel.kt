@@ -14,6 +14,7 @@ import app.oramusic.OraApp
 import app.oramusic.data.Album
 import app.oramusic.data.AlbumDetail
 import app.oramusic.data.ApiException
+import app.oramusic.data.FolderDetail
 import app.oramusic.data.PlayerState
 import app.oramusic.data.SearchResult
 import app.oramusic.data.ServerInfo
@@ -100,6 +101,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val albums = MutableStateFlow<List<Album>>(emptyList())
     val libraryLoading = MutableStateFlow(false)
     val albumDetail = MutableStateFlow<AlbumDetail?>(null)
+    val folderDetail = MutableStateFlow<FolderDetail?>(null)
+    val folderError = MutableStateFlow<String?>(null)
     val search = MutableStateFlow<SearchResult?>(null)
 
     val local = MutableStateFlow(NowPlaying())
@@ -161,6 +164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ora.sessions.clearToken()
             albums.value = emptyList()
             albumDetail.value = null
+            folderDetail.value = null
             search.value = null
             ora.spotifyPlayer.release()
             spotify.value = SpotifyUi()
@@ -184,11 +188,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun rescan() = viewModelScope.launch { guard { api.rescan(); delay(1500); albums.value = api.albums() } }
+    fun rescan() = viewModelScope.launch {
+        guard {
+            api.rescan(); delay(1500); albums.value = api.albums()
+            folderDetail.value?.let { folderDetail.value = api.folder(it.path) }
+        }
+    }
 
     fun openAlbum(id: String) {
         albumDetail.value = null
         viewModelScope.launch { guard { albumDetail.value = api.album(id) } }
+    }
+
+    /** Ordner der lokalen Bibliothek oeffnen ("" = Musikordner). */
+    fun openFolder(path: String) {
+        folderError.value = null
+        viewModelScope.launch {
+            guard {
+                try {
+                    folderDetail.value = api.folder(path)
+                } catch (e: ApiException) {
+                    // Ordner verschwunden (z. B. nach Umbenennen): Hinweis statt endlosem Laden
+                    if (e.status == 404 || e.status == 422) folderError.value = "Ordner nicht gefunden."
+                    else throw e
+                }
+            }
+        }
     }
 
     fun search(q: String) {

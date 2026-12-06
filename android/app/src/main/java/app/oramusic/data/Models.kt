@@ -63,6 +63,24 @@ data class Items<T>(val items: List<T> = emptyList(), val total: Int? = null)
 @Serializable
 data class AlbumDetail(val album: Album, val tracks: List<Track> = emptyList())
 
+/** Ordner der lokalen Bibliothek (abgeleitet aus den Dateipfaden relativ zum Musikordner). */
+@Serializable
+data class Folder(
+    val path: String,
+    val name: String,
+    @SerialName("track_count") val trackCount: Int = 0,
+    @SerialName("cover_url") val coverUrl: String? = null,
+)
+
+@Serializable
+data class FolderDetail(
+    val path: String = "",
+    val name: String = "",
+    val parent: String? = null,
+    val folders: List<Folder> = emptyList(),
+    val tracks: List<Track> = emptyList(),
+)
+
 @Serializable
 data class SearchResult(
     val tracks: List<Track> = emptyList(),

@@ -967,6 +967,52 @@
     ];
   }
 
+  const folderHref = (path) => '#/ordner/' + encodeURIComponent(path);
+
+  function folderTile(folder) {
+    return h('a', { class: 'record folder', href: folderHref(folder.path), 'data-filter': fold(folder.name) },
+      h('div', { class: 'sleeve' }, folder.cover_url ? cover(folder.cover_url) : h('div', { class: 'cover-blank' }, icon('folder')),
+        h('span', { class: 'folder-badge' }, icon('folder'))),
+      h('div', { class: 'title', text: folder.name }),
+      h('div', { class: 'meta' }, h('span', { text: plural(folder.track_count, 'Titel', 'Titel') })));
+  }
+
+  async function viewFolders(path) {
+    const data = await api('/api/folders?path=' + encodeURIComponent(path || ''));
+    remember(data.tracks);
+    const ids = data.tracks.map((t) => t.id);
+    const title = data.name || 'Ordner';
+    const crumbs = [];
+    if (data.path) {
+      let acc = '';
+      crumbs.push(h('a', { href: '#/ordner', text: 'Musik' }));
+      const parts = data.path.split('/');
+      parts.forEach((part, i) => {
+        acc = acc ? `${acc}/${part}` : part;
+        crumbs.push(h('span', { class: 'sep', 'aria-hidden': 'true', text: '/' }));
+        crumbs.push(i === parts.length - 1 ? h('span', { 'aria-current': 'page', text: part }) : h('a', { href: folderHref(acc), text: part }));
+      });
+    }
+    const facts = [data.folders.length ? plural(data.folders.length, 'Ordner', 'Ordner') : null,
+      data.tracks.length ? plural(data.tracks.length, 'Titel', 'Titel') : null].filter(Boolean).join(', ');
+    const parts = [];
+    if (crumbs.length) parts.push(h('nav', { class: 'crumbs', 'aria-label': 'Ordnerpfad' }, crumbs));
+    parts.push(head(title, facts || null, ...(ids.length ? libraryActions(ids) : [])));
+    if (!data.folders.length && !data.tracks.length) {
+      parts.push(empty('Noch keine Musik gefunden. Lege Dateien in den Musikordner und starte unter „Verwaltung“ einen Scan.'));
+      return parts;
+    }
+    if (data.folders.length) {
+      const grid = h('div', { class: 'shelf' }, data.folders.map(folderTile));
+      parts.push(data.tracks.length ? h('section', { class: 'section' }, h('h2', { text: 'Ordner' }), grid) : grid);
+    }
+    if (data.tracks.length) {
+      const table = trackTable(data.tracks, { play: (i) => playQueue(ids, i), numbers: 'index' });
+      parts.push(data.folders.length ? h('section', { class: 'section' }, h('h2', { text: 'Titel' }), table) : table);
+    }
+    return parts;
+  }
+
   const PAGE = 100;
   async function viewTracks(arg) {
     const page = Math.max(1, parseInt(arg, 10) || 1);
@@ -1763,7 +1809,7 @@
   /* ---------- Router ---------- */
 
   const ROUTES = {
-    alben: viewAlbums, album: viewAlbum, interpreten: viewArtists, interpret: viewArtist, titel: viewTracks,
+    alben: viewAlbums, album: viewAlbum, interpreten: viewArtists, interpret: viewArtist, titel: viewTracks, ordner: viewFolders,
     suche: viewSearch, warteschlange: viewQueue, spotify: viewSpotify, verwaltung: viewAdmin,
     'sp-album': spView(viewSpAlbum), 'sp-artist': spView(viewSpArtist), 'sp-playlist': spView(viewSpPlaylist),
   };

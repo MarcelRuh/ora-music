@@ -88,6 +88,9 @@ class ApiClient(
     suspend fun albums(): List<Album> = get<Items<Album>>("/api/albums").items
     suspend fun album(id: String): AlbumDetail = get("/api/albums/$id")
     suspend fun track(id: String): Track = get("/api/tracks/$id")
+    /** Inhalt eines Ordners ("" = Musikordner selbst): Unterordner und direkt enthaltene Titel. */
+    suspend fun folder(path: String = ""): FolderDetail =
+        get("/api/folders?path=" + java.net.URLEncoder.encode(path, "UTF-8"))
     suspend fun tracks(limit: Int = 500, offset: Long = 0): Items<Track> =
         get("/api/tracks?limit=$limit&offset=$offset")
     suspend fun search(q: String): SearchResult =

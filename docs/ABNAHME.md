@@ -122,10 +122,18 @@ Getestet mit Playwright/Chromium (Desktop 1440×900, Tablet 900×1000, Handy 390
   5. Bildschirm aus: Wiedergabe läuft weiter, Benachrichtigung mit Pause/Weiter.
   6. Lokales Album starten → Spotify pausiert; Spotify-Titel starten → lokales Album pausiert.
 
+## Ablauf 9: Lokale Musik nach Ordnern
+
+- ✅ Server: `GET /api/folders?path=` mit Test `test_folders` (Wurzel, Unterordner mit Titelzahl, Titel direkt im Ordner, verschachtelte Ordner, 404 für unbekannte, 422 für ungültige Pfade, 401 ohne Anmeldung).
+- ✅ Web: Navigationspunkt *Ordner*, Ordnerkacheln mit Cover und Titelzahl, Pfadleiste, „Ordner abspielen“ (Playwright-Screenshot geprüft).
+- ✅ App: Umschalter *Alben | Ordner* im Tab *Bibliothek*, Pfadleiste, Zurück-Pfeil/-Geste, Unit-Test `FolderIdsTest`. Build: 18 Unit-Tests, 0 Fehler; APK SHA-256 `ab3f7877d347d38494a66e13e1c580de792372043c8744e86df332ef9697fcf6`, dex-Prüfung leer.
+- ✅ Android Auto: Eintrag *Ordner* (Listenansicht) → Unterordner und Titel; ein angetippter Titel reiht den ganzen Ordner ab dieser Stelle ein.
+- ⏳ **Echtes Gerät:** Ordner *Remix1* in den Musikordner legen, „Bibliothek neu einlesen“, in der App *Ordner* → *Remix1* → Titel antippen; im Auto *Ordner* → *Remix1* → Titel, dann per Lenkrad zum nächsten Lied.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh
-# Server-Unit-Tests (31 passed)
+# Server-Unit-Tests (34 passed)
 # Web-Oberfläche: Syntaxprüfung
 node --check server/app/web/app.js
 cd server && PYTHONPATH=. .venv/bin/pytest -q
