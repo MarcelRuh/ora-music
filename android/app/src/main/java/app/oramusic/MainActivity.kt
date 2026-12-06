@@ -1,7 +1,6 @@
 package app.oramusic
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -14,7 +13,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
-import android.webkit.CookieManager
 import app.oramusic.ui.LoginScreen
 import app.oramusic.ui.MainScreen
 import app.oramusic.ui.MainViewModel
@@ -32,7 +30,6 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        openFrom(intent)
 
         setContent {
             OraTheme {
@@ -45,28 +42,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        openFrom(intent)
-    }
-
-    private fun openFrom(intent: Intent?) {
-        if (intent?.action == ACTION_OPEN_SPOTIFY) tab.value = Tab.SPOTIFY
-    }
-
     override fun onStart() { super.onStart(); vm.setForeground(true) }
-    override fun onStop() {
-        vm.setForeground(false)
-        try { CookieManager.getInstance().flush() } catch (_: Exception) { }
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        (application as OraApp).spotify.releaseActivity(this)
-        super.onDestroy()
-    }
-
-    companion object {
-        const val ACTION_OPEN_SPOTIFY = "app.oramusic.OPEN_SPOTIFY"
-    }
+    override fun onStop() { vm.setForeground(false); super.onStop() }
 }

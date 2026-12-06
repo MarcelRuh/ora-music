@@ -409,25 +409,3 @@ label { display: block; font-size: .78rem; text-transform: uppercase; letter-spa
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
-
-/* Spotify: Startseite für das eigene App-Fenster */
-.sp-hero { display: flex; align-items: center; gap: 26px; max-width: 980px; padding: 28px 30px; margin-bottom: 18px; }
-.sp-mark {
-  flex: none; display: grid; place-items: center; width: 104px; height: 104px; border-radius: 26px;
-  background: var(--logo-fill); color: #fff; box-shadow: 0 0 40px rgba(131, 56, 236, .3);
-}
-.sp-mark svg { width: 58px; height: 58px; }
-.sp-body { min-width: 0; }
-.sp-body h2 { margin-bottom: 0; }
-.sp-body .sub { color: var(--muted); margin-top: 8px; max-width: 60ch; }
-.sp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-top: 18px; }
-.sp-hero .sp-actions .button { margin-top: 0; min-height: 46px; padding-inline: 22px; font-size: 1rem; }
-.sp-status { margin: 0; color: var(--muted); }
-.sp-tips { max-width: 980px; }
-.sp-tips .note { margin-top: 0; }
-@media (max-width: 760px) {
-  .sp-hero { flex-direction: column; align-items: flex-start; gap: 18px; padding: 22px 20px; }
-  .sp-mark { width: 72px; height: 72px; border-radius: 18px; }
-  .sp-mark svg { width: 40px; height: 40px; }
-  .sp-hero .sp-actions .button { width: 100%; justify-content: center; }
-}

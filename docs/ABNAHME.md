@@ -91,32 +91,11 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
 
 ## Ablauf 7: Ora-Design, Ordner als Startansicht, Spotify entfernt
 
-- ✅ Spotify vollständig entfernt: Server (`spotify.py`, Routen, Einstellungen `ORA_SPOTIFY_CLIENT_ID`/`ORA_PUBLIC_URL`), Web-Oberfläche, Android-App, Compose/ZimaOS-YAML und Doku. Die CSP erlaubt nur noch eigene Quellen (`'self'`). *(Überholt durch Ablauf 8: Spotify ist als Webplayer ohne API zurück, die CSP erlaubt zusätzlich `frame-src https://open.spotify.com`.)*
+- ✅ Spotify vollständig entfernt: Server (`spotify.py`, Routen, Einstellungen `ORA_SPOTIFY_CLIENT_ID`/`ORA_PUBLIC_URL`), Web-Oberfläche, Android-App, Compose/ZimaOS-YAML und Doku. Die CSP erlaubt nur noch eigene Quellen (`'self'`).
 - ✅ Logo „ORA MUSIC“ (`branding/ora-music-logo.png`) als App-Icon (adaptiv, alle mipmap-Größen), Favicon, Apple-Touch-Icon und Logo in Anmeldung und Kopfzeile.
 - ✅ Web im Ora-Design (Farben/Verläufe von proxora: Hintergrund `#0a0a0f`, Pink `#ff006e`, Violett `#8338ec`, Blau `#00b4d8`, Verlaufsstreifen über den Panels). Startseite ist *Ordner*; Alben, Interpreten und Titel bleiben als weitere Ansichten.
 - ✅ Android-App im Ora-Design: immer dunkles Farbschema (Pink/Violett/Blau, Radius 4 px), Logo im Anmeldebildschirm, Tabs *Ordner* (Start) · *Alben* · *Suche* · *Player*; Spotify-Tab, eingebauter Spotify-Player und Deep-Link entfernt.
 - ✅ Server-Tests: 26 bestanden. Android: BUILD SUCCESSFUL, 18 Unit-Tests, 0 Fehler, dex-Prüfung leer (auch kein „spotify“).
-
-## Ablauf 8: Spotify-Webplayer eingebaut (App: WebView, Web: Embed) – ohne API
-
-*(Web-Teil überholt durch Ablauf 9: statt Embed jetzt eigenes Fenster, CSP wieder ohne `frame-src`.)*
-
-- ✅ Keine Spotify Web API, keine Client-ID, kein OAuth, kein inoffizieller Client; nichts davon im Repo.
-- ✅ Web: Seite *Spotify* mit offiziellem Embed-Player (`open.spotify.com/embed/…`) im iframe, Link-Parser für `open.spotify.com` (auch `intl-de/`, `embed/`, `user/…`) und `spotify:`-URIs; fremde Hosts, `javascript:` und `spotify.link` werden abgelehnt. Gespeicherte Links in `localStorage`. Player läuft beim Navigieren weiter, wird beim Abmelden entfernt.
-- ✅ Server: CSP um `frame-src https://open.spotify.com` erweitert, `frame-ancestors 'none'` und `X-Frame-Options: DENY` bleiben; `test_web_pages` prüft beides. Server-Tests: 26 bestanden.
-- ✅ Web per Playwright (Desktop 1440 px und Handy 390 px): Embed lädt, Navigation hin und zurück, Ora-Design.
-- ✅ App: Tab *Spotify* mit vollem Webplayer (WebView `open.spotify.com`, eine Instanz für die ganze App), Foreground-Service mit Benachrichtigung, gegenseitiges Pausieren mit dem lokalen Player. Build: BUILD SUCCESSFUL, 18 Unit-Tests, 0 Fehler; APK SHA-256 `07c5338b6b183a605dcc07ca4a697f832b52ff001b7b98ebc5fedba67ab3b19c`.
-- ⏳ **Echtes Gerät:** Anmeldung mit E-Mail/Passwort im Spotify-Tab, Suche, Titel mit Premium voll abspielen (DRM/Widevine), Display aus → Ton läuft weiter, dann lokalen Titel starten → Spotify pausiert. Google-Login wird nicht unterstützt, Spotify nicht in Android Auto.
-
-## Ablauf 9: Spotify im Web als eigenes App-Fenster
-
-- ✅ Geprüft: open.spotify.com sendet `frame-ancestors 'self' …` – der volle Webplayer lässt sich nicht in eine fremde Seite einbetten. Kein Proxy, keine Header-Umgehung.
-- ✅ Web: Menüpunkt *Spotify* öffnet beim Klick sofort ein Fenster `ora-spotify` mit `https://open.spotify.com/intl-de/` (Popup, zentriert, max. 1280×860). Seite *Spotify* im Ora-Design mit Knopf *Spotify öffnen / Spotify zeigen*, Status-Lampe (offen/geschlossen/blockiert) und Hinweisen. Embed, Link-Parser und `localStorage`-Liste entfernt.
-- ✅ Die Fensterbeziehung (`opener`) bleibt bestehen: nur so findet die Seite das Fenster nach einem Neuladen wieder (mit `opener = null` öffnete Chrome ein zweites Fenster).
-- ✅ Server: CSP wieder ohne `frame-src`, `frame-ancestors 'none'` und `X-Frame-Options: DENY` bleiben; `test_web_pages` prüft das. Server-Tests: 26 bestanden.
-- ✅ Playwright (Chromium, Desktop 1440 px und Handy 390 px): Klick öffnet genau ein Fenster mit open.spotify.com; zwei weitere Klicks → weiterhin ein Fenster; ORA neu laden + Klick → weiterhin ein Fenster; Fenster schließen → Status „geschlossen“. Keine JS-Fehler.
-- ⏳ Echter Browser: Anmeldung im Spotify-Fenster, Wiedergabe mit Premium, „App installieren“ in Chrome/Edge.
-- Android unverändert (Tab *Spotify* mit WebView, Ablauf 8).
 
 ## Ausgeführte Build- und Testbefehle
 

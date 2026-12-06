@@ -46,7 +46,6 @@ Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und 
 
 - **Ordner (Startseite):** Die Musik so, wie sie auf der Platte liegt – Pfadleiste, Unterordner als Kacheln, Titel darunter. „Ordner abspielen“ spielt alle Titel des Ordners der Reihe nach; Titel ohne Tags erscheinen mit ihrem Dateinamen.
 - **Web-Player:** zusätzlich Alben, Interpreten, Titel, Suche und Warteschlange. Abspielen wahlweise **im Browser** oder auf den **Server-Lautsprechern** (Umschalter unten rechts). Leertaste = Play/Pause, Wiedergabe wird nach dem Neuladen fortgesetzt.
-- **Spotify:** Menüpunkt *Spotify* öffnet den echten Spotify-Webplayer (open.spotify.com) in einem eigenen, schlanken App-Fenster – mit Suche, Bibliothek, Startseite, Songtexten, Warteschlange und Geräteauswahl, ganz ohne API-Schlüssel. Ein weiterer Klick holt das offene Fenster nach vorne. Anmeldung im Fenster, volle Titel mit Premium. Direkt in die Seite einbetten lässt Spotify den Webplayer nicht (`frame-ancestors`), darum das eigene Fenster.
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden.
 
 Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten (meldet alle Geräte ab).

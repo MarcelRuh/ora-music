@@ -40,7 +40,7 @@ Fehler: HTTP-Status + `{"detail": "<deutscher Klartext>", "code": "<MASCHINEN_CO
 | `/admin` | `307` → `/#/verwaltung` |
 | `/web/{datei}` | statische Dateien der Oberfläche (`app.js`, `app.css`, Icons) |
 
-Alle Seiten werden mit strikter CSP ausgeliefert (`script-src 'self'`, keine Inline-Skripte/-Styles, `frame-ancestors 'none'`), dazu
+Alle Seiten werden mit strikter CSP ausgeliefert (`script-src 'self'`, keine Inline-Skripte/-Styles), dazu
 `Referrer-Policy: no-referrer` und `X-Content-Type-Options: nosniff`.
 
 ## Bibliothek
