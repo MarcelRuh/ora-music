@@ -116,3 +116,59 @@ def test_real_mpv_with_null_output(client, auth, env, monkeypatch):
                 break
         time.sleep(.04)
     assert 1 in observed and player.state == "stopped"
+
+
+def test_mode_without_speaker(client, auth):
+    r = client.post("/api/player/mode", headers=auth, json={"shuffle": True, "repeat": "all"})
+    assert r.status_code == 200 and (r.json()["shuffle"], r.json()["repeat"]) == (True, "all")
+    assert client.post("/api/player/mode", headers=auth, json={"repeat": "immer"}).status_code == 422
+    assert client.get("/api/player", headers=auth).json()["repeat"] == "all"
+    with TestClient(create_app()) as after:
+        state = after.get("/api/player", headers=auth).json()
+        assert (state["shuffle"], state["repeat"]) == (True, "all")
+
+
+def test_shuffle_and_repeat(client, auth, env, monkeypatch):
+    player = client.app.state.player
+    fake = FakeMpv()
+    player.mpv.close()
+    monkeypatch.setattr(player, "mpv", fake)
+    monkeypatch.setattr(player, "reason", lambda: None)
+    for name in "ABCDEF":
+        audio_file(env[0] / f"{name}.mp3", {"title": name})
+    client.post("/api/library/rescan", headers=auth)
+    ids = [t["id"] for t in client.get("/api/tracks", headers=auth).json()["items"]]
+    def action(name, **body):
+        r = client.post("/api/player/"+name, headers=auth, json=body or None)
+        assert r.status_code == 200, r.text
+        return r.json()
+    action("play", track_ids=ids, start_index=2)
+    state = action("mode", shuffle=True)
+    assert state["queue"][0] == ids[2] and state["index"] == 0 and sorted(state["queue"]) == sorted(ids)
+    action("next")
+    current = player.queue[player.index]
+    state = action("mode", shuffle=False)
+    assert state["queue"] == ids and state["queue"][state["index"]] == current
+    # Wiederholen: alle → am Ende wieder vorn; previous am Anfang → letzter Titel
+    action("mode", repeat="all")
+    action("play", track_ids=ids, start_index=5)
+    assert action("next")["index"] == 0
+    assert action("previous")["index"] == 5
+    # Einer: natürliches Ende spielt denselben Titel erneut, next geht weiter
+    action("mode", repeat="one")
+    loaded = len(fake.loaded)
+    with player.lock:
+        player.advance(auto=True)
+    assert player.index == 5 and len(fake.loaded) == loaded + 1
+    action("play", track_ids=ids, start_index=4)
+    assert action("next")["index"] == 5
+    # Aus: Ende der Queue stoppt
+    action("mode", repeat="off")
+    action("play", track_ids=ids, start_index=5)
+    with player.lock:
+        player.advance(auto=True)
+    assert player.state == "stopped"
+    # Neue Queue bei aktivem Zufall startet mit dem gewählten Titel
+    action("mode", shuffle=True)
+    state = action("play", track_ids=ids, start_index=3)
+    assert state["track"]["id"] == ids[3] and state["queue"][0] == ids[3] and sorted(state["queue"]) == sorted(ids)

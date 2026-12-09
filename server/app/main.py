@@ -5,6 +5,7 @@ import re
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -16,6 +17,7 @@ from .core import COOKIE, Problem, Store, missing
 from .downloads import Downloads
 from .library import ARTISTS, ORDER, TRACKS, Library
 from .player import Player
+from .playlists import Playlists
 from .watcher import Watcher
 
 
@@ -58,6 +60,34 @@ class Play(Seek):
 
 class Volume(BaseModel):
     volume: int = Field(ge=0, le=100)
+
+
+class PlayerMode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shuffle: bool | None = None
+    repeat: Literal["off", "all", "one"] | None = None
+
+
+class PlaylistCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=1000)
+    track_ids: list[str] = Field(default_factory=list, max_length=10000)
+
+
+class PlaylistRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=1000)
+
+
+class PlaylistAdd(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    track_ids: list[str] = Field(min_length=1, max_length=10000)
+
+
+class PlaylistMove(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    from_position: int = Field(ge=0)
+    to_position: int = Field(ge=0)
 
 
 class Settings(BaseModel):
@@ -140,6 +170,7 @@ def create_app():
         player = Player(store, lib)
         state = app.state
         state.store, state.library, state.player = store, lib, player
+        state.playlists = Playlists(store, lib)
         wake, done = threading.Event(), threading.Event()
         state.wake = wake
 
@@ -182,7 +213,7 @@ def create_app():
             downloads.close()
             player.close()
 
-    app = FastAPI(title="ora-music", version="1.0.0", lifespan=lifespan,
+    app = FastAPI(title="ora-music", version="1.1.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
     @app.exception_handler(Problem)
@@ -225,7 +256,7 @@ def create_app():
     @app.get("/api/info")
     def info():
         reason = state.player.reason()
-        return dict(name="ora-music", version="1.0.0", server_speaker=dict(available=reason is None, reason=reason))
+        return dict(name="ora-music", version="1.1.0", server_speaker=dict(available=reason is None, reason=reason))
 
     @app.post("/api/auth/login")
     def login(body: Login, request: Request):
@@ -367,6 +398,55 @@ def create_app():
 
     for action in ("pause", "resume", "toggle", "next", "previous", "stop"):
         api.add_api_route("/player/" + action, control, methods=["POST"])
+
+    @api.post("/player/mode")
+    def player_mode(body: PlayerMode):
+        return state.player.action("mode", **body.model_dump())
+
+    @api.get("/favorites")
+    def favorites():
+        return state.playlists.favorites()
+
+    @api.put("/favorites/{tid}")
+    def favorite_add(tid: str):
+        return state.playlists.set_favorite(tid, True)
+
+    @api.delete("/favorites/{tid}")
+    def favorite_remove(tid: str):
+        return state.playlists.set_favorite(tid, False)
+
+    @api.get("/playlists")
+    def playlists():
+        return state.playlists.list()
+
+    @api.post("/playlists", status_code=201)
+    def playlist_create(body: PlaylistCreate):
+        return state.playlists.create(body.name, body.track_ids)
+
+    @api.get("/playlists/{pid}")
+    def playlist(pid: str):
+        return state.playlists.get(pid)
+
+    @api.patch("/playlists/{pid}")
+    def playlist_rename(pid: str, body: PlaylistRename):
+        return state.playlists.rename(pid, body.name)
+
+    @api.delete("/playlists/{pid}")
+    def playlist_delete(pid: str):
+        state.playlists.delete(pid)
+        return Response(status_code=204)
+
+    @api.post("/playlists/{pid}/tracks")
+    def playlist_add(pid: str, body: PlaylistAdd):
+        return state.playlists.add(pid, body.track_ids)
+
+    @api.delete("/playlists/{pid}/tracks/{position}")
+    def playlist_remove(pid: str, position: int):
+        return state.playlists.remove(pid, position)
+
+    @api.post("/playlists/{pid}/move")
+    def playlist_move(pid: str, body: PlaylistMove):
+        return state.playlists.move(pid, body.from_position, body.to_position)
 
     @api.get("/settings")
     def settings():

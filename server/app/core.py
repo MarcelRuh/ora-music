@@ -66,6 +66,16 @@ class Store:
                     album_artist AS artist, MIN(year) AS year, COUNT(*) AS track_count,
                     SUM(duration_ms) AS duration_ms, MAX(artwork) AS artwork
                     FROM tracks GROUP BY album_id;
+                -- Favoriten und Playlists verweisen auf Titel-IDs. Fehlt eine Datei vorübergehend,
+                -- bleibt der Eintrag erhalten und erscheint wieder, sobald sie zurück ist.
+                CREATE TABLE IF NOT EXISTS favorites (track_id TEXT PRIMARY KEY, added_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS playlists (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS playlist_tracks (
+                    playlist_id TEXT NOT NULL, position INTEGER NOT NULL, track_id TEXT NOT NULL,
+                    PRIMARY KEY (playlist_id, position)
+                );
             """)
             for key, value in (("scan_interval", int(os.getenv("ORA_SCAN_INTERVAL", "120"))),
                                ("server_volume", 70)):

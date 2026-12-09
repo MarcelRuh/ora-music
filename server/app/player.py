@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import socket
 import subprocess
 import tempfile
@@ -98,7 +99,13 @@ class Player:
         self.mpv = mpv or Mpv()
         self.lock = threading.RLock()
         self.done = threading.Event()
-        self.queue, self.index = store.get("queue", [[], 0])
+        saved = store.get("queue", [[], 0])
+        self.queue, self.index = saved[0], saved[1]
+        # order[i] = Position von queue[i] in der ursprünglichen Reihenfolge (nur bei Zufallswiedergabe)
+        self.order = saved[2] if len(saved) > 2 and saved[2] and len(saved[2]) == len(self.queue) else None
+        mode = store.get("player_mode", {})
+        self.shuffle = bool(mode.get("shuffle"))
+        self.repeat = mode.get("repeat") if mode.get("repeat") in ("off", "all", "one") else "off"
         self.volume = store.settings()["server_volume"]
         self.track = None
         self.position = self.duration = 0
@@ -132,11 +139,41 @@ class Player:
         self.index, self.track = index, track
         self.state = "paused" if paused else "playing"
         self.position, self.duration = position, track["duration_ms"]
-        self.store.put("queue", [self.queue, index])
+        self.save()
 
-    def advance(self):
-        if self.index + 1 < len(self.queue):
+    def save(self):
+        self.store.put("queue", [self.queue, self.index, self.order])
+        self.store.put("player_mode", {"shuffle": self.shuffle, "repeat": self.repeat})
+
+    def shuffled(self, ids, start):
+        """Startet bei ids[start], der Rest in zufälliger Reihenfolge."""
+        rest = [i for i in range(len(ids)) if i != start]
+        random.shuffle(rest)
+        order = [start] + rest
+        return [ids[i] for i in order], order
+
+    def set_shuffle(self, value):
+        if value == self.shuffle:
+            return
+        if value and self.queue:
+            self.queue, self.order = self.shuffled(self.queue, self.index)
+            self.index = 0
+        elif not value and self.order:
+            original = [None] * len(self.queue)
+            for position, tid in zip(self.order, self.queue):
+                original[position] = tid
+            self.index = self.order[self.index] if self.index < len(self.order) else 0
+            self.queue, self.order = original, None
+        self.shuffle = value
+        self.save()
+
+    def advance(self, auto=False):
+        if auto and self.repeat == "one":
+            self.load(self.index)
+        elif self.index + 1 < len(self.queue):
             self.load(self.index + 1)
+        elif self.repeat == "all" and self.queue:
+            self.load(0)
         else:
             if self.mpv.alive():
                 self.mpv.command("stop")
@@ -148,7 +185,7 @@ class Player:
         if not self.mpv.alive():
             self.load(self.index, self.position, self.state == "paused")
         elif self.mpv.prop("idle-active"):
-            self.advance()
+            self.advance(auto=True)
         else:
             self.state = "paused" if self.mpv.prop("pause") else "playing"
             seconds = self.mpv.prop("time-pos")
@@ -171,7 +208,8 @@ class Player:
         reason = self.reason()
         return dict(available=reason is None, reason=reason, state=self.state, track=self.track,
                     position_ms=self.position, duration_ms=self.duration, volume=self.volume,
-                    queue=list(self.queue), index=self.index, updated_at=now())
+                    queue=list(self.queue), index=self.index, shuffle=self.shuffle, repeat=self.repeat,
+                    updated_at=now())
 
     def change_volume(self, value):
         if self.mpv.alive():
@@ -181,6 +219,14 @@ class Player:
 
     def action(self, action=None, **body):
         with self.lock:
+            if action == "mode":
+                # Zufall/Wiederholen gehen auch ohne Lautsprecher (werden gespeichert).
+                if body.get("repeat") is not None:
+                    self.repeat = body["repeat"]
+                if body.get("shuffle") is not None:
+                    self.set_shuffle(body["shuffle"])
+                self.save()
+                return self.snapshot()
             if action and (reason := self.reason()):
                 raise unavailable(reason)
             try:
@@ -192,11 +238,15 @@ class Player:
                         raise Problem(422, "INVALID_QUEUE", "Wähle einen gültigen Starttitel.")
                     for tid in set(ids):
                         self.library.path(tid)
-                    previous_queue, self.queue = self.queue, ids
+                    previous = self.queue, self.order
+                    if self.shuffle:
+                        (self.queue, self.order), index = self.shuffled(ids, index), 0
+                    else:
+                        self.queue, self.order = ids, None
                     try:
                         self.load(index, body["position_ms"])
                     except Exception:
-                        self.queue = previous_queue
+                        self.queue, self.order = previous
                         raise
                 elif action == "volume":
                     self.change_volume(body["volume"])
@@ -208,7 +258,10 @@ class Player:
                 elif action == "next" and self.queue:
                     self.advance()
                 elif action == "previous" and self.queue:
-                    self.load(self.index if self.position > 3000 else max(0, self.index-1))
+                    if self.position > 3000 or (self.index == 0 and self.repeat != "all"):
+                        self.load(self.index)
+                    else:
+                        self.load((self.index - 1) % len(self.queue))
                 elif self.track and action == "seek":
                     self.mpv.command("seek", body["position_ms"] / 1000, "absolute+exact")
                     self.position = body["position_ms"]

@@ -48,8 +48,9 @@ Track-Objekt:
 ```json
 {"id":"t_<hex>","title":"…","artist":"…","album":"…","album_id":"a_<hex>","album_artist":"…",
  "track_no":1,"disc_no":1,"year":2020,"duration_ms":215000,"format":"mp3|flac|ogg|m4a|opus|wav",
- "cover_url":"/api/covers/a_<hex>?sig=…" | null, "stream_url":"/api/tracks/t_<hex>/stream"}
+ "cover_url":"/api/covers/a_<hex>?sig=…" | null, "stream_url":"/api/tracks/t_<hex>/stream","favorite":false}
 ```
+`favorite` = Titel ist als Favorit markiert (Herz).
 Album-Objekt: `{"id","title","artist","year","track_count","duration_ms","cover_url"}`.
 IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Album). `cover_url`/`stream_url` sind relativ zur Basis-URL.
 
@@ -74,6 +75,31 @@ Interpret = Großelternordner (bei `Interpret/Album/Datei`) – sonst „Unbekan
 Cover: eingebettet (ID3 APIC, FLAC-Picture, MP4 covr) sonst `cover.jpg|folder.jpg|front.jpg|cover.png|folder.png` im Ordner;
 zwischengespeichert in `ORA_DATA_DIR/covers/`.
 
+## Favoriten und Playlists
+Einträge verweisen auf Track-IDs. Ist eine Datei vorübergehend weg (oder umbenannt/verschoben → neue ID), wird der
+Eintrag nur ausgeblendet; er erscheint wieder, sobald der Titel unter demselben Pfad zurück ist.
+
+Playlist-Objekt: `{"id":"p_<16 hex>","name","track_count","duration_ms","cover_url"|null,"created_at","updated_at"}`
+(`track_count`/`duration_ms` zählen nur vorhandene Titel; Cover = erster Titel mit Cover).
+
+| Methode | Pfad | Body | Antwort |
+|---|---|---|---|
+| GET | `/api/favorites` | – | `{"items":[Track…]}` zuletzt markierte zuerst |
+| PUT | `/api/favorites/{track_id}` | – | `{"track_id","favorite":true}`; unbekannter Titel → 404 `TRACK_NOT_FOUND` |
+| DELETE | `/api/favorites/{track_id}` | – | `{"track_id","favorite":false}` (idempotent) |
+| GET | `/api/playlists` | – | `{"items":[Playlist…]}` nach Name |
+| POST | `/api/playlists` | `{"name","track_ids":[…]?}` | 201 Playlist |
+| GET | `/api/playlists/{id}` | – | `{"playlist":Playlist,"tracks":[Track + "position"…]}` |
+| PATCH | `/api/playlists/{id}` | `{"name"}` | Playlist |
+| DELETE | `/api/playlists/{id}` | – | 204 |
+| POST | `/api/playlists/{id}/tracks` | `{"track_ids":[…]}` | Playlist (hängt hinten an, doppelte erlaubt) |
+| DELETE | `/api/playlists/{id}/tracks/{position}` | – | Playlist (entfernt den Eintrag an dieser `position`) |
+| POST | `/api/playlists/{id}/move` | `{"from_position","to_position"}` | Playlist |
+
+`position` ist die gespeicherte Position (0-basiert, inkl. ausgeblendeter Einträge) und wird nach jeder Änderung neu
+durchnummeriert – Clients laden die Playlist danach neu. Name 1–100 Zeichen (Leerraum wird zusammengefasst) sonst 422
+`INVALID_NAME`; höchstens 10 000 Titel je Playlist (422 `PLAYLIST_FULL`); ungültige Track-ID → 422 `INVALID_TRACK`.
+
 ## Server-Lautsprecher (Wiedergabe auf dem Server)
 Läuft im Server-Prozess (mpv als Kindprozess, JSON-IPC), unabhängig von der App. Ausgabe: `ORA_AUDIO_DEVICE`
 (z. B. `alsa/plughw:CARD=PCH,DEV=0`, Default `auto`). Verfügbar nur, wenn `ORA_SERVER_SPEAKER` ≠ `off` und ein
@@ -82,7 +108,8 @@ ALSA-Wiedergabegerät existiert (`/dev/snd/pcmC*D*p`). Sonst `available:false` +
 PlayerState:
 ```json
 {"available":true,"reason":null,"state":"playing|paused|stopped","track":Track|null,
- "position_ms":12345,"duration_ms":215000,"volume":70,"queue":["t_…"],"index":0,"updated_at":"ISO"}
+ "position_ms":12345,"duration_ms":215000,"volume":70,"queue":["t_…"],"index":0,
+ "shuffle":false,"repeat":"off|all|one","updated_at":"ISO"}
 ```
 | Methode | Pfad | Body | Antwort |
 |---|---|---|---|
@@ -91,8 +118,12 @@ PlayerState:
 | POST | `/api/player/pause` · `/resume` · `/toggle` · `/next` · `/previous` · `/stop` | – | PlayerState |
 | POST | `/api/player/seek` | `{"position_ms":n}` | PlayerState |
 | POST | `/api/player/volume` | `{"volume":0..100}` | PlayerState |
-Nicht verfügbar → 503 `SPEAKER_UNAVAILABLE`. Ende der Queue → `stopped`. `previous` bei Position > 3 s = an Titelanfang.
-Lautstärke, Queue, Index werden in der DB gespeichert (nach Neustart: Zustand `stopped`, Queue erhalten).
+| POST | `/api/player/mode` | `{"shuffle":bool?,"repeat":"off"\|"all"\|"one"?}` | PlayerState (geht auch ohne Lautsprecher) |
+Nicht verfügbar → 503 `SPEAKER_UNAVAILABLE`. Ende der Queue → `stopped` (bei `repeat:"all"` weiter mit dem ersten Titel,
+bei `"one"` wird der Titel wiederholt; `next` geht auch dann zum nächsten). `previous` bei Position > 3 s = an Titelanfang.
+Zufall: `queue` steht in Abspielreihenfolge (aktueller Titel zuerst, Rest gemischt); beim Ausschalten wird die
+ursprüngliche Reihenfolge wiederhergestellt. Lautstärke, Queue, Index, Zufall und Wiederholen werden in der DB
+gespeichert (nach Neustart: Zustand `stopped`, Queue erhalten).
 
 ## Downloads (YouTube → Musikordner)
 yt-dlp + ffmpeg im Server, ein Auftrag gleichzeitig, Warteschlange im Speicher (nach Neustart leer).

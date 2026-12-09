@@ -14,7 +14,9 @@ from .core import Problem, digest, missing, now
 MIME = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4",
         "ogg": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav"}
 COVER_NAMES = ("cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png")
-TRACKS = """SELECT t.*, a.artwork AS album_art FROM tracks t JOIN albums a ON a.id=t.album_id"""
+TRACKS = """SELECT t.*, a.artwork AS album_art,
+             EXISTS(SELECT 1 FROM favorites f WHERE f.track_id=t.id) AS favorite
+             FROM tracks t JOIN albums a ON a.id=t.album_id"""
 ARTISTS = """SELECT artist AS name, COUNT(DISTINCT album_id) AS album_count,
              COUNT(*) AS track_count FROM tracks GROUP BY artist"""
 ORDER = " ORDER BY fold(t.artist), fold(t.album), t.disc_no, t.track_no, fold(t.title), t.id"
@@ -162,6 +164,7 @@ class Library:
                     cover = row.pop("album_art")
                     album_id = row["album_id"]
                     row["stream_url"] = f"/api/tracks/{row['id']}/stream"
+                    row["favorite"] = bool(row.get("favorite"))
                 row["cover_url"] = f"/api/covers/{album_id}?sig={self.store.sig(album_id)}" if cover else None
             result.append(row)
         return result
