@@ -26,6 +26,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Android-App fuer Updates ueber den Server: liegt auf dem Zweig app-release, nicht auf main.
+      - name: App-APK vom Zweig app-release holen
+        run: |
+          if ! git fetch --depth=1 origin app-release; then
+            echo "::warning::Zweig app-release fehlt - Image ohne App-APK"
+            exit 0
+          fi
+          git show FETCH_HEAD:ora-music.apk > server/apk/ora-music.apk
+          python3 - <<'PY'
+          import hashlib, json, sys
+          meta = json.load(open("server/apk/release.json"))
+          actual = hashlib.sha256(open("server/apk/ora-music.apk", "rb").read()).hexdigest()
+          if meta.get("sha256") != actual:
+              sys.exit(f"::error::APK auf app-release ({actual}) passt nicht zu server/apk/release.json")
+          print(f"App {meta['version_name']} (Code {meta['version_code']}) uebernommen, SHA-256 {actual}")
+          PY
+
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
@@ -41,7 +58,7 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=1.1.0,enable={{is_default_branch}}
+            type=raw,value=1.2.0,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=sha,format=short
           labels: |

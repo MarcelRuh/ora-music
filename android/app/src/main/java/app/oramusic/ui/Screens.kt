@@ -120,6 +120,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
@@ -130,6 +131,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.LocalContentColor
 import app.oramusic.data.Playlist
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material3.Switch
+import app.oramusic.offline.OfflineKeys
+import app.oramusic.update.AppUpdater
 
 enum class Tab(val label: String, val icon: ImageVector) {
     FOLDERS("Ordner", Icons.Filled.Folder),
@@ -255,7 +261,7 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                 },
                 actions = {
                     if (tab == Tab.FOLDERS || tab == Tab.ALBUMS) IconButton({ vm.rescan() }) { Icon(Icons.Filled.Refresh, "Bibliothek neu einlesen") }
-                    IconButton({ vm.logout() }) { Icon(Icons.AutoMirrored.Filled.Logout, "Abmelden") }
+                    MoreMenu(vm)
                 },
             )
         },
@@ -275,6 +281,7 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
+            UpdateBanner(vm)
             connError?.let { ConnectionBanner(it) { vm.refreshAll() } }
             TargetSelector(vm)
             when (tab) {
@@ -287,6 +294,90 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                 }
                 Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; onTab(Tab.ALBUMS) }
                 Tab.PLAYER -> PlayerScreen(vm)
+            }
+        }
+    }
+}
+
+/** Menue oben rechts: Nach Updates suchen, Abmelden (mit Rueckfrage, wenn Downloads auf dem Handy liegen). */
+@Composable
+fun MoreMenu(vm: MainViewModel) {
+    var open by remember { mutableStateOf(false) }
+    var askLogout by remember { mutableStateOf(false) }
+    val index by vm.offlineIndex.collectAsState()
+    Box {
+        IconButton({ open = true }) { Icon(Icons.Filled.MoreVert, "Weitere Optionen") }
+        DropdownMenu(open, { open = false }) {
+            if (vm.updatesEnabled) {
+                DropdownMenuItem(
+                    text = { Text("Nach Updates suchen") },
+                    leadingIcon = { Icon(Icons.Filled.SystemUpdate, null) },
+                    onClick = { open = false; vm.checkForUpdate() },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Abmelden") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null) },
+                onClick = {
+                    open = false
+                    if (index.pins.isEmpty()) vm.logout() else askLogout = true
+                },
+            )
+        }
+    }
+    if (askLogout) {
+        AlertDialog(
+            onDismissRequest = { askLogout = false },
+            title = { Text("Abmelden?") },
+            text = { Text("Beim Abmelden werden alle heruntergeladenen Titel vom Handy geloescht. Auf dem Server bleibt alles erhalten.") },
+            confirmButton = { TextButton({ askLogout = false; vm.logout() }) { Text("Abmelden") } },
+            dismissButton = { TextButton({ askLogout = false }) { Text("Abbrechen") } },
+        )
+    }
+}
+
+/** Hinweis "Update verfuegbar" mit Installation per Tipp (nur Release-App). */
+@Composable
+fun UpdateBanner(vm: MainViewModel) {
+    val state by vm.update.collectAsState()
+    val dismissed by vm.updateDismissed.collectAsState()
+    val s = state
+    val release = when (s) {
+        is AppUpdater.State.Available -> s.release
+        is AppUpdater.State.Downloading -> s.release
+        is AppUpdater.State.Installing -> s.release
+        is AppUpdater.State.Failed -> s.release
+        else -> null
+    } ?: return
+    val passive = s is AppUpdater.State.Available || s is AppUpdater.State.Failed
+    if (passive && release.versionCode == dismissed) return
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.SystemUpdate, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                Text(
+                    when (s) {
+                        is AppUpdater.State.Downloading -> "Update ${release.versionName} wird geladen \u2026 ${(s.progress * 100).toInt()} %"
+                        is AppUpdater.State.Installing -> "Update ${release.versionName} wird installiert \u2026"
+                        is AppUpdater.State.Failed -> "Update fehlgeschlagen: ${s.message}"
+                        else -> "Update verfuegbar: ORA Music ${release.versionName}"
+                    },
+                    Modifier.weight(1f).padding(horizontal = 12.dp),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.bodySmall,
+                )
+                if (passive) {
+                    TextButton({ vm.dismissUpdate() }) { Text("Spaeter") }
+                    TextButton({ vm.installUpdate() }) {
+                        Text(if (s is AppUpdater.State.Failed) "Erneut" else "Installieren")
+                    }
+                }
+            }
+            when (s) {
+                is AppUpdater.State.Downloading -> LinearProgressIndicator(
+                    progress = { s.progress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                )
+                is AppUpdater.State.Installing -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+                else -> Unit
             }
         }
     }
@@ -403,6 +494,11 @@ fun FolderScreen(vm: MainViewModel, path: String, onFolder: (String) -> Unit) {
                         Icon(Icons.Filled.PlayArrow, null); Text("Ordner abspielen")
                     }
                 }
+                if (path.isNotEmpty()) {
+                    DownloadToggle(vm, OfflineKeys.folder(path),
+                        confirm = "Alle Titel in diesem Ordner und in seinen Unterordnern werden aufs Handy geladen. " +
+                            "Neue Titel kommen beim naechsten Abgleich automatisch dazu.") { vm.pinFolder(d) }
+                }
             }
         }
         if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item { SectionTitle("Ordner") }
@@ -500,11 +596,60 @@ fun AlbumScreen(vm: MainViewModel, albumId: String) {
                     Button({ vm.playTracks(d.tracks, 0) }) {
                         Icon(Icons.Filled.PlayArrow, null); Text("Album abspielen")
                     }
+                    DownloadToggle(vm, OfflineKeys.album(d.album.id)) { vm.pinAlbum(d) }
                 }
             }
         }
         itemsIndexed(d.tracks, key = { _, t -> t.id }) { i, t -> TrackRow(vm, t, showAlbum = false) { vm.playTracks(d.tracks, i) } }
     }
+}
+
+/**
+ * Knopf "Herunterladen" fuer Favoriten, Playlist, Album oder Ordner.
+ * Gemerkt: Haken (fertig) bzw. Fortschritt "x/y"; Tippen fragt, ob der Download entfernt werden soll.
+ * [confirm] = Hinweis, der vor dem Herunterladen bestaetigt werden muss (z. B. bei Ordnern).
+ */
+@Composable
+fun DownloadToggle(vm: MainViewModel, key: String, confirm: String? = null, onPin: () -> Unit) {
+    val index by vm.offlineIndex.collectAsState()
+    val done by vm.downloaded.collectAsState()
+    var ask by remember { mutableStateOf(false) }
+    var remove by remember { mutableStateOf(false) }
+    val pin = index.pins[key]
+    if (pin == null) {
+        TextButton({ if (confirm != null) ask = true else onPin() }) {
+            Icon(Icons.Filled.Download, null, Modifier.size(18.dp)); Text("Herunterladen", Modifier.padding(start = 4.dp))
+        }
+    } else {
+        val total = pin.trackIds.size
+        val ok = pin.trackIds.count { it in done }
+        TextButton({ remove = true }) {
+            if (ok >= total) {
+                Icon(Icons.Filled.DownloadDone, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                Text("Auf dem Handy", Modifier.padding(start = 4.dp))
+            } else {
+                CircularProgressIndicator(
+                    progress = { if (total == 0) 0f else ok.toFloat() / total },
+                    modifier = Modifier.size(16.dp), strokeWidth = 2.dp,
+                )
+                Text("$ok/$total", Modifier.padding(start = 6.dp))
+            }
+        }
+    }
+    if (ask) AlertDialog(
+        onDismissRequest = { ask = false },
+        title = { Text("Herunterladen?") },
+        text = { Text(confirm ?: "") },
+        confirmButton = { TextButton({ ask = false; onPin() }) { Text("Herunterladen") } },
+        dismissButton = { TextButton({ ask = false }) { Text("Abbrechen") } },
+    )
+    if (remove) AlertDialog(
+        onDismissRequest = { remove = false },
+        title = { Text("Download entfernen?") },
+        text = { Text("\"${pin?.title ?: ""}\" wird vom Handy geloescht. Auf dem Server bleibt alles erhalten.") },
+        confirmButton = { TextButton({ remove = false; vm.unpin(key) }) { Text("Entfernen") } },
+        dismissButton = { TextButton({ remove = false }) { Text("Abbrechen") } },
+    )
 }
 
 /** Eintrag im Titel-Menue (drei Punkte). */
@@ -525,6 +670,7 @@ fun TrackRow(
 ) {
     val favs by vm.favoriteIds.collectAsState()
     val fav = t.id in favs
+    val done by vm.downloaded.collectAsState()
     var menu by remember { mutableStateOf(false) }
     var addDialog by remember { mutableStateOf(false) }
     ListItem(
@@ -536,6 +682,8 @@ fun TrackRow(
         leadingContent = { Text(leading ?: "–", Modifier.width(28.dp)) },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (t.id in done) Icon(Icons.Filled.DownloadDone, "Auf dem Handy", Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 IconButton({ vm.toggleFavorite(t.id) }) {
                     Icon(
                         if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -667,8 +815,99 @@ fun ListsScreen(vm: MainViewModel, onOpen: (String) -> Unit) {
                 Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(lists, key = { it.id }) { pl -> PlaylistRow(vm, pl) { onOpen(pl.id) } }
+        item { DownloadsSection(vm, onOpen) }
     }
     if (create) NameDialog("Neue Playlist", "", "Anlegen", { create = false }) { vm.createPlaylist(it) }
+}
+
+/** Uebersicht "Heruntergeladen": gemerkte Listen, Fortschritt, Speicher, "Nur im WLAN". */
+@Composable
+fun DownloadsSection(vm: MainViewModel, onOpen: (String) -> Unit) {
+    val index by vm.offlineIndex.collectAsState()
+    val done by vm.downloaded.collectAsState()
+    val status by vm.offlineStatus.collectAsState()
+    val wifiOnly by vm.wifiOnly.collectAsState()
+    var remove by remember { mutableStateOf<String?>(null) }
+    Column {
+        SectionTitle("Heruntergeladen")
+        if (index.pins.isEmpty()) {
+            Text("Noch nichts heruntergeladen. Tippe in den Favoriten, einer Playlist, einem Album oder Ordner auf " +
+                "\"Herunterladen\" – dann laeuft die Musik auch ohne Netz, z. B. im Auto.",
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        index.pins.entries.sortedBy { it.value.title.lowercase() }.forEach { (key, pin) ->
+            val total = pin.trackIds.size
+            val ok = pin.trackIds.count { it in done }
+            val target: (() -> Unit)? = when {
+                key == OfflineKeys.FAVORITES -> { { onOpen(FAVORITES_KEY) } }
+                OfflineKeys.playlistId(key) != null -> { { onOpen(OfflineKeys.playlistId(key)!!) } }
+                else -> null
+            }
+            ListItem(
+                headlineContent = { Text(pin.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
+                supportingContent = {
+                    Column {
+                        Text(listOfNotNull(pin.subtitle, if (ok >= total) countLabel(total) else "$ok von $total Titeln")
+                            .joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (ok < total) LinearProgressIndicator(
+                            progress = { if (total == 0) 0f else ok.toFloat() / total },
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        )
+                    }
+                },
+                leadingContent = {
+                    Icon(if (ok >= total) Icons.Filled.DownloadDone else Icons.Filled.Download, null,
+                        tint = if (ok >= total) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+                },
+                trailingContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ vm.playPin(key) }, enabled = ok > 0) { Icon(Icons.Filled.PlayArrow, "Abspielen") }
+                        IconButton({ remove = key }) { Icon(Icons.Filled.Delete, "Download entfernen") }
+                    }
+                },
+                modifier = if (target != null) Modifier.clickable(onClick = target) else Modifier,
+            )
+        }
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            if (index.pins.isNotEmpty()) {
+                Text("Belegt: ${formatBytes(status.bytes)} · ${countLabel(status.done)} auf dem Handy",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            status.waitingText?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            if (status.failed > 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (status.failed == 1) "1 Titel fehlgeschlagen" else "${status.failed} Titel fehlgeschlagen",
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    TextButton({ vm.retryDownloads() }) { Text("Erneut versuchen") }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Nur im WLAN laden")
+                    Text("Spart mobiles Datenvolumen", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(wifiOnly, { vm.setWifiOnly(it) })
+            }
+        }
+    }
+    remove?.let { key ->
+        AlertDialog(
+            onDismissRequest = { remove = null },
+            title = { Text("Download entfernen?") },
+            text = { Text("\"${index.pins[key]?.title ?: ""}\" wird vom Handy geloescht. Auf dem Server bleibt alles erhalten.") },
+            confirmButton = { TextButton({ remove = null; vm.unpin(key) }) { Text("Entfernen") } },
+            dismissButton = { TextButton({ remove = null }) { Text("Abbrechen") } },
+        )
+    }
+}
+
+fun formatBytes(b: Long): String = when {
+    b >= 1L shl 30 -> String.format(java.util.Locale.GERMANY, "%.1f GB", b / (1L shl 30).toDouble())
+    b >= 1L shl 20 -> "${b / (1L shl 20)} MB"
+    else -> "${b / 1024} KB"
 }
 
 @Composable
@@ -706,6 +945,7 @@ fun FavoritesScreen(vm: MainViewModel) {
         item {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(countLabel(favs.size), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                DownloadToggle(vm, OfflineKeys.FAVORITES) { vm.pinFavorites() }
                 Button({ vm.playTracks(favs, 0) }) { Icon(Icons.Filled.PlayArrow, null); Text("Abspielen") }
             }
         }
@@ -748,6 +988,7 @@ fun PlaylistScreen(vm: MainViewModel, id: String, onClosed: () -> Unit) {
                         Icon(Icons.Filled.PlayArrow, null); Text("Abspielen")
                     }
                     Spacer(Modifier.weight(1f))
+                    if (d.tracks.isNotEmpty()) DownloadToggle(vm, OfflineKeys.playlist(d.playlist.id)) { vm.pinPlaylist(d) }
                     IconButton({ rename = true }) { Icon(Icons.Filled.Edit, "Umbenennen") }
                     IconButton({ delete = true }) { Icon(Icons.Filled.Delete, "Playlist loeschen") }
                 }

@@ -3,14 +3,18 @@ package app.oramusic.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -27,6 +31,7 @@ import app.oramusic.data.ApiClient
 import app.oramusic.data.ApiException
 import app.oramusic.data.ServerUrl
 import app.oramusic.data.Track
+import app.oramusic.offline.OfflineKeys
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -61,7 +66,16 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val httpFactory = OkHttpDataSource.Factory(app.mediaHttp)
-        val dataSource = DefaultDataSource.Factory(this, httpFactory)
+        // Heruntergeladene Titel kommen aus dem Offline-Speicher, alles andere wie bisher vom Server.
+        // Der Player schreibt selbst nichts in den Cache (das machen nur die Offline-Downloads).
+        val dataSource = CacheDataSource.Factory()
+            .setCache(app.offline.cache)
+            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(this, httpFactory))
+            .setCacheWriteDataSinkFactory(null)
+            .setCacheKeyFactory { spec ->
+                OfflineKeys.trackIdFromPath(spec.uri.path)?.let { OfflineKeys.cacheKey(it) }
+                    ?: spec.key ?: spec.uri.toString()
+            }
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             // Audiofokus: bei Anrufen/Navigationsansagen pausieren bzw. leiser, danach fortsetzen
@@ -84,6 +98,8 @@ class PlaybackService : MediaLibraryService() {
             // Zufall/Wiederholen geaendert (App, Auto oder Benachrichtigung): Knoepfe aktualisieren
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = refreshModeButtons()
             override fun onRepeatModeChanged(repeatMode: Int) = refreshModeButtons()
+            // Ohne Netz: nicht heruntergeladene Titel ueberspringen
+            override fun onPlayerError(error: PlaybackException) = skipToDownloaded(error)
         })
 
         val open = PendingIntent.getActivity(
@@ -154,6 +170,59 @@ class PlaybackService : MediaLibraryService() {
             .putInt("index", cur - from)
             .putLong("position", player.currentPosition.coerceAtLeast(0))
             .apply()
+    }
+
+    /**
+     * Bricht ein nicht heruntergeladener Titel wegen fehlendem Netz ab, mit dem naechsten
+     * heruntergeladenen Titel der Warteschlange weitermachen (beachtet Zufall).
+     */
+    private fun skipToDownloaded(error: PlaybackException) {
+        if (error.errorCode !in NETWORK_ERRORS) return
+        val offline = app.offline
+        val cur = player.currentMediaItem?.mediaId ?: return
+        if (offline.isDownloaded(cur)) return
+        val tl = player.currentTimeline
+        var i = player.currentMediaItemIndex
+        repeat(player.mediaItemCount - 1) {
+            i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_ALL, player.shuffleModeEnabled)
+            if (i == C.INDEX_UNSET) return
+            if (offline.isDownloaded(player.getMediaItemAt(i).mediaId)) {
+                player.seekTo(i, 0L)
+                player.prepare()
+                return
+            }
+        }
+    }
+
+    /** Hat das Handy gerade gar kein Internet? */
+    private fun networkDown(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return true
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /**
+     * Serveraufruf; ohne Netz stattdessen die heruntergeladene Kopie.
+     * Gibt es keine (null), bleibt es beim Fehler wie bisher.
+     */
+    private suspend fun <T : Any> orOffline(fallback: () -> T?, block: suspend () -> T): T {
+        if (networkDown()) {
+            app.offline.awaitLoaded()
+            fallback()?.let { return it }
+        }
+        return try {
+            block()
+        } catch (e: ApiException) {
+            if (!e.isNetwork) throw e
+            app.offline.awaitLoaded()
+            fallback() ?: throw e
+        }
+    }
+
+    /** Ohne Netz nur heruntergeladene Titel einreihen (leer = alle behalten, Fehler kommt vom Player). */
+    private fun offlineQueue(tracks: List<Track>): List<Track> {
+        if (!networkDown()) return tracks
+        return app.offline.playable(tracks).ifEmpty { tracks }
     }
 
     /** Stream-URL immer selbst bauen – nie eine von aussen gelieferte URI uebernehmen. */
@@ -246,7 +315,14 @@ class PlaybackService : MediaLibraryService() {
             }
             try {
                 if (parentId == BrowseIds.TRACKS) {
-                    return@future LibraryResult.ofItemList(allTracksPage(b, page, pageSize), params)
+                    // Ohne Netz: die heruntergeladenen Titel
+                    val local: () -> List<MediaItem>? = {
+                        app.offline.downloadedTracks().takeIf { it.isNotEmpty() }?.let { t ->
+                            lastBrowsed = t
+                            pageOf(t.map { it.toSafeMediaItem(b) }, page, pageSize)
+                        }
+                    }
+                    return@future LibraryResult.ofItemList(orOffline(local) { allTracksPage(b, page, pageSize) }, params)
                 }
                 val items: List<MediaItem> = when {
                     parentId == BrowseIds.ROOT -> listOf(
@@ -256,24 +332,40 @@ class PlaybackService : MediaLibraryService() {
                         folderItem(BrowseIds.PLAYLISTS, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, listStyle = true),
                         folderItem(BrowseIds.TRACKS, "Alle Titel", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
                     )
-                    parentId == BrowseIds.ALBUMS -> api.albums().map { it.toMediaItem(b) }
-                    parentId == BrowseIds.PLAYLISTS ->
+                    parentId == BrowseIds.ALBUMS -> orOffline({ app.offline.albums().takeIf { it.isNotEmpty() } }) { api.albums() }
+                        .map { it.toMediaItem(b) }
+                    parentId == BrowseIds.PLAYLISTS -> {
+                        val offline = app.offline
+                        // Ohne Netz: nur Favoriten, wenn sie heruntergeladen werden
+                        val lists = orOffline({ offline.playlists().takeIf { it.isNotEmpty() || offline.isPinned(OfflineKeys.FAVORITES) } }) {
+                            api.playlists()
+                        }
+                        val downloads = if (offline.downloaded.value.isNotEmpty())
+                            listOf(folderItem(BrowseIds.DOWNLOADS, "Heruntergeladen", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true))
+                        else emptyList()
                         listOf(folderItem(BrowseIds.FAVORITES, "Favoriten", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true)) +
-                            api.playlists().map { it.toMediaItem(b) }
-                    parentId == BrowseIds.FAVORITES -> api.favorites()
+                            downloads + lists.map { it.toMediaItem(b) }
+                    }
+                    parentId == BrowseIds.DOWNLOADS -> app.offline.also { it.awaitLoaded() }.downloadedTracks()
+                        .also { if (it.isNotEmpty()) lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                    parentId == BrowseIds.FAVORITES -> orOffline({ app.offline.favorites()?.let { app.offline.playable(it) } }) { api.favorites() }
                         .also { if (it.isNotEmpty()) lastBrowsed = it }.map { it.toSafeMediaItem(b) }
                     BrowseIds.isPlaylist(parentId) -> {
                         val id = BrowseIds.playlistId(parentId)
                             ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
-                        api.playlist(id).tracks
+                        orOffline({ app.offline.playlist(id)?.let { app.offline.playable(it.tracks) } }) { api.playlist(id).tracks }
                             .also { if (it.isNotEmpty()) lastBrowsed = it }.map { it.toSafeMediaItem(b) }
                     }
-                    BrowseIds.isAlbum(parentId) -> api.album(parentId).tracks
-                        .also { lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                    BrowseIds.isAlbum(parentId) -> orOffline({ app.offline.album(parentId)?.let { app.offline.playable(it.tracks) } }) {
+                        api.album(parentId).tracks
+                    }.also { lastBrowsed = it }.map { it.toSafeMediaItem(b) }
                     BrowseIds.isFolder(parentId) -> {
                         val path = BrowseIds.folderPath(parentId)
                             ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
-                        val f = api.folder(path)
+                        val f = orOffline({
+                            (if (path.isEmpty()) app.offline.rootFolder() else app.offline.folder(path))
+                                ?.let { it.copy(tracks = app.offline.playable(it.tracks)) }
+                        }) { api.folder(path) }
                         if (f.tracks.isNotEmpty()) lastBrowsed = f.tracks
                         f.folders.map { it.toMediaItem(b) } + f.tracks.map { it.toSafeMediaItem(b) }
                     }
@@ -313,8 +405,13 @@ class PlaybackService : MediaLibraryService() {
             val b = base ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_AUTHENTICATION_EXPIRED)
             try {
                 when {
-                    BrowseIds.isValidTrackId(mediaId) -> LibraryResult.ofItem(api.track(mediaId).toSafeMediaItem(b), null)
-                    BrowseIds.isAlbum(mediaId) -> LibraryResult.ofItem(api.album(mediaId).album.toMediaItem(b), null)
+                    BrowseIds.isValidTrackId(mediaId) ->
+                        LibraryResult.ofItem(orOffline({ app.offline.track(mediaId) }) { api.track(mediaId) }.toSafeMediaItem(b), null)
+                    BrowseIds.isAlbum(mediaId) ->
+                        LibraryResult.ofItem(orOffline({ app.offline.album(mediaId)?.album }) { api.album(mediaId).album }.toMediaItem(b), null)
+                    mediaId == BrowseIds.DOWNLOADS -> LibraryResult.ofItem(
+                        folderItem(mediaId, "Heruntergeladen", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true), null,
+                    )
                     mediaId == BrowseIds.PLAYLISTS -> LibraryResult.ofItem(
                         folderItem(mediaId, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, listStyle = true), null,
                     )
@@ -324,12 +421,12 @@ class PlaybackService : MediaLibraryService() {
                     BrowseIds.isPlaylist(mediaId) -> {
                         val id = BrowseIds.playlistId(mediaId)
                             ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
-                        LibraryResult.ofItem(api.playlist(id).playlist.toMediaItem(b), null)
+                        LibraryResult.ofItem(orOffline({ app.offline.playlist(id)?.playlist }) { api.playlist(id).playlist }.toMediaItem(b), null)
                     }
                     BrowseIds.isFolder(mediaId) -> {
                         val path = BrowseIds.folderPath(mediaId)
                             ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
-                        val f = api.folder(path)
+                        val f = orOffline({ if (path.isEmpty()) app.offline.rootFolder() else app.offline.folder(path) }) { api.folder(path) }
                         val title = if (path.isEmpty()) "Ordner" else f.name
                         LibraryResult.ofItem(folderItem(mediaId, title, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listStyle = true), null)
                     }
@@ -399,7 +496,7 @@ class PlaybackService : MediaLibraryService() {
             // Einzelner Titel ohne URI (Auto/Sperrbildschirm): ganzes Album einreihen
             if (b != null && single != null && single.localConfiguration == null && BrowseIds.isValidTrackId(single.mediaId)) {
                 // Titel aus dem zuletzt geoeffneten Ordner/Album: diese Liste einreihen
-                val list = lastBrowsed
+                val list = offlineQueue(lastBrowsed)
                 val pos = list.indexOfFirst { it.id == single.mediaId }
                 if (pos >= 0) {
                     return@future MediaSession.MediaItemsWithStartPosition(
@@ -407,10 +504,10 @@ class PlaybackService : MediaLibraryService() {
                     )
                 }
                 try {
-                    val t = api.track(single.mediaId)
+                    val t = orOffline({ app.offline.track(single.mediaId) }) { api.track(single.mediaId) }
                     val albumId = t.albumId
                     if (albumId != null) {
-                        val tracks = api.album(albumId).tracks
+                        val tracks = offlineQueue(orOffline({ app.offline.album(albumId)?.tracks }) { api.album(albumId).tracks })
                         val idx = QueueLogic.startIndex(tracks.map { it.id }, t.id)
                         return@future MediaSession.MediaItemsWithStartPosition(
                             tracks.map { it.toSafeMediaItem(b) }, idx, startPositionMs,
@@ -419,7 +516,9 @@ class PlaybackService : MediaLibraryService() {
                 } catch (_: ApiException) { /* unten einzeln aufloesen */ }
             }
             if (b != null && single != null && BrowseIds.isAlbum(single.mediaId)) {
-                val tracks = try { api.album(single.mediaId).tracks } catch (_: ApiException) { emptyList() }
+                val tracks = try {
+                    offlineQueue(orOffline({ app.offline.album(single.mediaId)?.tracks }) { api.album(single.mediaId).tracks })
+                } catch (_: ApiException) { emptyList() }
                 return@future MediaSession.MediaItemsWithStartPosition(tracks.map { it.toSafeMediaItem(b) }, 0, C.TIME_UNSET)
             }
             val resolved = resolve(mediaItems)
@@ -438,7 +537,7 @@ class PlaybackService : MediaLibraryService() {
                 if (!BrowseIds.isValidTrackId(id)) return@mapNotNull null
                 val uri = ServerUrl.resolve(b, "/api/tracks/$id/stream")
                 if (item.mediaMetadata.title.isNullOrBlank()) {
-                    try { api.track(id).toSafeMediaItem(b) } catch (_: ApiException) { null }
+                    try { orOffline({ app.offline.track(id) }) { api.track(id) }.toSafeMediaItem(b) } catch (_: ApiException) { null }
                 } else {
                     item.buildUpon().setUri(uri).build()
                 }
@@ -456,7 +555,7 @@ class PlaybackService : MediaLibraryService() {
             val savedIndex = resumePrefs.getInt("index", 0).coerceIn(0, ids.size - 1)
             val loaded: List<Track?> = coroutineScope {
                 ids.chunked(8).flatMap { chunk ->
-                    chunk.map { id -> async { try { api.track(id) } catch (_: ApiException) { null } } }.awaitAll()
+                    chunk.map { id -> async { try { orOffline({ app.offline.track(id) }) { api.track(id) } } catch (_: ApiException) { null } } }.awaitAll()
                 }
             }
             val items = ArrayList<MediaItem>()
@@ -478,5 +577,10 @@ class PlaybackService : MediaLibraryService() {
         const val MAX_RESUME = 300
         const val CMD_SHUFFLE = "app.oramusic.SHUFFLE"
         const val CMD_REPEAT = "app.oramusic.REPEAT"
+        val NETWORK_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        )
     }
 }

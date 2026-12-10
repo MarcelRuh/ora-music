@@ -78,6 +78,9 @@ class ApiClient(
     // ---------- Auth / Info ----------
     suspend fun info(base: String? = null): ServerInfo = get("/api/info", base = base, auth = false)
 
+    /** Neueste App-Version auf dem Server; 404 NO_APP_RELEASE, wenn keine bereitliegt. */
+    suspend fun appLatest(): AppRelease = get("/api/app/latest")
+
     suspend fun login(base: String, user: String, password: String, device: String): LoginResponse =
         post("/api/auth/login", LoginRequest(user, password, device), base = base, auth = false)
 

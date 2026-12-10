@@ -281,8 +281,9 @@ class Downloads:
                 if self.closed or not job or job["status"] != "queued":
                     continue
                 job["status"] = "running"
+            scanned = False
             try:
-                self.execute(job)
+                scanned = self.execute(job)
             except Exception as exc:  # noqa: BLE001 – Worker darf nie sterben
                 log.exception("Download fehlgeschlagen")
                 self.update(job, status="failed", error=str(exc)[:300] or "Unbekannter Fehler")
@@ -290,10 +291,11 @@ class Downloads:
                 with self.lock:
                     job["finished_at"] = now()
                     self.proc = None
-                try:
-                    self.rescan()
-                except Exception:  # noqa: BLE001
-                    log.exception("Scan nach Download fehlgeschlagen")
+                if not scanned:
+                    try:
+                        self.rescan()
+                    except Exception:  # noqa: BLE001
+                        log.exception("Scan nach Download fehlgeschlagen")
 
     def execute(self, job):
         temp = self.temp / job["id"]
@@ -352,6 +354,14 @@ class Downloads:
             code = proc.wait()
         finally:
             shutil.rmtree(temp, ignore_errors=True)
+        # Erst die Bibliothek aktualisieren, dann den Auftrag abschliessen: Wer
+        # "fertig" sieht, findet die neuen Titel sofort in der Bibliothek.
+        scanned = bool(job["files"])
+        if scanned:
+            try:
+                self.rescan()
+            except Exception:  # noqa: BLE001
+                log.exception("Scan nach Download fehlgeschlagen")
         with self.lock:
             if job["status"] == "canceling":
                 job["status"] = "canceled"
@@ -363,6 +373,7 @@ class Downloads:
             else:
                 job["status"] = "failed"
                 job["error"] = short(errors[-1]) if errors else f"yt-dlp beendet mit Code {code}."
+        return scanned
 
     def progress(self, job, fraction):
         with self.lock:

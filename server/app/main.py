@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
+from .appupdate import AppRelease
 from .core import COOKIE, Problem, Store, missing
 from .downloads import Downloads
 from .library import ARTISTS, ORDER, TRACKS, Library
@@ -215,7 +216,7 @@ def create_app():
             downloads.close()
             player.close()
 
-    app = FastAPI(title="ora-music", version="1.1.0", lifespan=lifespan,
+    app = FastAPI(title="ora-music", version="1.2.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
     @app.exception_handler(Problem)
@@ -236,6 +237,7 @@ def create_app():
 
     api = APIRouter(prefix="/api", dependencies=[Depends(auth)])
     state = app.state
+    state.app_release = AppRelease()
 
     @app.get("/")
     def home():
@@ -258,7 +260,7 @@ def create_app():
     @app.get("/api/info")
     def info():
         reason = state.player.reason()
-        return dict(name="ora-music", version="1.1.0", server_speaker=dict(available=reason is None, reason=reason))
+        return dict(name="ora-music", version="1.2.0", server_speaker=dict(available=reason is None, reason=reason))
 
     @app.post("/api/auth/login")
     def login(body: Login, request: Request):
@@ -481,6 +483,22 @@ def create_app():
     def download_cancel(jid: str):
         job = state.downloads.cancel(jid)
         return job if job else Response(status_code=204)
+
+    @api.get("/app/latest")
+    def app_latest():
+        release = state.app_release.latest()
+        if not release:
+            raise Problem(404, "NO_APP_RELEASE", "Auf dem Server liegt keine App-Version zum Herunterladen.")
+        return release
+
+    @api.get("/app/apk")
+    def app_apk():
+        release = state.app_release.latest()
+        if not release:
+            raise Problem(404, "NO_APP_RELEASE", "Auf dem Server liegt keine App-Version zum Herunterladen.")
+        return FileResponse(state.app_release.apk, media_type="application/vnd.android.package-archive",
+                            filename=f"ORA-Music-{release['version_name']}.apk",
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     app.include_router(api)
     return app

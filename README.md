@@ -4,8 +4,8 @@ Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver – im **Ora-Design**. Die 
 
 | Teil | Ort |
 |---|---|
-| Server (FastAPI, SQLite, mpv) | `server/`, fertiges Image `ghcr.io/marcelruh/ora-music` (amd64/arm64, wöchentlich neu gebaut für ein aktuelles yt-dlp) oder lokal gebaut `ora-music-server:1.1.0` |
-| Android-App (Kotlin, Compose, Media3) | `android/`, Debug-APK `android/app/build/outputs/apk/debug/app-debug.apk` |
+| Server (FastAPI, SQLite, mpv) | `server/`, fertiges Image `ghcr.io/marcelruh/ora-music` (amd64/arm64, wöchentlich neu gebaut für ein aktuelles yt-dlp) oder lokal gebaut `ora-music-server:1.2.0` |
+| Android-App (Kotlin, Compose, Media3) | `android/`, signierte Release-APK `android/app/build/outputs/apk/release/app-release.apk` (Paket `app.oramusic`); die aktuelle APK steckt auch im Server-Image (Updates in der App, Download in der Verwaltung) |
 | Compose / ZimaOS | `compose.yaml`, `compose.audio.yaml`, `zimaos/ora-music.compose.yaml`, `.env.example` |
 | Logo / Icons | `branding/ora-music-logo.png`, Icons erzeugt mit `branding/make_icons.py` |
 | Ausführliche Anleitung + Abnahme | [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md), [`docs/ABNAHME.md`](docs/ABNAHME.md), [`server/tests/ABNAHME.md`](server/tests/ABNAHME.md) |
@@ -18,7 +18,7 @@ Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver – im **Ora-Design**. Die 
 cp .env.example .env            # Pfade, ORA_ADMIN_PASSWORD, ORA_TRUSTED_PROXIES anpassen
 sudo install -d -o 1000 -g 1000 /DATA/AppData/ora-music   # Datenordner = ORA_DATA_HOST_DIR
 sudo install -d -o 1000 -g 1000 /DATA/Media/Music             # Musikordner = ORA_MUSIC_HOST_DIR, für Downloads beschreibbar
-sudo docker build -t ora-music-server:1.1.0 ./server
+sudo docker build -t ora-music-server:1.2.0 ./server
 sudo docker compose up -d
 sudo docker compose ps          # Status "healthy"
 ```
@@ -29,10 +29,12 @@ Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITU
 
 ## 2. Anmeldung
 
-1. APK auf das Handy kopieren und installieren (Debug-Build, Paket `app.oramusic.debug`).
+1. `ORA-Music-1.2.0.apk` auf das Handy kopieren und installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
 2. App öffnen und die **Server-Adresse** eintragen. Im Heimnetz `http://<LAN-IP>:8780`, unterwegs `https://<deine-domain>`.
 3. **Benutzername** und **Passwort** aus `.env` eingeben (`ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD`). Das Token wird verschlüsselt im Android-Keystore gespeichert.
 4. Android Auto nutzt dieselbe Anmeldung. Ohne Anmeldung zeigt das Auto nur den Hinweis „Bitte zuerst ORA Music auf dem Handy anmelden“.
+5. **Offline:** Favoriten, Playlists, Alben und Ordner lassen sich mit „Herunterladen“ aufs Handy laden. Sie spielen dann ohne Netz und ohne mobile Daten – in der App, auf dem Sperrbildschirm und in Android Auto. Standardmäßig wird nur im WLAN geladen.
+6. **Updates:** Hat der Server eine neuere App, erscheint in der App „Update verfügbar“; ein Tipp lädt und installiert sie. Von Hand: ⋮ → „Nach Updates suchen“.
 
 ## 3. Erster Wiedergabetest
 
@@ -49,7 +51,7 @@ Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und 
 - **Web-Player:** zusätzlich Alben, Interpreten, Titel, Suche und Warteschlange. Abspielen wahlweise **im Browser** oder auf den **Server-Lautsprechern** (Umschalter unten rechts). Leertaste = Play/Pause, Wiedergabe wird nach dem Neuladen fortgesetzt.
 - **Favoriten, Playlists, Zufall/Wiederholen:** Herz bei jedem Titel, eigene Playlists (anlegen, umbenennen, sortieren), Zufall und Wiederholen (aus/alle/Titel) – im Web-Player, in der App und in Android Auto, gespeichert auf dem Server.
 - **Downloads:** YouTube-Videos und ganze Playlists als Audio direkt in einen Ordner laden (z. B. `Remix1/YouTube`), Playlists auf Wunsch in einem eigenen Unterordner. Formate: *Original* (beste Qualität, Opus/M4A ohne Umwandlung), *M4A* oder *MP3*. Titel, Interpret, Album, Tracknummer und Cover werden eingetragen, die Bibliothek wird danach automatisch neu eingelesen. Dafür muss der Musikordner beschreibbar sein (Anleitung, Abschnitt 9). **Lade nur Inhalte herunter, die du herunterladen darfst** (eigene Uploads, gemeinfreie oder passend lizenzierte Musik).
-- **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden.
+- **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden, **Android-App** (Version auf dem Server und „APK herunterladen“ für die Erstinstallation).
 
 Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten (meldet alle Geräte ab).
 

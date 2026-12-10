@@ -4,26 +4,34 @@ Kurzfassung in der [README](../README.md). Hier stehen die Details.
 
 ## 1. Image bauen und bereitstellen
 
-Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.0.0`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
+Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.2.0`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
 
 Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
 ```sh
-sudo docker build -t ora-music-server:1.0.0 ./server     # oder: sudo docker compose build
+sudo docker build -t ora-music-server:1.2.0 ./server     # oder: sudo docker compose build
 ```
 
-Für eine neue Version das Tag erhöhen (`1.0.1`) und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
+Für eine neue Version das Tag erhöhen (`1.2.1`) und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
 
 **Auf einen anderen Host übertragen** (z. B. ZimaOS ohne Build-Werkzeuge):
 
 ```sh
 # auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
-sudo docker save ora-music-server:1.0.0 | gzip > ora-music-server-1.0.0.tar.gz
+sudo docker save ora-music-server:1.2.0 | gzip > ora-music-server-1.2.0.tar.gz
 # auf dem Ziel
-sudo docker load -i ora-music-server-1.0.0.tar.gz
+sudo docker load -i ora-music-server-1.2.0.tar.gz
 ```
 
 Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
+
+**App im Image:** Das fertige Image von GitHub enthält die aktuelle Android-App (für Updates in der App und den Download in der Verwaltung). Die APK liegt nicht auf `main`, sondern auf dem Zweig `app-release`; die CI holt sie beim Bauen und prüft die Prüfsumme gegen `server/apk/release.json`. Ein **lokal** gebautes Image enthält sie nur, wenn man sie vorher holt:
+
+```sh
+git fetch origin app-release && git show FETCH_HEAD:ora-music.apk > server/apk/ora-music.apk
+```
+
+Ohne APK läuft der Server ganz normal, bietet nur kein App-Update an. Mit `ORA_APK_DIR` lässt sich ein eigener Ordner einbinden (Details in `server/apk/README.md`).
 
 ## 2. Docker Compose
 
@@ -116,7 +124,13 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 ## 6. Android-App und Android Auto
 
 **Installation**
-- Debug-APK `ORA-Music-1.1.0.apk` installieren (Paket `app.oramusic.debug`, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Eine neuere APK einfach über die alte installieren, Anmeldung und Einstellungen bleiben erhalten.
+- `ORA-Music-1.2.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
+- **Einmaliger Wechsel von der Debug-App (bis 1.1.0):** Die alte App hieß intern `app.oramusic.debug`, die neue `app.oramusic`. Android behandelt sie als zwei Apps, deshalb:
+  1. Neue APK installieren (die alte bleibt vorerst daneben).
+  2. Die neue App öffnen und neu anmelden. Favoriten und Playlists liegen auf dem Server und sind sofort da.
+  3. Die alte „ORA Music“ deinstallieren (Einstellungen → Apps; die alte ist die mit der älteren Version 1.1.0).
+  4. Android Auto: unter **„Launcher anpassen“** die neue ORA Music wieder einblenden.
+- Ab jetzt kommen neue Versionen als Update über den Server (siehe unten). Anmeldung, Einstellungen und Downloads bleiben dabei erhalten.
 
 **Anmeldung**
 - Server-Adresse, Benutzername und Passwort eingeben.
@@ -139,9 +153,25 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 - Der Tab **Listen** zeigt oben *Favoriten*, darunter die eigenen Playlists und „Neue Playlist“. In einer Playlist: **Abspielen**, umbenennen, löschen (mit Rückfrage) und pro Titel über ⋮ *Nach oben*, *Nach unten*, *Aus Playlist entfernen*.
 - Favoriten und Playlists liegen auf dem Server und sind damit in App, Web-Player und Android Auto gleich.
 
+**Offline-Modus (Musik aufs Handy laden)**
+- In den **Favoriten**, einer **Playlist**, einem **Album** oder einem **Ordner** auf **„Herunterladen“** tippen. Bei einem Ordner kommen nach einer Rückfrage auch alle Unterordner mit.
+- Heruntergeladene Titel spielen danach **immer von der lokalen Kopie** – in der App, auf dem Sperrbildschirm und in Android Auto. Kein Ruckeln bei Funklöchern, keine mobilen Daten. Titel, die nicht heruntergeladen sind, kommen wie bisher vom Server.
+- Heruntergeladene Listen bleiben aktuell: Kommen neue Titel in eine Playlist, die Favoriten oder einen Ordner, lädt die App sie beim nächsten Abgleich nach; entfernte Titel werden auch vom Handy gelöscht.
+- Übersicht im Tab **Listen → „Heruntergeladen“**: Fortschritt je Liste, belegter Speicher, Abspielen, Entfernen (mit Rückfrage, auf dem Server bleibt alles erhalten), „Erneut versuchen“ bei Fehlern.
+- **„Nur im WLAN laden“** ist standardmäßig an (spart mobiles Datenvolumen). Solange Downloads warten, zeigt Android eine Benachrichtigung („Wartet auf WLAN“ bzw. „Speicher fast voll“). Die Downloads laufen im Hintergrund weiter, auch bei geschlossener App.
+- **Ohne Netz** zeigt die App die heruntergeladene Musik und den Hinweis „Kein Netz – du siehst deine heruntergeladene Musik“. Abspielbar sind dann nur heruntergeladene Titel.
+- **Abmelden** (⋮ → „Abmelden“) löscht alle Downloads vom Handy – vorher fragt die App nach.
+
+**Updates über den Server**
+- Die App fragt beim Start und beim Aktualisieren den Server, ob eine neuere Version da ist. Dann erscheint oben **„Update verfügbar“**; ein Tipp auf „Installieren“ lädt die APK (mit Fortschritt) und startet die Installation.
+- Von Hand: ⋮ (oben rechts) → **„Nach Updates suchen“**.
+- Beim **ersten** Update fragt Android, ob ORA Music „Unbekannte Apps installieren“ darf – einmal erlauben und zurück. Danach reicht die Bestätigung im Installationsdialog.
+- Die App prüft Größe und Prüfsumme der geladenen Datei. Android installiert sie nur, wenn sie mit demselben Schlüssel signiert ist wie die installierte App. Die Datei kommt über die angemeldete Verbindung, wie die Musik.
+
 **Android Auto**
 - Die App erscheint als Medien-App. Navigation: *Ordner* → z. B. *Remix1* → Titel oder *Alben* → Album → Titel. Tippt man einen Titel an, kommt das ganze Album bzw. der ganze Ordner ab diesem Titel in die Warteschlange; per Lenkrad überspringen.
-- Der Tab **Playlists** enthält zuerst *Favoriten*, danach die eigenen Playlists. Ein angetippter Titel startet die ganze Liste ab dieser Stelle.
+- Der Tab **Playlists** enthält zuerst *Favoriten*, danach die eigenen Playlists und – sobald etwas heruntergeladen ist – *Heruntergeladen*. Ein angetippter Titel startet die ganze Liste ab dieser Stelle.
+- Ohne Netz (z. B. Tiefgarage, Funkloch) zeigt Android Auto die heruntergeladenen Listen, Alben und Titel und spielt sie direkt vom Handy. Cover können dann fehlen.
 - In der Wiedergabe-Ansicht gibt es Knöpfe für **Zufall** und **Wiederholen** (aus → alle → Titel). Je nach Fahrzeug liegen sie direkt neben den Tasten oder im Überlauf-Menü (⋯).
 - Angemeldet wird nur am Handy.
 - Sideload-Apps zeigt Android Auto erst, wenn in der Android-Auto-App die **Entwickleroptionen** aktiv sind (Version 10× antippen) und dort **„Unbekannte Quellen“** eingeschaltet ist.
@@ -150,8 +180,13 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 
 ```sh
 cd android
-ANDROID_HOME=$HOME/android-sdk ./gradlew assembleDebug testDebugUnitTest --no-daemon
+ANDROID_HOME=$HOME/android-sdk ./gradlew assembleRelease testReleaseUnitTest --no-daemon
 ```
+
+- Die Release-APK wird mit dem Schlüssel aus `~/.config/ora-music/signing.properties` signiert (oder der Datei in `ORA_SIGNING_PROPERTIES`; Felder `storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Schlüssel und Passwörter liegen **nie** im Repository. Fehlt die Datei, entsteht nur eine unsignierte APK (`app-release-unsigned.apk`).
+- **Den Schlüssel sichern:** Ohne genau diesen Schlüssel lässt sich kein Update über die installierte App mehr einspielen (dann nur noch Deinstallieren und neu installieren).
+- Neue Version veröffentlichen: `versionCode`/`versionName` in `android/app/build.gradle.kts` erhöhen, bauen, die APK als `ora-music.apk` auf den Zweig `app-release` legen und `server/apk/release.json` (Version + SHA-256) auf `main` anpassen. Das neue Image bietet sie dann allen Apps an.
+- `assembleDebug` baut weiterhin eine Debug-App (`app.oramusic.debug`) zum Testen – sie bekommt keine Updates über den Server.
 
 ## 7. Web-Oberfläche (Web-Player und Verwaltung)
 

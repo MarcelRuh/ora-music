@@ -1269,8 +1269,9 @@
   const SCAN_STEPS = [[0, 'Aus'], [60, 'jede Minute'], [120, 'alle 2 Minuten'], [300, 'alle 5 Minuten'], [900, 'alle 15 Minuten'], [3600, 'jede Stunde']];
 
   async function viewAdmin() {
-    const [info, library, settings, sessions] = await Promise.all([
+    const [info, library, settings, sessions, appRelease] = await Promise.all([
       api('/api/info'), api('/api/library/status'), api('/api/settings'), api('/api/auth/sessions'),
+      api('/api/app/latest').catch((err) => { if (err.status === 404) return null; throw err; }),
     ]);
     P.serverAvailable = info.server_speaker.available;
     P.serverReason = info.server_speaker.reason;
@@ -1351,6 +1352,19 @@
         h('dt', { text: 'Version' }), h('dd', { text: info.version }),
         h('dt', { text: 'Angemeldet als' }), h('dd', { text: currentUser || '–' })));
 
+    /* Android-App (Updates ueber den Server) */
+    const appPanel = h('div', { class: 'panel' },
+      h('h2', { text: 'Android-App' }),
+      appRelease
+        ? [h('dl', { class: 'readout' },
+            h('dt', { text: 'Aktuelle Version' }), h('dd', { text: appRelease.version_name }),
+            h('dt', { text: 'Größe' }), h('dd', { text: `${(appRelease.size / 1048576).toFixed(1).replace('.', ',')} MB` })),
+          h('div', { class: 'actions' },
+            h('a', { class: 'button primary', href: '/api/app/apk', download: `ORA-Music-${appRelease.version_name}.apk` },
+              icon('download'), 'APK herunterladen')),
+          h('p', { class: 'note', text: 'Die installierte App meldet neue Versionen selbst und aktualisiert sich mit einem Tipp. Die APK hier brauchst du nur für die Erstinstallation.' })]
+        : h('p', { class: 'note', text: 'Dieser Server bietet keine App-Version an. Im fertigen Image ist die aktuelle APK enthalten.' }));
+
     /* Passwort */
     const pwError = h('p', { class: 'form-error', role: 'alert' });
     const pwForm = h('form', { class: 'panel', novalidate: true },
@@ -1417,7 +1431,7 @@
     return [
       head('Verwaltung', 'Bibliothek, Wiedergabe und Zugänge deines ORA-Music-Servers.',
         button('Abmelden', logoutSelf)),
-      h('div', { class: 'panels' }, libraryPanel, speakerPanel, serverPanel, pwForm, sessionsPanel),
+      h('div', { class: 'panels' }, libraryPanel, speakerPanel, serverPanel, appPanel, pwForm, sessionsPanel),
     ];
   }
 

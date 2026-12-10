@@ -131,16 +131,33 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
   4. Im Player Zufall an, Wiederholen auf „Titel“ → am Ende startet derselbe Titel neu.
   5. Im Auto: *Playlists* → *Favoriten* → Titel antippen; Zufall/Wiederholen-Knöpfe ausprobieren (ggf. im ⋯-Menü).
 
+## Ablauf 12: Offline-Modus und App-Updates (Version 1.2.0)
+
+- ✅ Server: `GET /api/app/latest` und `GET /api/app/apk` (nur mit Anmeldung, Cookie-Download aus der Web-Verwaltung, 404 `NO_APP_RELEASE` ohne APK, bei falscher Prüfsumme oder kaputter `release.json`, neue Version ohne Neustart erkannt). Tests in `tests/test_app_update.py`; Server-Tests gesamt: 76 bestanden.
+- ✅ Nebenbei behoben: Ein Download-Auftrag meldet erst „fertig“, wenn die Bibliothek neu eingelesen ist. Vorher konnte ein neuer Titel kurz nach „fertig“ noch fehlen (zeigte sich als sporadischer Fehler in `test_download_flow`).
+- ✅ Server-E2E (uvicorn mit echter Release-APK): `/api/app/latest` → `{"version_code":3,"version_name":"1.2.0","size":16232836,"sha256":"18b300c2…7602"}`; `/api/app/apk` → 200, SHA-256 der geladenen Datei identisch, Dateiname `ORA-Music-1.2.0.apk`; ohne Anmeldung 401.
+- ✅ Web (Playwright): Verwaltung → *Android-App* zeigt Version 1.2.0 und Größe, „APK herunterladen“ liefert die identische Datei; ohne APK erscheint der Hinweis „Dieser Server bietet keine App-Version an“. Keine Konsolenfehler.
+- ✅ CI: Schritt „App-APK vom Zweig app-release holen“ legt `ora-music.apk` ins Image und bricht ab, wenn die Prüfsumme nicht zu `server/apk/release.json` passt; fehlt der Zweig, nur Warnung und Image ohne APK. Image-Tag `1.2.0`.
+- ✅ App, Offline-Modus: Herunterladen für Favoriten, Playlists, Alben und Ordner (Media3 `DownloadService`, eigener Offline-Speicher), Übersicht *Listen → Heruntergeladen*, „Nur im WLAN laden“ (Standard an), Abgleich lädt neue Titel nach und löscht entfernte, Abmelden löscht Downloads nach Rückfrage. Der Player spielt heruntergeladene Titel immer aus dem lokalen Speicher – auch auf dem Sperrbildschirm und in Android Auto; ohne Netz zeigt Android Auto Ordner, Alben, Favoriten, Playlists und *Heruntergeladen* aus dem Offline-Speicher.
+- ✅ App, Updates: Prüfung beim Laden der Bibliothek, sobald der Server erreichbar ist, Banner „Update verfügbar“, ⋮ → „Nach Updates suchen“, Download mit Fortschritt, Prüfung von Größe und SHA-256, Installation über den Android-Paketinstaller.
+- ✅ Release-Build: Paket `app.oramusic`, versionCode 3, versionName 1.2.0, signiert (CN=ORA Music, `apksigner verify` OK), 28 Unit-Tests, 0 Fehler (neu: Offline-Schlüssel), dex-Prüfung leer. Schlüssel nur in `~/.config/ora-music/` auf dem Projektserver, nicht im Repository.
+- ⏳ **Handy und Android Auto (Marcel):**
+  1. `ORA-Music-1.2.0.apk` installieren, neue App öffnen und anmelden, alte Debug-App (1.1.0) deinstallieren, in Android Auto unter „Launcher anpassen“ die neue ORA Music einblenden.
+  2. Im WLAN die Favoriten und eine Playlist herunterladen → *Listen → Heruntergeladen* zeigt Fortschritt, danach das Häkchen.
+  3. Flugmodus an → App zeigt „Kein Netz – du siehst deine heruntergeladene Musik“; ein heruntergeladener Titel spielt, auch über den Sperrbildschirm.
+  4. Im Auto mit ausgeschalteten mobilen Daten: *Playlists → Favoriten* bzw. *Heruntergeladen* → Titel spielt ohne Netz, Skip per Lenkrad.
+  5. Sobald es eine Version 1.2.1 auf dem Server gibt: Banner „Update verfügbar“ → Installieren → beim ersten Mal „Unbekannte Apps installieren“ erlauben → App startet in der neuen Version, Downloads und Anmeldung sind noch da.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh
-# Server-Unit-Tests (63 passed)
+# Server-Unit-Tests (76 passed)
 # Web-Oberfläche: Syntaxprüfung
 node --check server/app/web/app.js
 cd server && PYTHONPATH=. .venv/bin/pytest -q
 
 # Image (EXIT=0)
-sudo docker build -t ora-music-server:1.1.0 ./server
+sudo docker build -t ora-music-server:1.2.0 ./server
 
 # Container-E2E
 mkdir -p /tmp/ora-e2e/{music,data,run} && sudo chown 1000:1000 /tmp/ora-e2e/data
@@ -157,6 +174,14 @@ sudo docker compose -p ora-music-e2e down                                       
 cd android && ANDROID_HOME=$HOME/android-sdk ./gradlew assembleDebug testDebugUnitTest --no-daemon \
   -Dorg.gradle.jvmargs=-Xmx1536m -Dorg.gradle.workers.max=2
 unzip -p app/build/outputs/apk/debug/app-debug.apk 'classes*.dex' | strings | grep -iE 'client_secret|ORA_ADMIN|music\.example|spotify'   # leer
+
+# Android 1.2.0 Release (BUILD SUCCESSFUL, 28 Tests, 0 Fehler)
+ANDROID_HOME=$HOME/android-sdk ./gradlew assembleRelease testReleaseUnitTest --no-daemon \
+  -Dorg.gradle.jvmargs=-Xmx1536m -Dorg.gradle.workers.max=2
+aapt2 dump badging app/build/outputs/apk/release/app-release.apk      # app.oramusic, versionCode 3, 1.2.0
+apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk   # CN=ORA Music
+unzip -p app/build/outputs/apk/release/app-release.apk 'classes*.dex' | strings | grep -iE 'client_secret|ORA_ADMIN|music\.example|spotify'   # leer
 ```
 
-APK: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-256 `73011d364c8546cde5b46bbe1c2acd786e34016cd64272cc57fa29ddddc43b76`.
+APK: `ORA-Music-1.2.0.apk` (= `app-release.apk`, Paket `app.oramusic`, versionCode 3), 16.232.836 Bytes, SHA-256 `18b300c2a4e729752cef40b35d9df752e543576a5ea500a90d905072e3d07602`.
+Vorher: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-256 `73011d364c8546cde5b46bbe1c2acd786e34016cd64272cc57fa29ddddc43b76`.

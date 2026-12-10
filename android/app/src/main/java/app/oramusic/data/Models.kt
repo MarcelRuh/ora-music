@@ -162,3 +162,12 @@ data class VolumeRequest(val volume: Int)
 
 @Serializable
 data class ApiErrorBody(val detail: String? = null, val code: String? = null)
+
+/** Auf dem Server bereitgestellte App-Version (GET /api/app/latest). */
+@Serializable
+data class AppRelease(
+    @SerialName("version_code") val versionCode: Int,
+    @SerialName("version_name") val versionName: String,
+    val size: Long,
+    val sha256: String,
+)

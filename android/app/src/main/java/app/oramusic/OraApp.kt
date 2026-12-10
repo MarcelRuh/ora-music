@@ -3,6 +3,8 @@ package app.oramusic
 import android.app.Application
 import app.oramusic.data.ApiClient
 import app.oramusic.data.SessionStore
+import app.oramusic.offline.OfflineStore
+import app.oramusic.update.AppUpdater
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
@@ -20,6 +22,13 @@ class OraApp : Application() {
     lateinit var mediaHttp: OkHttpClient
         private set
 
+    /** Offline-Speicher (Downloads gemerkter Listen), eine Instanz pro Prozess. */
+    lateinit var offline: OfflineStore
+        private set
+
+    /** App-Updates ueber den eigenen Server (nur Release-Build). */
+    lateinit var updater: AppUpdater
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -42,5 +51,7 @@ class OraApp : Application() {
                 }
             }
             .build()
+        offline = OfflineStore(this)
+        updater = AppUpdater(this)
     }
 }

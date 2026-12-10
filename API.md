@@ -142,6 +142,16 @@ Nach jedem Auftrag mit neuen Dateien wird die Bibliothek eingelesen.
 Fehler: 503 `DOWNLOADER_MISSING` (kein yt-dlp) · 409 `MUSIC_DIR_READONLY` · 422 `INVALID_URL` / `UNSUPPORTED_URL` (nur youtube.com, music.youtube.com, youtu.be) / `INVALID_FOLDER` (`..`, absolut, > 8 Ebenen, außerhalb) / `INVALID_FORMAT` · 429 `TOO_MANY_DOWNLOADS` (> 50 offen) · 401 ohne Anmeldung.
 Umgebung: `ORA_DOWNLOAD_UMASK` (Default `022`), `ORA_MUSIC_CHOWN` (Default `false`, nur bei Start als root).
 
+## Android-App (Updates über den Server)
+| Methode | Pfad | Antwort |
+|---|---|---|
+| GET | `/api/app/latest` | `{"version_code":3,"version_name":"1.2.0","size":16232836,"sha256":"…"}` |
+| GET | `/api/app/apk` | APK (`application/vnd.android.package-archive`, Dateiname `ORA-Music-<version>.apk`, `Cache-Control: no-store`) |
+
+Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 401. Die App vergleicht `version_code` mit ihrer eigenen Version und prüft nach dem Laden Größe und `sha256`.
+
+Quelle: `ora-music.apk` + `release.json` in `ORA_APK_DIR` (Default: `server/apk/` im Image, siehe `server/apk/README.md`). Neue Dateien werden ohne Neustart erkannt. Fehler: 404 `NO_APP_RELEASE`, wenn keine APK da ist, `release.json` fehlt oder ungültig ist oder die Prüfsumme nicht passt.
+
 ## Einstellungen
 | GET | `/api/settings` | `{"server_volume":70,"scan_interval":120, …}` |
 | PUT | `/api/settings` | Teil-Objekt → komplettes Objekt (persistiert in SQLite) |

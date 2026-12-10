@@ -79,6 +79,7 @@ code { font-size: .92em; background: var(--muted-bg); padding: 2px 6px; border-r
   font-weight: 700; font-size: .85rem; text-transform: uppercase; letter-spacing: .05em;
   transition: background .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), box-shadow .15s var(--ease), transform .1s var(--ease);
 }
+a.button { text-decoration: none; }
 .button svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .button:hover { background: rgba(255, 0, 110, .1); border-color: var(--pink); }
 .button:active { transform: scale(.97); }

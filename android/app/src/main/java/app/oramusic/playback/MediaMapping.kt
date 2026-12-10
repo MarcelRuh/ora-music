@@ -20,6 +20,8 @@ object BrowseIds {
     const val FAVORITES = "favorites"
     const val PLAYLISTS = "playlists"
     const val PLAYLIST_PREFIX = "playlist:"
+    /** Alle heruntergeladenen Titel (liegt unter "Playlists", Auto zeigt hoechstens 4 Reiter). */
+    const val DOWNLOADS = "downloads"
     const val LOGIN_HINT = "login_hint"
     const val EXTRA_ALBUM_ID = "ora.album_id"
 

@@ -1,5 +1,5 @@
 FROM python:3.12.12-slim-bookworm
-LABEL org.opencontainers.image.title="ora-music" org.opencontainers.image.version="1.1.0"
+LABEL org.opencontainers.image.title="ora-music" org.opencontainers.image.version="1.2.0"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends mpv libasound2 alsa-utils ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
@@ -12,6 +12,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 ARG YTDLP_REFRESH=0
 RUN echo "yt-dlp refresh ${YTDLP_REFRESH}" && pip install --no-cache-dir -U "yt-dlp[default,deno]" && yt-dlp --version
 COPY app/ app/
+# Android-App fuer Updates ueber den Server (siehe apk/README.md)
+COPY apk/ apk/
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/ora-entrypoint
 EXPOSE 8780
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

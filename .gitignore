@@ -17,3 +17,6 @@ local.properties
 *.keystore
 !debug.keystore
 *.jks
+
+# App-APK kommt vom Zweig app-release (CI)
+server/apk/*.apk

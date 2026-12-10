@@ -2,6 +2,8 @@ package app.oramusic.ui
 
 import android.app.Application
 import android.content.ComponentName
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,6 +12,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import app.oramusic.BuildConfig
 import app.oramusic.OraApp
 import app.oramusic.data.Album
 import app.oramusic.data.AlbumDetail
@@ -20,10 +23,14 @@ import app.oramusic.data.Playlist
 import app.oramusic.data.PlaylistDetail
 import app.oramusic.data.SearchResult
 import app.oramusic.data.ServerInfo
+import app.oramusic.update.AppUpdater
 import app.oramusic.data.ServerUrl
 import app.oramusic.data.Session
 import app.oramusic.data.Target
 import app.oramusic.data.Track
+import app.oramusic.offline.OfflineIndex
+import app.oramusic.offline.OfflineKeys
+import app.oramusic.offline.OfflineStatus
 import app.oramusic.playback.PlaybackService
 import app.oramusic.playback.toMediaItem
 import coil.ImageLoader
@@ -91,6 +98,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Kurze Rueckmeldung (z. B. "Zur Playlist hinzugefuegt"). */
     val message = MutableStateFlow<String?>(null)
 
+    // ---------------- Offline ----------------
+    /** Server gerade nicht erreichbar – Listen zeigen die heruntergeladene Musik. */
+    val offlineMode = MutableStateFlow(false)
+    val downloaded: StateFlow<Set<String>> = ora.offline.downloaded
+    val offlineStatus: StateFlow<OfflineStatus> = ora.offline.status
+    val offlineIndex: StateFlow<OfflineIndex> = ora.offline.index
+    val wifiOnly: StateFlow<Boolean> = ora.offline.wifiOnly
+
     val local = MutableStateFlow(NowPlaying())
     val server = MutableStateFlow(NowPlaying(available = false))
     private var serverState: PlayerState? = null
@@ -120,6 +135,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val i = api.info(url)
                 val res = api.login(url, user.trim(), password, "${Build.MANUFACTURER} ${Build.MODEL}")
                 ora.sessions.save(Session(url, res.username, res.token))
+                ora.offline.onLogin(url, res.username)
                 info.value = i
                 refreshAll()
             } catch (e: ApiException) {
@@ -140,6 +156,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             controller?.stop()
             controller?.clearMediaItems()
             ora.sessions.clearToken()
+            ora.offline.clear()
+            offlineMode.value = false
             albums.value = emptyList()
             albumDetail.value = null
             folderDetail.value = null
@@ -155,14 +173,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAll() {
         viewModelScope.launch {
-            guard {
+            val online = guard(offline = {
+                val a = ora.offline.albums()
+                if (a.isNotEmpty()) albums.value = a
+                a.isNotEmpty()
+            }) {
                 info.value = api.info()
                 libraryLoading.value = true
                 albums.value = api.albums()
                 connectionError.value = null
             }
+            if (online) ora.updater.check()
             libraryLoading.value = false
             loadListsNow()
+            if (online) ora.offline.requestSync()
             pollServerOnce()
         }
     }
@@ -176,14 +200,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openAlbum(id: String) {
         albumDetail.value = null
-        viewModelScope.launch { guard { albumDetail.value = api.album(id).also { syncFavorites(it.tracks) } } }
+        viewModelScope.launch {
+            guard(offline = {
+                ora.offline.album(id)?.let { albumDetail.value = it.copy(tracks = ora.offline.playable(it.tracks)) } != null
+            }) { albumDetail.value = api.album(id).also { syncFavorites(it.tracks) } }
+        }
     }
 
     /** Ordner der lokalen Bibliothek oeffnen ("" = Musikordner). */
     fun openFolder(path: String) {
         folderError.value = null
         viewModelScope.launch {
-            guard {
+            guard(offline = {
+                (if (path.isEmpty()) ora.offline.rootFolder() else ora.offline.folder(path))
+                    ?.let { folderDetail.value = it.copy(tracks = ora.offline.playable(it.tracks)) } != null
+            }) {
                 try {
                     folderDetail.value = api.folder(path).also { syncFavorites(it.tracks) }
                 } catch (e: ApiException) {
@@ -217,7 +248,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadListsNow() {
         if (session.value == null) return
-        guard {
+        guard(offline = {
+            val fav = ora.offline.favorites()
+            val pls = ora.offline.playlists()
+            if (fav != null || pls.isNotEmpty()) {
+                favorites.value = fav?.let { ora.offline.playable(it) } ?: emptyList()
+                if (fav != null) favoriteIds.value = fav.map { it.id }.toSet()
+                playlists.value = pls
+            }
+            fav != null || pls.isNotEmpty()
+        }) {
             val fav = api.favorites()
             favorites.value = fav
             favoriteIds.value = fav.map { it.id }.toSet()
@@ -234,6 +274,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val ok = guard { api.setFavorite(id, on) }
             if (!ok) favoriteIds.value = if (on) favoriteIds.value - id else favoriteIds.value + id
             runCatching { favorites.value = api.favorites() }
+            if (ok && ora.offline.isPinned(OfflineKeys.FAVORITES)) ora.offline.requestSync()
         }
     }
 
@@ -241,7 +282,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playlistError.value = null
         if (playlistDetail.value?.playlist?.id != id) playlistDetail.value = null
         viewModelScope.launch {
-            guard {
+            guard(offline = {
+                ora.offline.playlist(id)?.let { playlistDetail.value = it.copy(tracks = ora.offline.playable(it.tracks)) } != null
+            }) {
                 try {
                     playlistDetail.value = api.playlist(id).also { syncFavorites(it.tracks) }
                 } catch (e: ApiException) {
@@ -274,6 +317,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (guard { api.deletePlaylist(id) }) {
                 if (playlistDetail.value?.playlist?.id == id) playlistDetail.value = null
+                ora.offline.unpin(OfflineKeys.playlist(id))
                 runCatching { playlists.value = api.playlists() }
             }
         }
@@ -302,24 +346,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun reloadPlaylist(id: String) {
         runCatching { playlists.value = api.playlists() }
         if (playlistDetail.value?.playlist?.id == id) runCatching { playlistDetail.value = api.playlist(id) }
+        if (ora.offline.isPinned(OfflineKeys.playlist(id))) ora.offline.requestSync()
     }
+
+    // ---------------- Herunterladen ----------------
+
+    fun isPinned(key: String): Boolean = key in offlineIndex.value.pins
+
+    fun pinFavorites() = ora.offline.pin(OfflineKeys.FAVORITES, "Favoriten", null, null, favorites.value)
+
+    fun pinAlbum(d: AlbumDetail) =
+        ora.offline.pin(OfflineKeys.album(d.album.id), d.album.title, d.album.artist, d.album.coverUrl, d.tracks)
+
+    fun pinPlaylist(d: PlaylistDetail) =
+        ora.offline.pin(OfflineKeys.playlist(d.playlist.id), d.playlist.name, "Playlist", d.playlist.coverUrl, d.tracks)
+
+    /** Ordner samt Unterordnern merken (nicht den ganzen Musikordner). */
+    fun pinFolder(d: FolderDetail) {
+        if (d.path.isEmpty()) return
+        ora.offline.pin(OfflineKeys.folder(d.path), d.name.ifBlank { d.path }, "Ordner", null, d.tracks)
+    }
+
+    fun unpin(key: String) = ora.offline.unpin(key)
+    // ---------------- App-Updates ----------------
+
+    val update get() = ora.updater.state
+    val updateDismissed get() = ora.updater.dismissed
+    val updatesEnabled get() = ora.updater.enabled
+
+    fun checkForUpdate() = viewModelScope.launch {
+        message.value = when (val s = ora.updater.checkNow()) {
+            is AppUpdater.State.UpToDate -> "ORA Music ist aktuell (${BuildConfig.VERSION_NAME})."
+            is AppUpdater.State.Failed -> s.message
+            else -> null // bei "Available" erscheint der Hinweis oben
+        }
+    }
+
+    fun installUpdate() {
+        ora.updater.install()?.let { message.value = it }
+    }
+
+    fun dismissUpdate() = ora.updater.dismiss()
+
+    fun playPin(key: String) {
+        val t = ora.offline.playable(ora.offline.tracksOf(key))
+        if (t.isNotEmpty()) playTracks(t, 0)
+    }
+    fun setWifiOnly(on: Boolean) = ora.offline.setWifiOnly(on)
+    fun retryDownloads() = ora.offline.requestSync()
 
     fun clearMessage() { message.value = null }
 
-    /** Fuehrt einen Serveraufruf aus und uebersetzt Fehler in Hinweise fuer die Oberflaeche. */
-    private suspend fun guard(block: suspend () -> Unit): Boolean = try {
-        block(); true
+    /**
+     * Fuehrt einen Serveraufruf aus und uebersetzt Fehler in Hinweise fuer die Oberflaeche.
+     * [offline] zeigt ohne Netz stattdessen die heruntergeladene Kopie (true = etwas gefunden).
+     */
+    private suspend fun guard(offline: (suspend () -> Boolean)? = null, block: suspend () -> Unit): Boolean = try {
+        block()
+        offlineMode.value = false
+        true
     } catch (e: ApiException) {
         when {
             e.isUnauthorized -> {
                 loginError.value = "Sitzung abgelaufen – bitte neu anmelden."
                 ora.sessions.clearToken()
             }
-            e.isNetwork -> connectionError.value =
-                "Keine Verbindung zum Server. Internet/WLAN pruefen und \"Erneut versuchen\" tippen."
+            e.isNetwork -> {
+                offlineMode.value = true
+                ora.offline.awaitLoaded()
+                offline?.invoke()
+                connectionError.value = if (ora.offline.downloaded.value.isNotEmpty())
+                    "Kein Netz – du siehst deine heruntergeladene Musik. \"Erneut versuchen\", sobald Netz da ist."
+                else "Keine Verbindung zum Server. Internet/WLAN pruefen und \"Erneut versuchen\" tippen."
+            }
             else -> connectionError.value = e.message
         }
         false
+    }
+
+    /** Hat das Handy gerade gar kein Internet? */
+    private fun networkDown(): Boolean {
+        val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return true
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /** Naechster heruntergeladener Titel in der Warteschlange (nach dem aktuellen, dann von vorn). */
+    private fun nextDownloaded(c: Player): Int? {
+        val n = c.mediaItemCount
+        if (n == 0) return null
+        val cur = c.currentMediaItemIndex.coerceAtLeast(0)
+        for (k in 1..n) {
+            val i = (cur + k) % n
+            if (ora.offline.isDownloaded(c.getMediaItemAt(i).mediaId)) return i
+        }
+        return null
     }
 
     // ---------------- Wiedergabeziel ----------------
@@ -340,7 +461,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             serverAction { api.serverPlay(tracks.map { it.id }, index) }
         } else {
             val c = controller ?: return
-            c.setMediaItems(tracks.map { it.toMediaItem(b) }, index, 0L)
+            var list = tracks
+            var start = index
+            if (offlineMode.value || networkDown()) {
+                // Ohne Netz nur heruntergeladene Titel einreihen
+                val done = ora.offline.downloaded.value
+                val first = tracks.drop(index.coerceAtLeast(0)).firstOrNull { it.id in done }
+                    ?: tracks.firstOrNull { it.id in done }
+                if (first == null) {
+                    message.value = "Ohne Netz spielbar sind nur heruntergeladene Titel."
+                    return
+                }
+                list = tracks.filter { it.id in done }
+                start = list.indexOfFirst { it === first }.coerceAtLeast(0)
+            }
+            c.setMediaItems(list.map { it.toMediaItem(b) }, start, 0L)
             c.prepare()
             c.play()
         }
@@ -377,8 +512,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeAfterError() {
         val c = controller ?: return
         viewModelScope.launch {
-            // Erst pruefen, ob Server erreichbar und Sitzung gueltig ist – sonst klarer Hinweis statt stummem Fehler
-            if (!guard { api.player() }) return@launch
+            val id = c.currentMediaItem?.mediaId
+            // Heruntergeladener Titel braucht keinen Server. Sonst erst pruefen, ob Server erreichbar
+            // und Sitzung gueltig ist – sonst klarer Hinweis statt stummem Fehler.
+            if (id == null || !ora.offline.isDownloaded(id)) {
+                if (!guard { api.player() }) {
+                    // Ohne Netz: mit dem naechsten heruntergeladenen Titel weitermachen
+                    val i = nextDownloaded(c) ?: return@launch
+                    local.value = local.value.copy(error = null)
+                    c.seekTo(i, 0L)
+                    c.prepare()
+                    c.play()
+                    return@launch
+                }
+            }
             local.value = local.value.copy(error = null)
             c.prepare()
             c.play()

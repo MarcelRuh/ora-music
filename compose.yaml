@@ -2,7 +2,7 @@ name: ora-music
 services:
   ora-music:
     build: ./server
-    image: ora-music-server:${ORA_IMAGE_TAG:-1.0.0}
+    image: ora-music-server:${ORA_IMAGE_TAG:-1.2.0}
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
