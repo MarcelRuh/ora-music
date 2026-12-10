@@ -499,3 +499,57 @@ a.dl-chip:hover { border-color: var(--pink); color: #fff; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* Zufall / Wiederholen */
+.icon.mode { position: relative; color: var(--muted); }
+.icon.mode[aria-pressed="true"], .icon.mode.on { color: var(--pink); }
+.icon.mode[aria-pressed="true"]::after, .icon.mode.on::after {
+  content: ""; position: absolute; bottom: 3px; left: 50%; width: 4px; height: 4px; margin-left: -2px;
+  border-radius: 50%; background: var(--pink); box-shadow: 0 0 6px var(--pink-glow);
+}
+.button.mode-shuffle[aria-pressed="true"], .button.mode-repeat.on { color: var(--pink); border-color: var(--pink); }
+
+/* Favoriten */
+.tracks .ops .mini.fav[aria-pressed="true"] { opacity: 1; color: var(--pink); }
+
+/* Dialog (Playlist wählen, Titel-Menü, Umbenennen, Löschen) */
+.dialog {
+  padding: 0; width: min(480px, 92vw); max-width: min(480px, 92vw); background: var(--card); color: var(--text);
+  border: 1px solid var(--line-hi); border-radius: var(--radius); box-shadow: 0 24px 60px rgba(0, 0, 0, .55);
+}
+.dialog::backdrop { background: rgba(0, 0, 0, .6); backdrop-filter: blur(3px); }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 14px 6px 20px; }
+.dialog-title { margin: 0; font-size: 1.1rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dialog-body { padding: 6px 20px 20px; max-height: 70vh; overflow: auto; }
+.dialog-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 16px; }
+.menu { list-style: none; margin: 0 0 12px; padding: 0; }
+.menu-item {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 10px;
+  border: 0; border-radius: var(--radius); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.menu-item:hover, .menu-item:focus-visible { background: var(--muted-bg); color: var(--pink); }
+.menu-item svg { width: 20px; height: 20px; flex: none; fill: currentColor; }
+.menu-item span:first-of-type { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.menu-meta { margin-left: auto; color: var(--muted); font-size: .88rem; flex: none; }
+.menu-head { margin: 0 0 10px; color: var(--muted); }
+
+/* Playlists */
+.pl-form { display: grid; gap: 8px; margin-top: 4px; }
+.pl-form label { font-weight: 700; }
+.pl-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.pl-row input { flex: 1 1 200px; min-width: 0; }
+.pl-hint { margin: 12px 0 0; color: var(--muted); font-size: .92rem; }
+.record.playlist .cover-blank svg { color: var(--purple); fill: var(--purple); filter: drop-shadow(0 0 10px rgba(131, 56, 236, .5)); }
+.record.playlist.favorites .cover-blank svg { color: var(--pink); fill: var(--pink); filter: drop-shadow(0 0 10px rgba(255, 0, 110, .5)); }
+.album-head .cover-blank.playlist-blank svg { color: var(--purple); fill: var(--purple); }
+
+/* Titel-Aktionen: breit einzelne Knöpfe, schmal/Touch ein Menü */
+.narrow-op { display: none; }
+@media (max-width: 760px), (hover: none) {
+  .tracks .ops .wide-op { display: none; }
+  .tracks .ops .narrow-op { display: inline-grid; opacity: 1; }
+}
+@media (max-width: 760px) {
+  .wide-only { display: none; }
+  .buttons .icon.mode { display: none; }
+}

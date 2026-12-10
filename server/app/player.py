@@ -239,7 +239,7 @@ class Player:
                     for tid in set(ids):
                         self.library.path(tid)
                     previous = self.queue, self.order
-                    if self.shuffle:
+                    if self.shuffle and not body.get("keep_order"):
                         (self.queue, self.order), index = self.shuffled(ids, index), 0
                     else:
                         self.queue, self.order = ids, None

@@ -35,6 +35,16 @@
   <symbol id="i-folder" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="i-folder-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 11v6M9 14h6"/></symbol>
   <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="2.5"/><path fill="none" stroke="currentColor" stroke-width="1" opacity=".5" d="M12 5.5a6.5 6.5 0 0 1 6.5 6.5M12 7.8a4.2 4.2 0 0 1 4.2 4.2"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 20.3 4.6 13a4.7 4.7 0 0 1 6.6-6.7l.8.8.8-.8a4.7 4.7 0 0 1 6.6 6.7z"/></symbol>
+  <symbol id="i-heart-fill" viewBox="0 0 24 24"><path stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M12 20.3 4.6 13a4.7 4.7 0 0 1 6.6-6.7l.8.8.8-.8a4.7 4.7 0 0 1 6.6 6.7z"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M16.5 3 20 6.5 16.5 10M4 11.5v-1a4 4 0 0 1 4-4h12M7.5 21 4 17.5 7.5 14M20 12.5v1a4 4 0 0 1-4 4H4"/></symbol>
+  <symbol id="i-repeat-one" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M16.5 3 20 6.5 16.5 10M4 11.5v-1a4 4 0 0 1 4-4h12M7.5 21 4 17.5 7.5 14M20 12.5v1a4 4 0 0 1-4 4H4"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10.8 10.4 12.4 9.4v5.2"/></symbol>
+  <symbol id="i-playlist" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 6h12M4 11h12M4 16h6M19 17V8.5l2.5.8"/><circle cx="16.5" cy="17.5" r="2.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 19V5M6.5 10.5 12 5l5.5 5.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M15.5 5.5a2.1 2.1 0 0 1 3 3L8 19l-4 1 1-4z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="18.5" cy="12" r="1.9"/></symbol>
 </svg>
 
 <div id="login" class="login" hidden>
@@ -66,6 +76,8 @@
       <p class="nav-group" id="nav-listen">Hören</p>
       <ul aria-labelledby="nav-listen">
         <li><a href="#/warteschlange" data-nav="warteschlange" aria-label="Warteschlange"><svg aria-hidden="true"><use href="#i-queue"/></svg><span data-short="Liste">Warteschlange</span></a></li>
+        <li class="wide-only"><a href="#/favoriten" data-nav="favoriten"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>Favoriten</span></a></li>
+        <li><a href="#/playlists" data-nav="playlists playlist"><svg aria-hidden="true"><use href="#i-playlist"/></svg><span>Playlists</span></a></li>
         <li><a href="#/downloads" data-nav="downloads"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Downloads</span></a></li>
       </ul>
       <ul class="nav-end">
@@ -92,9 +104,11 @@
     </div>
     <div class="transport">
       <div class="buttons">
+        <button id="btn-shuffle" class="icon mode" type="button" aria-pressed="false" aria-label="Zufallswiedergabe"><svg><use href="#i-shuffle"/></svg></button>
         <button id="btn-prev" class="icon" type="button" aria-label="Vorheriger Titel"><svg><use href="#i-prev"/></svg></button>
         <button id="btn-toggle" class="icon play" type="button" aria-label="Abspielen"><svg><use href="#i-play"/></svg></button>
         <button id="btn-next" class="icon" type="button" aria-label="Nächster Titel"><svg><use href="#i-next"/></svg></button>
+        <button id="btn-repeat" class="icon mode" type="button" aria-pressed="false" aria-label="Wiederholen: aus"><svg><use href="#i-repeat"/></svg></button>
       </div>
       <div class="seek">
         <span id="time-pos" class="time">0:00</span>
@@ -116,6 +130,13 @@
   </footer>
 </div>
 
+<dialog id="dialog" class="dialog" aria-labelledby="dialog-title">
+  <div class="dialog-head">
+    <h2 id="dialog-title" class="dialog-title"></h2>
+    <button id="dialog-close" class="mini" type="button" aria-label="Schließen"><svg><use href="#i-remove"/></svg></button>
+  </div>
+  <div id="dialog-body" class="dialog-body"></div>
+</dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <audio id="audio" preload="auto"></audio>
 </body>

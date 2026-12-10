@@ -172,3 +172,8 @@ def test_shuffle_and_repeat(client, auth, env, monkeypatch):
     action("mode", shuffle=True)
     state = action("play", track_ids=ids, start_index=3)
     assert state["track"]["id"] == ids[3] and state["queue"][0] == ids[3] and sorted(state["queue"]) == sorted(ids)
+    # Bearbeitete Warteschlange (keep_order) wird trotz Zufall nicht neu gemischt
+    state = action("play", track_ids=ids[::-1], start_index=1, keep_order=True)
+    assert state["queue"] == ids[::-1] and state["index"] == 1 and state["shuffle"] is True
+    state = action("mode", shuffle=False)
+    assert state["queue"] == ids[::-1] and state["index"] == 1

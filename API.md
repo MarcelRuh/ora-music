@@ -114,7 +114,7 @@ PlayerState:
 | Methode | Pfad | Body | Antwort |
 |---|---|---|---|
 | GET | `/api/player` | – | PlayerState (immer 200, auch wenn nicht verfügbar) |
-| POST | `/api/player/play` | `{"track_ids":[…],"start_index":0,"position_ms":0}` | PlayerState |
+| POST | `/api/player/play` | `{"track_ids":[…],"start_index":0,"position_ms":0,"keep_order":false}` | PlayerState (`keep_order:true` = Liste ist schon in Abspielreihenfolge, wird bei Zufall nicht neu gemischt) |
 | POST | `/api/player/pause` · `/resume` · `/toggle` · `/next` · `/previous` · `/stop` | – | PlayerState |
 | POST | `/api/player/seek` | `{"position_ms":n}` | PlayerState |
 | POST | `/api/player/volume` | `{"volume":0..100}` | PlayerState |

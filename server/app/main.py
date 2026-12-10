@@ -56,6 +56,8 @@ class Play(Seek):
     track_ids: list[str] = Field(min_length=1)
     start_index: int = Field(default=0, ge=0)
     position_ms: int = Field(default=0, ge=0)
+    # true = Liste ist schon in Abspielreihenfolge (z. B. bearbeitete Warteschlange), nicht neu mischen
+    keep_order: bool = False
 
 
 class Volume(BaseModel):

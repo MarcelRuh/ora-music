@@ -135,6 +135,26 @@
     return copy;
   }
 
+  /* Zufallsreihenfolge im Browser: order[i] = Index in der ursprünglichen Liste */
+  function shuffledOrder(n, start) {
+    const rest = shuffle([...Array(n).keys()].filter((i) => i !== start));
+    return start >= 0 && start < n ? [start, ...rest] : rest;
+  }
+  function validOrder(order, n) {
+    if (!Array.isArray(order) || order.length !== n) return false;
+    return new Set(order).size === n && order.every((v) => Number.isInteger(v) && v >= 0 && v < n);
+  }
+  function orderInsert(order, at, count, total) {
+    if (!order) return null;
+    const added = Array.from({ length: count }, (_, k) => total + k);
+    return [...order.slice(0, at), ...added, ...order.slice(at)];
+  }
+  function orderRemove(order, i) {
+    if (!order) return null;
+    const removed = order[i];
+    return order.filter((_, k) => k !== i).map((v) => (v > removed ? v - 1 : v));
+  }
+
   /* ---------- Titel-Zwischenspeicher ---------- */
 
   const cache = new Map();
@@ -167,12 +187,18 @@
     serverReason: null,
     dragging: false,
     pendingSeek: null,
+    shuffle: false,
+    repeat: 'off',    // 'off' | 'all' | 'one'
+    order: null,      // Browser: ursprüngliche Reihenfolge der gemischten Warteschlange
   };
+
+  const REPEAT_MODES = ['off', 'all', 'one'];
 
   function save() {
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({
         target: P.target, queue: P.queue, index: P.index, volume: P.volume,
+        shuffle: P.shuffle, repeat: P.repeat, order: P.order,
         position: P.target === 'browser' ? Math.round(browserPosition()) : 0,
       }));
     } catch { /* privater Modus oder voll */ }
@@ -186,6 +212,9 @@
       if (Number.isFinite(saved.position)) P.position = saved.position;
       if (Number.isFinite(saved.volume)) P.volume = Math.min(100, Math.max(0, saved.volume));
       if (saved.target === 'server') P.target = 'server';
+      if (typeof saved.shuffle === 'boolean') P.shuffle = saved.shuffle;
+      if (REPEAT_MODES.includes(saved.repeat)) P.repeat = saved.repeat;
+      P.order = validOrder(saved.order, P.queue.length) ? saved.order : null;
     } catch { /* ignorieren */ }
     if (P.index >= P.queue.length) P.index = P.queue.length - 1;
     if (P.queue.length && P.index < 0) P.index = 0;
@@ -231,6 +260,9 @@
       P.queue = state.queue.slice();
       P.index = state.queue.length ? state.index : -1;
       if (state.track) remember([state.track]);
+      P.shuffle = Boolean(state.shuffle);
+      P.repeat = REPEAT_MODES.includes(state.repeat) ? state.repeat : 'off';
+      P.order = null;
       if (changed) queueChanged();
     }
     renderPlayer();
@@ -245,6 +277,7 @@
     if (seq !== loadSeq) return; // inzwischen wurde ein anderer Titel gewählt
     if (gone.size) {
       toast('Dieser Titel ist nicht mehr in der Bibliothek.', true);
+      P.order = orderRemove(P.order, index);
       P.queue.splice(index, 1);
       if (!P.queue.length) { stopBrowser(); return; }
       return loadBrowser(Math.min(index, P.queue.length - 1), 0, autoplay);
@@ -274,8 +307,10 @@
     renderPlayer();
   }
 
-  async function serverPlay(ids, index, startMs, keepPaused) {
-    let state = await api('/api/player/play', { method: 'POST', body: { track_ids: ids, start_index: index, position_ms: Math.round(startMs) } });
+  /* keepOrder: Reihenfolge übernehmen, auch wenn Zufall an ist (Warteschlange bearbeiten) */
+  async function serverPlay(ids, index, startMs, keepPaused, keepOrder = false) {
+    let state = await api('/api/player/play', { method: 'POST',
+      body: { track_ids: ids, start_index: index, position_ms: Math.round(startMs), keep_order: keepOrder } });
     if (keepPaused) state = await api('/api/player/pause', { method: 'POST' });
     setServer(state);
   }
@@ -285,7 +320,12 @@
     try {
       if (isServer()) {
         await serverPlay(ids, start, startMs, false);
+      } else if (P.shuffle && ids.length > 1) {
+        P.order = shuffledOrder(ids.length, start);
+        P.queue = P.order.map((i) => ids[i]);
+        await loadBrowser(0, startMs, true);
       } else {
+        P.order = null;
         P.queue = ids.slice();
         await loadBrowser(start, startMs, true);
       }
@@ -294,15 +334,16 @@
 
   /* Warteschlange ersetzen, ohne die laufende Wiedergabe zu unterbrechen (im Browser) bzw.
      mit kurzem Neuladen an derselben Stelle (Server-Lautsprecher hat keine Queue-Bearbeitung). */
-  async function applyQueue(ids, index, { restart = false } = {}) {
+  async function applyQueue(ids, index, { restart = false, order = null } = {}) {
     if (!ids.length) return clearQueue();
     if (isServer()) {
       const wasPlaying = isPlaying();
-      await serverPlay(ids, index, restart ? 0 : position(), !wasPlaying);
+      await serverPlay(ids, index, restart ? 0 : position(), !wasPlaying, true);
       return;
     }
     const wasPlaying = isPlaying();
     P.queue = ids;
+    P.order = validOrder(order, ids.length) ? order : null;
     if (restart) {
       if (hasSource()) await loadBrowser(index, 0, wasPlaying);
       else { P.index = index; P.position = 0; }
@@ -323,7 +364,7 @@
     const at = next ? P.index + 1 : P.queue.length;
     const queue = [...P.queue.slice(0, at), ...ids, ...P.queue.slice(at)];
     try {
-      await applyQueue(queue, P.index);
+      await applyQueue(queue, P.index, { order: orderInsert(P.order, at, ids.length, P.queue.length) });
       toast(next ? `${plural(ids.length, 'Titel', 'Titel')} als Nächstes eingereiht.` : `${plural(ids.length, 'Titel', 'Titel')} zur Warteschlange hinzugefügt.`);
     } catch (err) { fail(err); }
   }
@@ -335,12 +376,12 @@
     const current = i === P.index;
     if (i < P.index) index -= 1;
     if (index >= queue.length) index = queue.length - 1;
-    try { await applyQueue(queue, Math.max(0, index), { restart: current }); } catch (err) { fail(err); }
+    try { await applyQueue(queue, Math.max(0, index), { restart: current, order: orderRemove(P.order, i) }); } catch (err) { fail(err); }
   }
 
   async function playAt(i) {
     try {
-      if (isServer()) await serverPlay(P.queue, i, 0, false);
+      if (isServer()) await serverPlay(P.queue, i, 0, false, true);
       else await loadBrowser(i, 0, true);
     } catch (err) { fail(err); }
   }
@@ -355,6 +396,7 @@
       stopBrowser();
       P.queue = [];
       P.index = -1;
+      P.order = null;
       save();
       renderPlayer();
       queueChanged();
@@ -374,6 +416,7 @@
     try {
       if (isServer()) { setServer(await api('/api/player/next', { method: 'POST' })); return; }
       if (P.index < P.queue.length - 1) await loadBrowser(P.index + 1, 0, true);
+      else if (P.repeat === 'all' && P.queue.length) await loadBrowser(0, 0, true);
     } catch (err) { fail(err); }
   }
 
@@ -381,11 +424,12 @@
     try {
       if (isServer()) { setServer(await api('/api/player/previous', { method: 'POST' })); return; }
       if (!P.queue.length) return;
-      if (browserPosition() > 3000 || P.index <= 0) {
+      const wrap = P.repeat === 'all' && P.queue.length > 1;
+      if (browserPosition() > 3000 || (P.index <= 0 && !wrap)) {
         if (hasSource()) audio.currentTime = 0; else P.position = 0;
         renderPlayer();
       } else {
-        await loadBrowser(P.index - 1, 0, true);
+        await loadBrowser(P.index > 0 ? P.index - 1 : P.queue.length - 1, 0, true);
       }
     } catch (err) { fail(err); }
   }
@@ -428,8 +472,9 @@
         const pos = browserPosition();
         const wasPlaying = isPlaying();
         audio.pause();
+        await api('/api/player/mode', { method: 'POST', body: { shuffle: P.shuffle, repeat: P.repeat } }).catch(() => {});
         if (ids.length && index >= 0) {
-          await serverPlay(ids, index, pos, !wasPlaying).catch((err) => {
+          await serverPlay(ids, index, pos, !wasPlaying, true).catch((err) => {
             if (wasPlaying) audio.play().catch(() => {});
             throw err;
           });
@@ -445,6 +490,9 @@
         P.target = 'browser';
         P.queue = state.queue.slice();
         P.index = state.queue.length ? state.index : -1;
+        P.shuffle = Boolean(state.shuffle);
+        P.repeat = REPEAT_MODES.includes(state.repeat) ? state.repeat : 'off';
+        P.order = null;
         if (P.queue.length && state.state !== 'stopped') await loadBrowser(P.index, state.position_ms, playing);
         else { P.position = 0; renderPlayer(); queueChanged(); }
         toast('Wiedergabe läuft jetzt in diesem Browser.');
@@ -517,8 +565,100 @@
     const empty = !P.queue.length;
     toggleBtn.disabled = empty && !track;
     $('#btn-prev').disabled = empty;
-    $('#btn-next').disabled = empty || P.index >= P.queue.length - 1;
+    $('#btn-next').disabled = empty || (P.repeat !== 'all' && P.index >= P.queue.length - 1);
+    renderModes();
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = track ? (playing ? 'playing' : 'paused') : 'none';
+  }
+
+  const REPEAT_LABEL = { off: 'Wiederholen: aus', all: 'Wiederholen: alle Titel', one: 'Wiederholen: aktuellen Titel' };
+  const REPEAT_TEXT = { off: 'Wiederholen: aus', all: 'Wiederholen: alle', one: 'Wiederholen: Titel' };
+
+  /* Zufall-/Wiederholen-Knöpfe (Player-Leiste und Warteschlange) auf den aktuellen Stand bringen */
+  function paintMode(btn) {
+    const isShuffle = btn.id === 'btn-shuffle' || btn.classList.contains('mode-shuffle');
+    const key = isShuffle ? `s${P.shuffle}` : `r${P.repeat}`;
+    if (btn.dataset.mode === key) return;
+    btn.dataset.mode = key;
+    const text = btn.classList.contains('button');
+    if (isShuffle) {
+      btn.setAttribute('aria-pressed', String(P.shuffle));
+      btn.title = P.shuffle ? 'Zufallswiedergabe ausschalten' : 'Zufallswiedergabe einschalten';
+      btn.replaceChildren(icon('shuffle'), text ? 'Zufall' : '');
+    } else {
+      btn.removeAttribute('aria-pressed');
+      btn.classList.toggle('on', P.repeat !== 'off');
+      btn.title = `${REPEAT_LABEL[P.repeat]} – klicken zum Umschalten`;
+      if (!text) btn.setAttribute('aria-label', REPEAT_LABEL[P.repeat]);
+      btn.replaceChildren(icon(P.repeat === 'one' ? 'repeat-one' : 'repeat'), text ? REPEAT_TEXT[P.repeat] : '');
+    }
+  }
+
+  function renderModes() {
+    for (const btn of document.querySelectorAll('#btn-shuffle, .mode-shuffle, #btn-repeat, .mode-repeat')) paintMode(btn);
+  }
+
+  function modeButtons() {
+    const shuffleBtn = h('button', { class: 'button small mode-shuffle', type: 'button', onclick: toggleShuffle });
+    const repeatBtn = h('button', { class: 'button small mode-repeat', type: 'button', onclick: cycleRepeat });
+    paintMode(shuffleBtn);
+    paintMode(repeatBtn);
+    return [shuffleBtn, repeatBtn];
+  }
+
+  async function setMode(body) {
+    setServer(await api('/api/player/mode', { method: 'POST', body }));
+  }
+
+  async function toggleShuffle() {
+    const on = !P.shuffle;
+    try {
+      if (isServer()) {
+        await setMode({ shuffle: on });
+      } else {
+        if (on && P.queue.length > 1) {
+          const order = shuffledOrder(P.queue.length, Math.max(0, P.index));
+          P.queue = order.map((i) => P.queue[i]);
+          P.order = order;
+          P.index = P.index >= 0 ? 0 : -1;
+        } else if (!on && P.order && validOrder(P.order, P.queue.length)) {
+          const original = new Array(P.queue.length);
+          P.order.forEach((orig, i) => { original[orig] = P.queue[i]; });
+          if (P.index >= 0) P.index = P.order[P.index];
+          P.queue = original;
+          P.order = null;
+        } else {
+          P.order = null;
+        }
+        P.shuffle = on;
+        save();
+        renderPlayer();
+        queueChanged();
+      }
+      toast(on ? 'Zufallswiedergabe an.' : 'Zufallswiedergabe aus.');
+    } catch (err) { fail(err); }
+  }
+
+  async function cycleRepeat() {
+    const mode = REPEAT_MODES[(REPEAT_MODES.indexOf(P.repeat) + 1) % REPEAT_MODES.length];
+    try {
+      if (isServer()) await setMode({ repeat: mode });
+      else { P.repeat = mode; save(); renderPlayer(); }
+      toast(`${REPEAT_LABEL[mode]}.`);
+    } catch (err) { fail(err); }
+  }
+
+  /* „Zufällig“: Zufallswiedergabe einschalten und an zufälliger Stelle beginnen */
+  async function shufflePlay(ids) {
+    if (!ids.length) return;
+    if (!P.shuffle) {
+      if (isServer()) {
+        try { await setMode({ shuffle: true }); } catch (err) { fail(err); return; }
+      } else {
+        P.shuffle = true;
+        renderPlayer();
+      }
+    }
+    await playQueue(ids, Math.floor(Math.random() * ids.length));
   }
 
   function markPlaying() {
@@ -558,6 +698,10 @@
     toggleBtn.addEventListener('click', toggle);
     $('#btn-next').addEventListener('click', next);
     $('#btn-prev').addEventListener('click', previous);
+    $('#btn-shuffle').addEventListener('click', toggleShuffle);
+    $('#btn-repeat').addEventListener('click', cycleRepeat);
+    $('#dialog-close').addEventListener('click', closeDialog);
+    dialog.addEventListener('click', (event) => { if (event.target === dialog) closeDialog(); });
     seek.addEventListener('input', () => {
       P.dragging = true;
       $('#time-pos').textContent = fmt(Number(seek.value));
@@ -585,7 +729,9 @@
     for (const type of ['play', 'pause', 'durationchange']) audio.addEventListener(type, renderPlayer);
     audio.addEventListener('ended', () => {
       if (isServer()) return;
+      if (P.repeat === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
       if (P.index < P.queue.length - 1) loadBrowser(P.index + 1, 0, true);
+      else if (P.repeat === 'all' && P.queue.length) loadBrowser(0, 0, true);
       else { audio.currentTime = 0; audio.pause(); P.position = 0; save(); renderPlayer(); }
     });
     audio.addEventListener('error', () => {
@@ -621,23 +767,148 @@
     return h('div', { class: 'shelf' }, albums.map(record));
   }
 
-  function miniButton(name, label, onclick) {
-    return h('button', { class: 'mini', type: 'button', 'aria-label': label, title: label,
+  function miniButton(name, label, onclick, cls = '') {
+    return h('button', { class: cls ? `mini ${cls}` : 'mini', type: 'button', 'aria-label': label, title: label,
       onclick: (event) => { event.stopPropagation(); onclick(); } }, icon(name));
   }
 
+  /* ---------- Dialog ---------- */
+
+  const dialog = $('#dialog');
+
+  function openDialog(title, nodes) {
+    $('#dialog-title').textContent = title;
+    const body = $('#dialog-body');
+    body.replaceChildren();
+    append(body, [nodes]);
+    if (!dialog.open) dialog.showModal();
+    const first = body.querySelector('input, button:not([disabled])');
+    if (first) first.focus();
+  }
+
+  function closeDialog() {
+    if (dialog.open) dialog.close();
+  }
+
+  let formSeq = 0;
+  /* Formular für einen Playlist-Namen; onSubmit(name) wirft bei Fehlern */
+  function playlistForm(labelText, submitText, onSubmit, value = '') {
+    const id = `pl-name-${++formSeq}`;
+    const error = h('p', { class: 'form-error', role: 'alert', id: `${id}-error` });
+    const input = h('input', { id, type: 'text', maxlength: '100', required: true, autocomplete: 'off',
+      'aria-describedby': `${id}-error`, value });
+    const submit = h('button', { class: 'button primary', type: 'submit', text: submitText });
+    const form = h('form', { class: 'pl-form', novalidate: true },
+      h('label', { for: id, text: labelText }),
+      h('div', { class: 'pl-row' }, input, submit),
+      error);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const name = input.value.trim();
+      error.textContent = '';
+      if (!name) { error.textContent = 'Bitte gib einen Namen ein.'; input.focus(); return; }
+      submit.disabled = true;
+      try { await onSubmit(name); } catch (err) {
+        error.textContent = err.message || 'Das hat nicht geklappt.';
+      } finally { if (submit.isConnected) submit.disabled = false; }
+    });
+    return form;
+  }
+
+  /* Titel zu einer (neuen) Playlist hinzufügen */
+  async function pickPlaylist(ids) {
+    if (!ids.length) return;
+    let items;
+    try { ({ items } = await api('/api/playlists')); } catch (err) { fail(err); return; }
+    const count = plural(ids.length, 'Titel', 'Titel');
+    const add = async (pl) => {
+      try {
+        await api(`/api/playlists/${encodeURIComponent(pl.id)}/tracks`, { method: 'POST', body: { track_ids: ids } });
+        closeDialog();
+        toast(`${count} zu „${pl.name}“ hinzugefügt.`);
+        if (currentRoute === 'playlists' || currentRoute === 'playlist') route({ quiet: true });
+      } catch (err) { fail(err); }
+    };
+    const list = items.length
+      ? h('ul', { class: 'menu' }, items.map((pl) => h('li', null,
+        h('button', { class: 'menu-item', type: 'button', onclick: () => add(pl) },
+          icon('playlist'), h('span', { text: pl.name }), h('span', { class: 'menu-meta', text: plural(pl.track_count, 'Titel', 'Titel') })))))
+      : h('p', { class: 'menu-head', text: 'Du hast noch keine Playlist.' });
+    const form = playlistForm('Neue Playlist', 'Anlegen und hinzufügen', async (name) => {
+      await api('/api/playlists', { method: 'POST', body: { name, track_ids: ids } });
+      closeDialog();
+      toast(`Playlist „${name}“ mit ${count} angelegt.`);
+      if (currentRoute === 'playlists') route({ quiet: true });
+    });
+    openDialog(`${count} zur Playlist`, [list, form]);
+  }
+
+  async function setFavorite(t, on) {
+    await api('/api/favorites/' + encodeURIComponent(t.id), { method: on ? 'PUT' : 'DELETE' });
+    t.favorite = on;
+    const cached = cache.get(t.id);
+    if (cached) cached.favorite = on;
+  }
+
+  function favButton(t, onUnfavorite) {
+    const btn = h('button', { class: 'mini fav', type: 'button', 'aria-label': 'Favorit' });
+    const paint = () => {
+      btn.setAttribute('aria-pressed', String(Boolean(t.favorite)));
+      btn.title = t.favorite ? 'Aus den Favoriten entfernen' : 'Zu den Favoriten';
+      btn.replaceChildren(icon(t.favorite ? 'heart-fill' : 'heart'));
+    };
+    paint();
+    btn.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const on = !t.favorite;
+      btn.disabled = true;
+      try {
+        await setFavorite(t, on);
+        paint();
+        toast(on ? `„${t.title}“ ist jetzt ein Favorit.` : `„${t.title}“ aus den Favoriten entfernt.`);
+        if (!on && onUnfavorite) onUnfavorite();
+      } catch (err) { fail(err); } finally { btn.disabled = false; }
+    });
+    return btn;
+  }
+
+  /* Aktionsmenü für einen Titel (vor allem auf schmalen Bildschirmen) */
+  function trackMenu(t, extra, favBtn) {
+    const items = [
+      ['next-up', 'Als Nächstes abspielen', () => enqueue([t.id], true)],
+      ['queue', 'Zur Warteschlange hinzufügen', () => enqueue([t.id])],
+      ['plus', 'Zur Playlist hinzufügen …', () => pickPlaylist([t.id])],
+      [t.favorite ? 'heart-fill' : 'heart', t.favorite ? 'Aus den Favoriten entfernen' : 'Zu den Favoriten', () => favBtn.click()],
+      t.album_id ? ['disc', 'Zum Album', () => { location.hash = '#/album/' + encodeURIComponent(t.album_id); }] : null,
+      ...extra,
+    ].filter(Boolean);
+    openDialog(t.title, [
+      h('p', { class: 'menu-head', text: [t.artist, t.album].filter(Boolean).join(' · ') }),
+      h('ul', { class: 'menu' }, items.map(([name, label, action]) => h('li', null,
+        h('button', { class: 'menu-item', type: 'button', onclick: () => { closeDialog(); action(); } }, icon(name), h('span', { text: label }))))),
+    ]);
+  }
+
   /* list: Titel; options.play(i) startet die Wiedergabe ab i; options.queue = Ansicht der Warteschlange */
-  function trackTable(list, { play, numbers = 'index', album = true, queue = false } = {}) {
+  /* ops(t, i): weitere Knöpfe; menu(t, i): weitere Menüeinträge [icon, Text, Aktion];
+     onUnfavorite: nach dem Entfernen eines Favoriten */
+  function trackTable(list, { play, numbers = 'index', album = true, queue = false, ops: extraOps = null, menu = null, onUnfavorite = null } = {}) {
     const multiDisc = new Set(list.map((t) => t.disc_no || 1)).size > 1;
     const number = (t, i) => {
       if (numbers !== 'track' || !t.track_no) return i + 1;
       return multiDisc ? `${t.disc_no || 1}.${String(t.track_no).padStart(2, '0')}` : t.track_no;
     };
     const rows = list.map((t, i) => {
+      const fav = favButton(t, onUnfavorite);
+      const more = extraOps ? extraOps(t, i) : [];
       const ops = queue
-        ? [miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i))]
-        : [miniButton('next-up', 'Als Nächstes abspielen', () => enqueue([t.id], true)),
-           miniButton('queue', 'Zur Warteschlange hinzufügen', () => enqueue([t.id]))];
+        ? [fav, ...more, miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i))]
+        : [fav,
+           miniButton('next-up', 'Als Nächstes abspielen', () => enqueue([t.id], true), 'wide-op'),
+           miniButton('queue', 'Zur Warteschlange hinzufügen', () => enqueue([t.id]), 'wide-op'),
+           miniButton('plus', 'Zur Playlist hinzufügen', () => pickPlaylist([t.id]), 'wide-op'),
+           ...more,
+           miniButton('more', `Weitere Aktionen für ${t.title}`, () => trackMenu(t, menu ? menu(t, i) : [], fav), 'narrow-op')];
       const row = h('tr', { class: 'row', 'data-id': t.id, onclick: () => play(i) },
         h('td', { class: 'num', text: number(t, i) }),
         h('td', null, h('div', { class: 'cell-track' },
@@ -682,10 +953,118 @@
     };
   }
 
+  async function viewFavorites() {
+    const { items } = await api('/api/favorites');
+    remember(items);
+    if (!items.length) {
+      return [head('Favoriten'), empty('Noch keine Favoriten. Tippe bei einem Titel auf das Herz, dann landet er hier.')];
+    }
+    const ids = items.map((t) => t.id);
+    const total = items.reduce((sum, t) => sum + (t.duration_ms || 0), 0);
+    return [
+      head('Favoriten', `${plural(items.length, 'Titel', 'Titel')}, ${fmtLong(total)}`, ...libraryActions(ids)),
+      trackTable(items, { play: (i) => playQueue(ids, i), onUnfavorite: () => route({ quiet: true }) }),
+    ];
+  }
+
+  const playlistHref = (id) => '#/playlist/' + encodeURIComponent(id);
+
+  function playlistTile({ href, name, meta, coverUrl, iconName, cls = '' }) {
+    return h('a', { class: `record playlist ${cls}`.trim(), href, 'data-filter': fold(name) },
+      h('div', { class: 'sleeve' }, coverUrl ? cover(coverUrl) : h('div', { class: 'cover-blank' }, icon(iconName))),
+      h('div', { class: 'title', text: name }),
+      h('div', { class: 'meta' }, h('span', { text: meta })));
+  }
+
+  async function viewPlaylists() {
+    const [{ items }, favs] = await Promise.all([api('/api/playlists'), api('/api/favorites')]);
+    const tiles = [
+      playlistTile({ href: '#/favoriten', name: 'Favoriten', meta: plural(favs.items.length, 'Titel', 'Titel'), iconName: 'heart-fill', cls: 'favorites' }),
+      ...items.map((pl) => playlistTile({ href: playlistHref(pl.id), name: pl.name,
+        meta: plural(pl.track_count, 'Titel', 'Titel'), coverUrl: pl.cover_url, iconName: 'playlist' })),
+    ];
+    const form = playlistForm('Neue Playlist', 'Anlegen', async (name) => {
+      const pl = await api('/api/playlists', { method: 'POST', body: { name } });
+      toast(`Playlist „${name}“ angelegt.`);
+      location.hash = playlistHref(pl.id);
+    });
+    return [
+      head('Playlists', items.length ? plural(items.length, 'Playlist', 'Playlists') : 'Noch keine eigene Playlist'),
+      h('section', { class: 'section' }, h('div', { class: 'shelf' }, tiles)),
+      h('section', { class: 'section' }, h('div', { class: 'panel' }, form,
+        h('p', { class: 'pl-hint', text: 'Titel fügst du über das Plus-Symbol (auf dem Handy über „…“) bei jedem Titel oder in der Warteschlange hinzu.' }))),
+    ];
+  }
+
+  async function viewPlaylist(id) {
+    const data = await api('/api/playlists/' + encodeURIComponent(id));
+    const pl = data.playlist;
+    const tracks = remember(data.tracks);
+    const ids = tracks.map((t) => t.id);
+    const base = '/api/playlists/' + encodeURIComponent(pl.id);
+    const edit = async (work) => {
+      try { await work(); await route({ quiet: true }); } catch (err) { fail(err); }
+    };
+    const moveTo = (t, to) => edit(() => api(base + '/move', { method: 'POST', body: { from_position: t.position, to_position: to } }));
+    const removeOne = (t) => edit(async () => {
+      await api(`${base}/tracks/${t.position}`, { method: 'DELETE' });
+      toast(`„${t.title}“ aus der Playlist entfernt.`);
+    });
+    const rename = () => openDialog('Playlist umbenennen', playlistForm('Name', 'Speichern', async (name) => {
+      await api(base, { method: 'PATCH', body: { name } });
+      closeDialog();
+      toast('Playlist umbenannt.');
+      await route({ quiet: true });
+    }, pl.name));
+    const remove = () => openDialog('Playlist löschen?', [
+      h('p', { text: `„${pl.name}“ wird gelöscht. Die Titel selbst bleiben in der Bibliothek.` }),
+      h('div', { class: 'dialog-actions' },
+        button('Abbrechen', closeDialog),
+        button('Löschen', async () => {
+          try {
+            await api(base, { method: 'DELETE' });
+            closeDialog();
+            toast(`Playlist „${pl.name}“ gelöscht.`);
+            location.hash = '#/playlists';
+          } catch (err) { fail(err); }
+        }, { danger: true, iconName: 'remove' })),
+    ]);
+    const last = tracks.length - 1;
+    const facts = [plural(tracks.length, 'Titel', 'Titel')];
+    if (tracks.length) facts.push(fmtLong(tracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0)));
+    const rowOps = (t, i) => {
+      const up = miniButton('up', 'Nach oben', () => moveTo(t, t.position - 1), 'wide-op');
+      const down = miniButton('down', 'Nach unten', () => moveTo(t, t.position + 1), 'wide-op');
+      up.disabled = i === 0;
+      down.disabled = i === last;
+      return [up, down, miniButton('remove', 'Aus der Playlist entfernen', () => removeOne(t), 'wide-op')];
+    };
+    const rowMenu = (t, i) => [
+      i > 0 ? ['up', 'Nach oben', () => moveTo(t, t.position - 1)] : null,
+      i < last ? ['down', 'Nach unten', () => moveTo(t, t.position + 1)] : null,
+      ['remove', 'Aus der Playlist entfernen', () => removeOne(t)],
+    ].filter(Boolean);
+    return [
+      h('div', { class: 'album-head' },
+        h('div', { class: 'sleeve' }, pl.cover_url ? cover(pl.cover_url) : h('div', { class: 'cover-blank playlist-blank' }, icon('playlist'))),
+        h('div', null,
+          h('p', { class: 'by', text: 'Playlist' }),
+          h('h1', { text: pl.name }),
+          h('ul', { class: 'facts' }, facts.map((f) => h('li', { text: f }))),
+          h('div', { class: 'actions' },
+            tracks.length ? libraryActions(ids) : null,
+            button('Umbenennen', rename, { iconName: 'edit' }),
+            button('Löschen', remove, { danger: true, iconName: 'remove' })))),
+      tracks.length
+        ? h('section', { class: 'section' }, trackTable(tracks, { play: (i) => playQueue(ids, i), ops: rowOps, menu: rowMenu }))
+        : empty('Diese Playlist ist leer. Füge Titel über das Plus-Symbol (auf dem Handy über „…“) bei einem Titel oder aus der Warteschlange hinzu.'),
+    ];
+  }
+
   function libraryActions(ids) {
     return [
       button('Abspielen', () => playQueue(ids, 0), { primary: true, iconName: 'play' }),
-      button('Zufällig', () => playQueue(shuffle(ids), 0), { iconName: 'shuffle' }),
+      button('Zufällig', () => shufflePlay(ids), { iconName: 'shuffle' }),
       button('Anhängen', () => enqueue(ids), { iconName: 'queue' }),
     ];
   }
@@ -834,7 +1213,7 @@
     return [
       head('Titel', plural(data.total, 'Titel', 'Titel'),
         button('Seite abspielen', () => playQueue(ids, 0), { primary: true, iconName: 'play' }),
-        button('Zufällig', () => playQueue(shuffle(ids), 0), { iconName: 'shuffle' })),
+        button('Zufällig', () => shufflePlay(ids), { iconName: 'shuffle' })),
       trackTable(data.items, { play: (i) => playQueue(ids, i), numbers: 'index' }),
       pager,
     ];
@@ -872,12 +1251,15 @@
       const current = P.queue[P.index];
       P.queue = P.queue.filter((id) => !gone.has(id));
       P.index = Math.max(0, P.queue.indexOf(current));
+      P.order = null;
       save();
     }
     const list = P.queue.map((id) => cache.get(id)).filter(Boolean);
     const total = list.reduce((sum, t) => sum + (t.duration_ms || 0), 0);
     return [
       head('Warteschlange', `${plural(list.length, 'Titel', 'Titel')}, ${fmtLong(total)}. Wiedergabe über ${where}.`,
+        ...modeButtons(),
+        button('Zur Playlist', () => pickPlaylist(P.queue.slice()), { iconName: 'plus' }),
         button(isServer() ? 'Stoppen' : 'Leeren', clearQueue, { danger: true })),
       trackTable(list, { play: playAt, queue: true }),
     ];
@@ -1363,6 +1745,7 @@
   const ROUTES = {
     alben: viewAlbums, album: viewAlbum, interpreten: viewArtists, interpret: viewArtist, titel: viewTracks, ordner: viewFolders,
     suche: viewSearch, warteschlange: viewQueue, downloads: viewDownloads, verwaltung: viewAdmin,
+    favoriten: viewFavorites, playlists: viewPlaylists, playlist: viewPlaylist,
   };
   let routeToken = 0;
   let currentRoute = '';
@@ -1376,7 +1759,7 @@
   }
 
   /* Bibliothek live nachladen, sobald der Server neue, geänderte oder gelöschte Musik erkannt hat */
-  const LIBRARY_VIEWS = new Set(['ordner', 'alben', 'album', 'interpreten', 'interpret', 'titel']);
+  const LIBRARY_VIEWS = new Set(['ordner', 'alben', 'album', 'interpreten', 'interpret', 'titel', 'favoriten', 'playlists', 'playlist']);
   let libraryChanged;
   async function watchLibrary() {
     if ($('#shell').hidden || document.hidden) return;
@@ -1485,7 +1868,7 @@
       if (P.target === 'browser' && P.queue.length) {
         try {
           const gone = await ensureTracks([P.queue[P.index]]);
-          if (gone.size) { P.queue.splice(P.index, 1); P.index = Math.min(P.index, P.queue.length - 1); P.position = 0; }
+          if (gone.size) { P.order = orderRemove(P.order, P.index); P.queue.splice(P.index, 1); P.index = Math.min(P.index, P.queue.length - 1); P.position = 0; }
         } catch { /* später erneut */ }
       }
       setupPlayer();
