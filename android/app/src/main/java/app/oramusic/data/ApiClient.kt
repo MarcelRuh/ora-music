@@ -98,14 +98,50 @@ class ApiClient(
 
     // ---------- Server-Lautsprecher ----------
     suspend fun player(): PlayerState = get("/api/player")
-    suspend fun serverPlay(ids: List<String>, start: Int, posMs: Long = 0): PlayerState =
-        post("/api/player/play", PlayRequest(ids, start, posMs))
+    suspend fun serverPlay(ids: List<String>, start: Int, posMs: Long = 0, keepOrder: Boolean = false): PlayerState =
+        post("/api/player/play", PlayRequest(ids, start, posMs, keepOrder))
+    /** Zufall und/oder Wiederholen (off, all, one) setzen. */
+    suspend fun serverMode(shuffle: Boolean? = null, repeat: String? = null): PlayerState =
+        post("/api/player/mode", ModeRequest(shuffle, repeat))
     /** pause, resume, toggle, next, previous, stop – liefert den tatsaechlichen Zustand. */
     suspend fun serverCommand(cmd: String): PlayerState = postNoBody("/api/player/$cmd")
     suspend fun serverSeek(posMs: Long): PlayerState = post("/api/player/seek", SeekRequest(posMs))
     suspend fun serverVolume(v: Int): PlayerState = post("/api/player/volume", VolumeRequest(v))
 
+    // ---------- Favoriten / Playlists ----------
+    suspend fun favorites(): List<Track> = get<Items<Track>>("/api/favorites").items
+    suspend fun setFavorite(id: String, on: Boolean) {
+        val req = request("/api/favorites/${seg(id)}", null, true)
+        execute((if (on) req.put(EMPTY) else req.delete()).build())
+    }
+    suspend fun playlists(): List<Playlist> = get<Items<Playlist>>("/api/playlists").items
+    suspend fun playlist(id: String): PlaylistDetail = get("/api/playlists/${seg(id)}")
+    suspend fun createPlaylist(name: String, ids: List<String> = emptyList()): Playlist =
+        post("/api/playlists", PlaylistCreate(name, ids))
+    suspend fun renamePlaylist(id: String, name: String) {
+        send("/api/playlists/${seg(id)}", "PATCH", PlaylistRename(name))
+    }
+    suspend fun deletePlaylist(id: String) {
+        execute(request("/api/playlists/${seg(id)}", null, true).delete().build())
+    }
+    suspend fun addToPlaylist(id: String, ids: List<String>) {
+        postUnit("/api/playlists/${seg(id)}/tracks", TrackIdsRequest(ids))
+    }
+    suspend fun removeFromPlaylist(id: String, position: Int) {
+        execute(request("/api/playlists/${seg(id)}/tracks/$position", null, true).delete().build())
+    }
+    suspend fun movePlaylistTrack(id: String, from: Int, to: Int) {
+        postUnit("/api/playlists/${seg(id)}/move", MoveRequest(from, to))
+    }
+
     // ---------- intern ----------
+    private fun seg(id: String): String = java.net.URLEncoder.encode(id, "UTF-8")
+
+    private suspend inline fun <reified B> send(path: String, method: String, payload: B) {
+        val rb = json.encodeToString(payload).toRequestBody(jsonType)
+        execute(request(path, null, true).method(method, rb).build())
+    }
+
     private suspend inline fun <reified T> get(path: String, base: String? = null, auth: Boolean = true): T {
         val body = execute(request(path, base, auth).get().build())
         return json.decodeFromString(body)

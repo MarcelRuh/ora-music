@@ -40,6 +40,10 @@ data class Track(
     val format: String? = null,
     @SerialName("cover_url") val coverUrl: String? = null,
     @SerialName("stream_url") val streamUrl: String? = null,
+    /** Als Favorit markiert (Herz). */
+    val favorite: Boolean = false,
+    /** Nur in Playlists: Position des Eintrags (0-basiert, fuer Entfernen/Verschieben). */
+    val position: Int? = null,
 )
 
 @Serializable
@@ -103,6 +107,9 @@ data class PlayerState(
     val queue: List<String> = emptyList(),
     val index: Int? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
+    val shuffle: Boolean = false,
+    /** off, all oder one */
+    val repeat: String = "off",
 ) {
     val isPlaying: Boolean get() = state == "playing"
 }
@@ -112,6 +119,39 @@ data class PlayRequest(
     @SerialName("track_ids") val trackIds: List<String>,
     @SerialName("start_index") val startIndex: Int = 0,
     @SerialName("position_ms") val positionMs: Long = 0,
+    /** true = Reihenfolge exakt uebernehmen, auch wenn Zufall aktiv ist. */
+    @SerialName("keep_order") val keepOrder: Boolean = false,
+)
+
+/** Zufall/Wiederholen des Server-Players; null-Felder werden nicht gesendet. */
+@Serializable
+data class ModeRequest(val shuffle: Boolean? = null, val repeat: String? = null)
+
+@Serializable
+data class Playlist(
+    val id: String,
+    val name: String,
+    @SerialName("track_count") val trackCount: Int = 0,
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+)
+
+@Serializable
+data class PlaylistDetail(val playlist: Playlist, val tracks: List<Track> = emptyList())
+
+@Serializable
+data class PlaylistCreate(val name: String, @SerialName("track_ids") val trackIds: List<String> = emptyList())
+
+@Serializable
+data class PlaylistRename(val name: String)
+
+@Serializable
+data class TrackIdsRequest(@SerialName("track_ids") val trackIds: List<String>)
+
+@Serializable
+data class MoveRequest(
+    @SerialName("from_position") val fromPosition: Int,
+    @SerialName("to_position") val toPosition: Int,
 )
 
 @Serializable

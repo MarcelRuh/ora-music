@@ -110,10 +110,31 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.LocalContentColor
+import app.oramusic.data.Playlist
 
 enum class Tab(val label: String, val icon: ImageVector) {
     FOLDERS("Ordner", Icons.Filled.Folder),
     ALBUMS("Alben", Icons.Filled.Album),
+    LISTS("Listen", Icons.AutoMirrored.Filled.QueueMusic),
     SEARCH("Suche", Icons.Filled.Search),
     PLAYER("Player", Icons.Filled.MusicNote),
 }
@@ -190,12 +211,24 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
     var openAlbum by rememberSaveable { mutableStateOf<String?>(null) }
     // Startansicht: die Ordnerstruktur des Musikordners (z. B. "Remix1" mit seinen Liedern)
     var folderPath by rememberSaveable { mutableStateOf("") }
+    // Reiter "Listen": null = Uebersicht, FAVORITES_KEY = Favoriten, sonst Playlist-ID
+    var openList by rememberSaveable { mutableStateOf<String?>(null) }
     val connError by vm.connectionError.collectAsState()
+    val playlistDetail by vm.playlistDetail.collectAsState()
+    val message by vm.message.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(message) {
+        val m = message ?: return@LaunchedEffect
+        snackbar.showSnackbar(m)
+        vm.clearMessage()
+    }
     val inFolder = tab == Tab.FOLDERS && folderPath.isNotEmpty()
     val inAlbum = tab == Tab.ALBUMS && openAlbum != null
-    val canGoBack = inAlbum || inFolder
+    val inList = tab == Tab.LISTS && openList != null
+    val canGoBack = inAlbum || inFolder || inList
     val goBack = {
         if (inAlbum) openAlbum = null
+        else if (inList) openList = null
         else folderPath = BrowseIds.parentPath(folderPath)
     }
     BackHandler(enabled = canGoBack) { goBack() }
@@ -208,6 +241,8 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                         when {
                             inAlbum -> "Album"
                             inFolder -> folderPath.substringAfterLast('/')
+                            inList && openList == FAVORITES_KEY -> "Favoriten"
+                            inList -> playlistDetail?.playlist?.takeIf { it.id == openList }?.name ?: "Playlist"
                             else -> tab.label
                         },
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -224,6 +259,7 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                 },
             )
         },
+        snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Column {
                 if (tab != Tab.PLAYER) MiniPlayer(vm) { onTab(Tab.PLAYER) }
@@ -244,6 +280,11 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
             when (tab) {
                 Tab.FOLDERS -> FolderScreen(vm, folderPath) { folderPath = it }
                 Tab.ALBUMS -> if (openAlbum != null) AlbumScreen(vm, openAlbum!!) else LibraryScreen(vm) { openAlbum = it }
+                Tab.LISTS -> when (val l = openList) {
+                    null -> ListsScreen(vm) { openList = it }
+                    FAVORITES_KEY -> FavoritesScreen(vm)
+                    else -> PlaylistScreen(vm, l) { openList = null }
+                }
                 Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; onTab(Tab.ALBUMS) }
                 Tab.PLAYER -> PlayerScreen(vm)
             }
@@ -367,7 +408,7 @@ fun FolderScreen(vm: MainViewModel, path: String, onFolder: (String) -> Unit) {
         if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item { SectionTitle("Ordner") }
         items(d.folders, key = { "f:" + it.path }) { f -> FolderRow(vm, f) { onFolder(f.path) } }
         if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item { SectionTitle("Titel") }
-        itemsIndexed(d.tracks, key = { _, t -> t.id }) { i, t -> TrackRow(t, showAlbum = true) { vm.playTracks(d.tracks, i) } }
+        itemsIndexed(d.tracks, key = { _, t -> t.id }) { i, t -> TrackRow(vm, t, showAlbum = true) { vm.playTracks(d.tracks, i) } }
     }
 }
 
@@ -462,21 +503,279 @@ fun AlbumScreen(vm: MainViewModel, albumId: String) {
                 }
             }
         }
-        itemsIndexed(d.tracks, key = { _, t -> t.id }) { i, t -> TrackRow(t, showAlbum = false) { vm.playTracks(d.tracks, i) } }
+        itemsIndexed(d.tracks, key = { _, t -> t.id }) { i, t -> TrackRow(vm, t, showAlbum = false) { vm.playTracks(d.tracks, i) } }
+    }
+}
+
+/** Eintrag im Titel-Menue (drei Punkte). */
+data class TrackAction(val label: String, val icon: ImageVector, val enabled: Boolean = true, val run: () -> Unit)
+
+/**
+ * Titelzeile mit Herz (Favorit) und Menue "Zur Playlist hinzufuegen".
+ * [actions] ergaenzt das Menue (z. B. in Playlists: verschieben, entfernen).
+ */
+@Composable
+fun TrackRow(
+    vm: MainViewModel,
+    t: Track,
+    showAlbum: Boolean,
+    leading: String? = t.trackNo?.toString(),
+    actions: List<TrackAction> = emptyList(),
+    onClick: () -> Unit,
+) {
+    val favs by vm.favoriteIds.collectAsState()
+    val fav = t.id in favs
+    var menu by remember { mutableStateOf(false) }
+    var addDialog by remember { mutableStateOf(false) }
+    ListItem(
+        headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            Text(listOfNotNull(t.artist, if (showAlbum) t.album else null, formatMs(t.durationMs ?: 0)).joinToString(" · "),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        leadingContent = { Text(leading ?: "–", Modifier.width(28.dp)) },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ vm.toggleFavorite(t.id) }) {
+                    Icon(
+                        if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        if (fav) "Aus Favoriten entfernen" else "Zu Favoriten",
+                        tint = if (fav) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    )
+                }
+                Box {
+                    IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Weitere Aktionen") }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Zur Playlist hinzufuegen") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                            onClick = { menu = false; addDialog = true },
+                        )
+                        actions.forEach { a ->
+                            DropdownMenuItem(
+                                text = { Text(a.label) }, enabled = a.enabled,
+                                leadingIcon = { Icon(a.icon, null) },
+                                onClick = { menu = false; a.run() },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+    if (addDialog) AddToPlaylistDialog(vm, listOf(t.id)) { addDialog = false }
+}
+
+/** Auswahl: bestehende Playlist oder neue Playlist mit diesen Titeln anlegen. */
+@Composable
+fun AddToPlaylistDialog(vm: MainViewModel, ids: List<String>, onDismiss: () -> Unit) {
+    LaunchedEffect(Unit) { vm.loadLists() }
+    val lists by vm.playlists.collectAsState()
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Zur Playlist hinzufuegen") },
+        text = {
+            Column {
+                LazyColumn(Modifier.fillMaxWidth().height(if (lists.isEmpty()) 0.dp else 220.dp)) {
+                    items(lists, key = { it.id }) { pl ->
+                        ListItem(
+                            headlineContent = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text(countLabel(pl.trackCount)) },
+                            leadingContent = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                            modifier = Modifier.clickable { vm.addToPlaylist(pl.id, ids); onDismiss() },
+                        )
+                    }
+                }
+                if (lists.isEmpty()) Text("Noch keine Playlists – gleich eine anlegen:", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    name, { name = it.take(100) }, label = { Text("Neue Playlist") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (name.isNotBlank()) { vm.createPlaylist(name, ids); onDismiss() }
+                    }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton({ vm.createPlaylist(name, ids); onDismiss() }, enabled = name.isNotBlank()) { Text("Anlegen") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
+    )
+}
+
+/** Einfacher Namensdialog (neue Playlist / umbenennen). */
+@Composable
+fun NameDialog(title: String, initial: String, confirm: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var name by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                name, { name = it.take(100) }, label = { Text("Name") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (name.isNotBlank()) { onConfirm(name); onDismiss() } }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { TextButton({ onConfirm(name); onDismiss() }, enabled = name.isNotBlank()) { Text(confirm) } },
+        dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
+    )
+}
+
+fun countLabel(n: Int) = if (n == 1) "1 Titel" else "$n Titel"
+
+// ======================= Listen (Favoriten & Playlists) =======================
+
+const val FAVORITES_KEY = "favorites"
+
+@Composable
+fun ListsScreen(vm: MainViewModel, onOpen: (String) -> Unit) {
+    LaunchedEffect(Unit) { vm.loadLists() }
+    val favs by vm.favorites.collectAsState()
+    val lists by vm.playlists.collectAsState()
+    var create by remember { mutableStateOf(false) }
+    LazyColumn {
+        item {
+            ListItem(
+                headlineContent = { Text("Favoriten", fontWeight = FontWeight.SemiBold) },
+                supportingContent = { Text(countLabel(favs.size)) },
+                leadingContent = {
+                    Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Favorite, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                },
+                trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                modifier = Modifier.clickable { onOpen(FAVORITES_KEY) },
+            )
+        }
+        item {
+            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { SectionTitle("Playlists") }
+                TextButton({ create = true }, Modifier.padding(top = 8.dp)) {
+                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("Neue Playlist", Modifier.padding(start = 4.dp))
+                }
+            }
+        }
+        if (lists.isEmpty()) item {
+            Text("Noch keine Playlists. Lege eine an oder tippe bei einem Titel auf ⋮ → \"Zur Playlist hinzufuegen\".",
+                Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(lists, key = { it.id }) { pl -> PlaylistRow(vm, pl) { onOpen(pl.id) } }
+    }
+    if (create) NameDialog("Neue Playlist", "", "Anlegen", { create = false }) { vm.createPlaylist(it) }
+}
+
+@Composable
+fun PlaylistRow(vm: MainViewModel, pl: Playlist, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
+        supportingContent = {
+            Text(listOfNotNull(countLabel(pl.trackCount), pl.durationMs?.takeIf { it > 0 }?.let { formatMs(it) }).joinToString(" · "))
+        },
+        leadingContent = {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                vm.cover(pl.coverUrl)?.let {
+                    AsyncImage(it, null, vm.imageLoader, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                }
+            }
+        },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+@Composable
+fun FavoritesScreen(vm: MainViewModel) {
+    LaunchedEffect(Unit) { vm.loadLists() }
+    val favs by vm.favorites.collectAsState()
+    if (favs.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Noch keine Favoriten.\nTippe bei einem Titel auf das Herz.", Modifier.padding(32.dp))
+        }
+        return
+    }
+    LazyColumn {
+        item {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(countLabel(favs.size), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button({ vm.playTracks(favs, 0) }) { Icon(Icons.Filled.PlayArrow, null); Text("Abspielen") }
+            }
+        }
+        itemsIndexed(favs, key = { _, t -> t.id }) { i, t ->
+            TrackRow(vm, t, showAlbum = true, leading = "${i + 1}") { vm.playTracks(favs, i) }
+        }
     }
 }
 
 @Composable
-fun TrackRow(t: Track, showAlbum: Boolean, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = {
-            Text(listOfNotNull(t.artist, if (showAlbum) t.album else null).joinToString(" · "),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        },
-        leadingContent = { Text(t.trackNo?.toString() ?: "–", Modifier.width(28.dp)) },
-        trailingContent = { Text(formatMs(t.durationMs ?: 0)) },
-        modifier = Modifier.clickable(onClick = onClick),
+fun PlaylistScreen(vm: MainViewModel, id: String, onClosed: () -> Unit) {
+    LaunchedEffect(id) { vm.openPlaylist(id) }
+    val detail by vm.playlistDetail.collectAsState()
+    val error by vm.playlistError.collectAsState()
+    val connError by vm.connectionError.collectAsState()
+    var rename by remember { mutableStateOf(false) }
+    var delete by remember { mutableStateOf(false) }
+    val d = detail
+    if (d == null || d.playlist.id != id) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            when {
+                error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(error ?: "", Modifier.padding(16.dp))
+                    TextButton(onClosed) { Text("Zur Uebersicht") }
+                }
+                connError != null -> TextButton({ vm.openPlaylist(id) }) { Text("Erneut laden") }
+                else -> CircularProgressIndicator()
+            }
+        }
+        return
+    }
+    LazyColumn {
+        item {
+            Column(Modifier.padding(16.dp)) {
+                Text(d.playlist.name, style = MaterialTheme.typography.titleLarge)
+                Text(countLabel(d.tracks.size), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Button({ vm.playTracks(d.tracks, 0) }, enabled = d.tracks.isNotEmpty()) {
+                        Icon(Icons.Filled.PlayArrow, null); Text("Abspielen")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton({ rename = true }) { Icon(Icons.Filled.Edit, "Umbenennen") }
+                    IconButton({ delete = true }) { Icon(Icons.Filled.Delete, "Playlist loeschen") }
+                }
+            }
+        }
+        if (d.tracks.isEmpty()) item {
+            Text("Diese Playlist ist leer. Tippe bei einem Titel auf ⋮ → \"Zur Playlist hinzufuegen\".",
+                Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        itemsIndexed(d.tracks, key = { i, t -> "${t.position ?: i}:${t.id}" }) { i, t ->
+            val pos = t.position ?: i
+            TrackRow(
+                vm, t, showAlbum = true, leading = "${i + 1}",
+                actions = listOf(
+                    TrackAction("Nach oben", Icons.Filled.ArrowUpward, enabled = i > 0) { vm.movePlaylistTrack(id, pos, pos - 1) },
+                    TrackAction("Nach unten", Icons.Filled.ArrowDownward, enabled = i < d.tracks.lastIndex) { vm.movePlaylistTrack(id, pos, pos + 1) },
+                    TrackAction("Aus Playlist entfernen", Icons.Filled.Close) { vm.removeFromPlaylist(id, pos) },
+                ),
+            ) { vm.playTracks(d.tracks, i) }
+        }
+    }
+    if (rename) NameDialog("Playlist umbenennen", d.playlist.name, "Speichern", { rename = false }) { vm.renamePlaylist(id, it) }
+    if (delete) AlertDialog(
+        onDismissRequest = { delete = false },
+        title = { Text("Playlist loeschen?") },
+        text = { Text("\"${d.playlist.name}\" wird geloescht. Die Musikdateien bleiben erhalten.") },
+        confirmButton = { TextButton({ delete = false; vm.deletePlaylist(id); onClosed() }) { Text("Loeschen") } },
+        dismissButton = { TextButton({ delete = false }) { Text("Abbrechen") } },
     )
 }
 
@@ -507,7 +806,7 @@ fun SearchScreen(vm: MainViewModel, onAlbum: (String) -> Unit) {
             }
             if (r != null && r.tracks.isNotEmpty()) {
                 item { SectionTitle("Titel") }
-                itemsIndexed(r.tracks, key = { _, t -> "t" + t.id }) { i, t -> TrackRow(t, showAlbum = true) { vm.playTracks(r.tracks, i) } }
+                itemsIndexed(r.tracks, key = { _, t -> "t" + t.id }) { i, t -> TrackRow(vm, t, showAlbum = true) { vm.playTracks(r.tracks, i) } }
             }
             if (r != null && r.albums.isEmpty() && r.tracks.isEmpty()) item { Text("Nichts gefunden.", Modifier.padding(16.dp)) }
         }
@@ -567,8 +866,25 @@ fun PlayerScreen(vm: MainViewModel) {
         Spacer(Modifier.height(12.dp))
         Cover(vm, np.coverUrl, Modifier.fillMaxWidth(0.8f).aspectRatio(1f))
         Spacer(Modifier.height(16.dp))
-        Text(np.title ?: "Nichts ausgewaehlt", style = MaterialTheme.typography.titleLarge, maxLines = 2)
-        Text(listOfNotNull(np.artist, np.album).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+        val favs by vm.favoriteIds.collectAsState()
+        val trackId = np.trackId
+        val fav = trackId != null && trackId in favs
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.size(48.dp))
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(np.title ?: "Nichts ausgewaehlt", style = MaterialTheme.typography.titleLarge, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(np.artist, np.album).joinToString(" · "), style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton({ trackId?.let { vm.toggleFavorite(it) } }, enabled = trackId != null) {
+                Icon(
+                    if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    if (fav) "Aus Favoriten entfernen" else "Zu Favoriten",
+                    tint = if (fav) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                )
+            }
+        }
 
         val error = np.error
         if (error != null) {
@@ -600,14 +916,36 @@ fun PlayerScreen(vm: MainViewModel) {
             Text(formatMs(np.durationMs), style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        val active = MaterialTheme.colorScheme.primary
+        val inactive = MaterialTheme.colorScheme.onSurfaceVariant
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            IconButton({ vm.toggleShuffle() }) {
+                Icon(Icons.Filled.Shuffle, if (np.shuffle) "Zufall aus" else "Zufall an",
+                    tint = if (np.shuffle) active else inactive)
+            }
             IconButton({ vm.previous() }, Modifier.size(56.dp)) { Icon(Icons.Filled.SkipPrevious, "Vorheriger Titel", Modifier.size(36.dp)) }
-            FilledIconButton({ vm.togglePlay() }, Modifier.size(80.dp), colors = IconButtonDefaults.filledIconButtonColors()) {
+            FilledIconButton({ vm.togglePlay() }, Modifier.size(76.dp), colors = IconButtonDefaults.filledIconButtonColors()) {
                 if (np.isBuffering) CircularProgressIndicator(Modifier.size(32.dp), color = MaterialTheme.colorScheme.onPrimary)
                 else Icon(if (np.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     if (np.isPlaying) "Pause" else "Abspielen", Modifier.size(44.dp))
             }
             IconButton({ vm.next() }, Modifier.size(56.dp)) { Icon(Icons.Filled.SkipNext, "Naechster Titel", Modifier.size(36.dp)) }
+            IconButton({ vm.cycleRepeat() }) {
+                Icon(
+                    if (np.repeat == "one") Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                    when (np.repeat) { "all" -> "Alle wiederholen (an)"; "one" -> "Titel wiederholen (an)"; else -> "Wiederholen aus" },
+                    tint = if (np.repeat != "off") active else inactive,
+                )
+            }
+        }
+        if (np.shuffle || np.repeat != "off") {
+            Text(
+                listOfNotNull(
+                    "Zufall".takeIf { np.shuffle },
+                    when (np.repeat) { "all" -> "Alle wiederholen"; "one" -> "Titel wiederholen"; else -> null },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall, color = active, modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }

@@ -14,9 +14,13 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
 import app.oramusic.MainActivity
 import app.oramusic.OraApp
 import app.oramusic.data.ApiClient
@@ -77,6 +81,9 @@ class PlaybackService : MediaLibraryService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) saveResume()
             }
+            // Zufall/Wiederholen geaendert (App, Auto oder Benachrichtigung): Knoepfe aktualisieren
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = refreshModeButtons()
+            override fun onRepeatModeChanged(repeatMode: Int) = refreshModeButtons()
         })
 
         val open = PendingIntent.getActivity(
@@ -105,6 +112,33 @@ class PlaybackService : MediaLibraryService() {
         }
         session = null
         super.onDestroy()
+    }
+
+    private val shuffleCommand = SessionCommand(CMD_SHUFFLE, Bundle.EMPTY)
+    private val repeatCommand = SessionCommand(CMD_REPEAT, Bundle.EMPTY)
+
+    /** Zusatzknoepfe fuer Android Auto und Benachrichtigung: Zufall und Wiederholen. */
+    private fun modeButtons(): List<CommandButton> {
+        val shuffle = player.shuffleModeEnabled
+        val (repeatIcon, repeatName) = when (player.repeatMode) {
+            Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL to "Alle wiederholen"
+            Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE to "Titel wiederholen"
+            else -> CommandButton.ICON_REPEAT_OFF to "Wiederholen aus"
+        }
+        return listOf(
+            CommandButton.Builder(if (shuffle) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF)
+                .setDisplayName(if (shuffle) "Zufall an" else "Zufall aus")
+                .setSessionCommand(shuffleCommand)
+                .build(),
+            CommandButton.Builder(repeatIcon)
+                .setDisplayName(repeatName)
+                .setSessionCommand(repeatCommand)
+                .build(),
+        )
+    }
+
+    private fun refreshModeButtons() {
+        session?.setMediaButtonPreferences(modeButtons())
     }
 
     private fun saveResume() {
@@ -147,7 +181,34 @@ class PlaybackService : MediaLibraryService() {
                 session.isMediaNotificationController(controller) ||
                 session.isAutoCompanionController(controller) ||
                 session.isAutomotiveController(controller)
-            return if (allowed) super.onConnect(session, controller) else MediaSession.ConnectionResult.reject()
+            if (!allowed) return MediaSession.ConnectionResult.reject()
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                .add(shuffleCommand)
+                .add(repeatCommand)
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .setMediaButtonPreferences(modeButtons())
+                .build()
+        }
+
+        /** Zufall an/aus und Wiederholen (aus -> alle -> Titel -> aus) aus Auto/Benachrichtigung. */
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                CMD_SHUFFLE -> player.shuffleModeEnabled = !player.shuffleModeEnabled
+                CMD_REPEAT -> player.repeatMode = when (player.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+                else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
         override fun onGetLibraryRoot(
@@ -191,9 +252,22 @@ class PlaybackService : MediaLibraryService() {
                     parentId == BrowseIds.ROOT -> listOf(
                         folderItem(BrowseIds.FOLDERS, "Ordner", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listStyle = true),
                         folderItem(BrowseIds.ALBUMS, "Alben", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
+                        // Auto zeigt hoechstens 4 Reiter: Favoriten liegen deshalb unter "Playlists"
+                        folderItem(BrowseIds.PLAYLISTS, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, listStyle = true),
                         folderItem(BrowseIds.TRACKS, "Alle Titel", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
                     )
                     parentId == BrowseIds.ALBUMS -> api.albums().map { it.toMediaItem(b) }
+                    parentId == BrowseIds.PLAYLISTS ->
+                        listOf(folderItem(BrowseIds.FAVORITES, "Favoriten", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true)) +
+                            api.playlists().map { it.toMediaItem(b) }
+                    parentId == BrowseIds.FAVORITES -> api.favorites()
+                        .also { if (it.isNotEmpty()) lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                    BrowseIds.isPlaylist(parentId) -> {
+                        val id = BrowseIds.playlistId(parentId)
+                            ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                        api.playlist(id).tracks
+                            .also { if (it.isNotEmpty()) lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                    }
                     BrowseIds.isAlbum(parentId) -> api.album(parentId).tracks
                         .also { lastBrowsed = it }.map { it.toSafeMediaItem(b) }
                     BrowseIds.isFolder(parentId) -> {
@@ -241,6 +315,17 @@ class PlaybackService : MediaLibraryService() {
                 when {
                     BrowseIds.isValidTrackId(mediaId) -> LibraryResult.ofItem(api.track(mediaId).toSafeMediaItem(b), null)
                     BrowseIds.isAlbum(mediaId) -> LibraryResult.ofItem(api.album(mediaId).album.toMediaItem(b), null)
+                    mediaId == BrowseIds.PLAYLISTS -> LibraryResult.ofItem(
+                        folderItem(mediaId, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, listStyle = true), null,
+                    )
+                    mediaId == BrowseIds.FAVORITES -> LibraryResult.ofItem(
+                        folderItem(mediaId, "Favoriten", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true), null,
+                    )
+                    BrowseIds.isPlaylist(mediaId) -> {
+                        val id = BrowseIds.playlistId(mediaId)
+                            ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                        LibraryResult.ofItem(api.playlist(id).playlist.toMediaItem(b), null)
+                    }
                     BrowseIds.isFolder(mediaId) -> {
                         val path = BrowseIds.folderPath(mediaId)
                             ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
@@ -391,5 +476,7 @@ class PlaybackService : MediaLibraryService() {
     private companion object {
         const val MAX_ALL = 2000
         const val MAX_RESUME = 300
+        const val CMD_SHUFFLE = "app.oramusic.SHUFFLE"
+        const val CMD_REPEAT = "app.oramusic.REPEAT"
     }
 }

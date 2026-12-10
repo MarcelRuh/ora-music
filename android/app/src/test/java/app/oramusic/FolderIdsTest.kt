@@ -28,4 +28,15 @@ class FolderIdsTest {
         assertEquals("Remix1", BrowseIds.parentPath("Remix1/Extended"))
         assertEquals("", BrowseIds.parentPath("Remix1"))
     }
+
+    @Test fun playlistIds() {
+        val id = BrowseIds.playlistNodeId("p_0123456789abcdef")
+        assertTrue(BrowseIds.isPlaylist(id))
+        assertEquals("p_0123456789abcdef", BrowseIds.playlistId(id))
+        assertFalse(BrowseIds.isFolder(id))
+        // Nur echte Playlist-IDs des Servers werden akzeptiert
+        assertNull(BrowseIds.playlistId("playlist:../x"))
+        assertNull(BrowseIds.playlistId("p_0123456789abcdef"))
+        assertNull(BrowseIds.playlistId(BrowseIds.FAVORITES))
+    }
 }

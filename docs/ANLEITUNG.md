@@ -116,7 +116,7 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 ## 6. Android-App und Android Auto
 
 **Installation**
-- Debug-APK `app-debug.apk` installieren (Paket `app.oramusic.debug`, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben.
+- Debug-APK `ORA-Music-1.1.0.apk` installieren (Paket `app.oramusic.debug`, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Eine neuere APK einfach über die alte installieren, Anmeldung und Einstellungen bleiben erhalten.
 
 **Anmeldung**
 - Server-Adresse, Benutzername und Passwort eingeben.
@@ -131,9 +131,18 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 - Media3/ExoPlayer mit MediaLibraryService: Benachrichtigung, Sperrbildschirm, Bluetooth- und Lenkradtasten.
 - Bei einem Anruf oder einer Navigationsansage pausiert die App bzw. wird leiser (Audiofokus).
 - Bricht die Verbindung ab, erscheint ein Hinweis mit **„Fortsetzen“**. Die Wiedergabe geht dann an derselben Stelle weiter.
+- Im Player gibt es links **Zufall** (an/aus) und rechts **Wiederholen** (aus → alle Titel → aktueller Titel, Symbol mit „1“). Aktive Knöpfe sind farbig, darunter steht der Modus.
+
+**Favoriten und Playlists**
+- Das **Herz** bei jedem Titel (und im Player neben dem Titel) macht ihn zum Favoriten bzw. nimmt ihn wieder heraus.
+- Über **⋮ → „Zur Playlist hinzufügen“** kommt ein Titel in eine vorhandene oder neue Playlist.
+- Der Tab **Listen** zeigt oben *Favoriten*, darunter die eigenen Playlists und „Neue Playlist“. In einer Playlist: **Abspielen**, umbenennen, löschen (mit Rückfrage) und pro Titel über ⋮ *Nach oben*, *Nach unten*, *Aus Playlist entfernen*.
+- Favoriten und Playlists liegen auf dem Server und sind damit in App, Web-Player und Android Auto gleich.
 
 **Android Auto**
 - Die App erscheint als Medien-App. Navigation: *Ordner* → z. B. *Remix1* → Titel oder *Alben* → Album → Titel. Tippt man einen Titel an, kommt das ganze Album bzw. der ganze Ordner ab diesem Titel in die Warteschlange; per Lenkrad überspringen.
+- Der Tab **Playlists** enthält zuerst *Favoriten*, danach die eigenen Playlists. Ein angetippter Titel startet die ganze Liste ab dieser Stelle.
+- In der Wiedergabe-Ansicht gibt es Knöpfe für **Zufall** und **Wiederholen** (aus → alle → Titel). Je nach Fahrzeug liegen sie direkt neben den Tasten oder im Überlauf-Menü (⋯).
 - Angemeldet wird nur am Handy.
 - Sideload-Apps zeigt Android Auto erst, wenn in der Android-Auto-App die **Entwickleroptionen** aktiv sind (Version 10× antippen) und dort **„Unbekannte Quellen“** eingeschaltet ist.
 
@@ -153,6 +162,9 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 3. **Web-Player:** Alben, Ordner, Interpreten, Titel und Suche. Unter **Ordner** sieht man die lokale Musik wie im Dateisystem (z. B. *Remix1* mit seinen Liedern), mit Pfadleiste, „Ordner abspielen“ und Unterordnern. Unten rechts wählt man das Ziel:
    - **Dieser Browser** – der Titel wird in den Browser gestreamt (Vorspulen, Lautstärke, Warteschlange). Nach dem Neuladen geht es an derselben Stelle weiter.
    - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
+   - **Zufall** und **Wiederholen** (aus → alle Titel → aktueller Titel) in der Player-Leiste und in der Warteschlange. Sie gelten für beide Ziele: im Browser und beim Server-Lautsprecher.
+   - **Favoriten:** Herz bei jedem Titel; die Liste steht unter *Favoriten* (auf dem Handy unter *Playlists* ganz oben).
+   - **Playlists:** Titel über das Plus-Symbol (auf dem Handy über „…“) oder die ganze Warteschlange über **„Zur Playlist“** hinzufügen. In der Playlist umbenennen, löschen, Titel nach oben/unten schieben oder entfernen.
    - Tastatur: Leertaste = Play/Pause.
 4. **Ordneransicht:** Startseite des Web-Players. Die Pfadleiste („Musik › Remix1 › …“) führt zurück nach oben, Unterordner erscheinen als Kacheln (mit dem Cover des ersten Titels, sonst mit Ordnersymbol), darunter die Titel. **Ordner abspielen** spielt alle Titel direkt in diesem Ordner; ein angeklickter Titel startet den Ordner ab dieser Stelle.
 5. **Downloads:** YouTube-Videos und Playlists direkt in einen Ordner laden – siehe Abschnitt 9.

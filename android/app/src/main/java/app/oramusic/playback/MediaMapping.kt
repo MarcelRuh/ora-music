@@ -6,6 +6,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import app.oramusic.data.Album
 import app.oramusic.data.Folder
+import app.oramusic.data.Playlist
 import app.oramusic.data.ServerUrl
 import app.oramusic.data.Track
 
@@ -16,10 +17,14 @@ object BrowseIds {
     const val TRACKS = "tracks"
     const val FOLDERS = "folders"
     const val FOLDER_PREFIX = "folder:"
+    const val FAVORITES = "favorites"
+    const val PLAYLISTS = "playlists"
+    const val PLAYLIST_PREFIX = "playlist:"
     const val LOGIN_HINT = "login_hint"
     const val EXTRA_ALBUM_ID = "ora.album_id"
 
     private val TRACK_ID = Regex("^t_[0-9a-f]{64}$")
+    private val PLAYLIST_ID = Regex("^p_[0-9a-f]{16}$")
 
     fun isTrack(id: String) = id.startsWith("t_")
     /** Streng: nur echte Titel-IDs des Servers (t_ + SHA-256) werden abgespielt. */
@@ -34,6 +39,12 @@ object BrowseIds {
         id.startsWith(FOLDER_PREFIX) -> id.removePrefix(FOLDER_PREFIX).takeIf { it.isNotEmpty() }
         else -> null
     }
+
+    /** "playlist:<id>" ist eine Playlist; liefert die Playlist-ID oder null. */
+    fun isPlaylist(id: String) = playlistId(id) != null
+    fun playlistNodeId(id: String) = PLAYLIST_PREFIX + id
+    fun playlistId(id: String): String? =
+        id.takeIf { it.startsWith(PLAYLIST_PREFIX) }?.removePrefix(PLAYLIST_PREFIX)?.takeIf { PLAYLIST_ID.matches(it) }
 
     /** Uebergeordneter Ordner ("" = Musikordner). */
     fun parentPath(path: String) = path.trim('/').substringBeforeLast('/', "")
@@ -99,6 +110,21 @@ fun Folder.toMediaItem(base: String): MediaItem = MediaItem.Builder()
             .setIsBrowsable(true)
             .setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+            .setExtras(listStyleExtras())
+            .build()
+    )
+    .build()
+
+fun Playlist.toMediaItem(base: String): MediaItem = MediaItem.Builder()
+    .setMediaId(BrowseIds.playlistNodeId(id))
+    .setMediaMetadata(
+        MediaMetadata.Builder()
+            .setTitle(name)
+            .setSubtitle(if (trackCount == 1) "1 Titel" else "$trackCount Titel")
+            .setArtworkUri(ServerUrl.resolve(base, coverUrl)?.let(Uri::parse))
+            .setIsBrowsable(true)
+            .setIsPlayable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
             .setExtras(listStyleExtras())
             .build()
     )

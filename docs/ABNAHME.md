@@ -1,4 +1,4 @@
-# ORA Music – Abnahme (Stand 06.12.2026)
+# ORA Music – Abnahme (Stand 10.12.2026)
 
 Testumgebung: Projektserver Debian 13 ohne Soundkarte, ohne öffentliche Domain, ohne Handy.
 
@@ -117,10 +117,24 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
 - ✅ Web: Aufträge getrennt in *Läuft* und *Verlauf*, Zusammenfassung im Kopf („1 lädt · 1 wartet · 2 fertig …“), farbiges Status-Symbol je Zeile, Chips für Format und Zielordner (anklickbar, sobald Dateien da sind), Zeitangabe („gerade eben“, „vor 5 Min.“, „gestern 21:04“, genaue Zeit als Tooltip), große Fortschrittsleiste mit Prozent und „Titel x von y · aktueller Titel“, Zähler gespeichert/schon da, Fehler als rote, Hinweise als gelbe Box, Warteschlangenplatz, Link statt roher URL, solange der Titel unbekannt ist; „Entfernen“ im Verlauf als kompakter ×-Knopf mit Beschriftung für Screenreader.
 - ✅ Playwright mit 6 Beispielaufträgen (läuft, wartet, fertig, fertig mit Hinweis, fehlgeschlagen, abgebrochen) bei 1280 px und 390 px geprüft – keine Überläufe.
 
+## Ablauf 11: Favoriten, Playlists, Zufall/Wiederholen (Version 1.1.0)
+
+- ✅ Server: Favoriten (`PUT/DELETE /api/favorites/{id}`, Feld `favorite` an jedem Titel), Playlists (anlegen, umbenennen, löschen, Titel hinzufügen/entfernen/verschieben, Positionen bleiben lückenlos), Server-Player mit `shuffle` und `repeat` (`off`/`all`/`one`) über `POST /api/player/mode`. Tests in `tests/test_playlists.py` und `tests/test_player.py`; Server-Tests gesamt: 63 bestanden.
+- ✅ Web (Playwright, 22/22): Herz in Listen und Player, Ansicht *Favoriten*, *Playlists* mit Anlegen/Umbenennen/Löschen/Verschieben/Entfernen, „Zur Playlist“ aus der Warteschlange, Zufall und Wiederholen (aus → alle → Titel) im Browser und gegen den Server-Player, Handy-Breite 390 px ohne Überlauf, keine Konsolenfehler.
+- ✅ App: Herz bei jedem Titel und im Player, ⋮ → „Zur Playlist hinzufügen“, Tab *Listen* (Favoriten, Playlists, Neue Playlist; in der Playlist Abspielen, Umbenennen, Löschen mit Rückfrage, Nach oben/unten, Entfernen), Zufall/Wiederholen im Player. BUILD SUCCESSFUL, 23 Unit-Tests, 0 Fehler (neu: Favoriten/Playlist/Modus-JSON aus echten Server-Antworten, Playlist-IDs).
+- ✅ Android Auto (Code): Tab *Playlists* mit *Favoriten* an erster Stelle, Titel startet die Liste ab dieser Stelle, eigene Befehle `app.oramusic.SHUFFLE`/`app.oramusic.REPEAT` als Knöpfe in der Wiedergabe-Ansicht.
+- ✅ APK `ORA-Music-1.1.0.apk`: Paket `app.oramusic.debug`, versionCode 2, versionName 1.1.0, dex-Prüfung leer.
+- ⏳ **Handy und Android Auto (Marcel):**
+  1. APK über die alte installieren, App öffnen → bleibt angemeldet.
+  2. Bei zwei Titeln das Herz antippen → Tab *Listen* → *Favoriten* zeigt beide; im Web-Player unter *Favoriten* ebenfalls.
+  3. Playlist anlegen, drei Titel über ⋮ hinzufügen, einen nach oben schieben, Playlist abspielen.
+  4. Im Player Zufall an, Wiederholen auf „Titel“ → am Ende startet derselbe Titel neu.
+  5. Im Auto: *Playlists* → *Favoriten* → Titel antippen; Zufall/Wiederholen-Knöpfe ausprobieren (ggf. im ⋯-Menü).
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh
-# Server-Unit-Tests (44 passed)
+# Server-Unit-Tests (63 passed)
 # Web-Oberfläche: Syntaxprüfung
 node --check server/app/web/app.js
 cd server && PYTHONPATH=. .venv/bin/pytest -q
@@ -139,10 +153,10 @@ sudo docker restart ora-music-e2e-ora-music-1                                   
 sudo docker logs ora-music-e2e-ora-music-1 | grep -E "<passwort>|<token>|sig="         # leer
 sudo docker compose -p ora-music-e2e down                                              # ohne -v
 
-# Android (BUILD SUCCESSFUL, 18 Tests, 0 Fehler)
+# Android (BUILD SUCCESSFUL, 23 Tests, 0 Fehler)
 cd android && ANDROID_HOME=$HOME/android-sdk ./gradlew assembleDebug testDebugUnitTest --no-daemon \
   -Dorg.gradle.jvmargs=-Xmx1536m -Dorg.gradle.workers.max=2
-unzip -p app/build/outputs/apk/debug/app-debug.apk 'classes*.dex' | strings | grep -iE 'client_secret|ORA_ADMIN|music\.example'   # leer
+unzip -p app/build/outputs/apk/debug/app-debug.apk 'classes*.dex' | strings | grep -iE 'client_secret|ORA_ADMIN|music\.example|spotify'   # leer
 ```
 
-APK: `app-debug.apk`, 24,7 MB, SHA-256 `07e1ac081bf8002d56cef75a07cc73424d815debf70d1045b875473ccc04f23e`.
+APK: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-256 `73011d364c8546cde5b46bbe1c2acd786e34016cd64272cc57fa29ddddc43b76`.

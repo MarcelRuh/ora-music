@@ -16,6 +16,8 @@ import app.oramusic.data.AlbumDetail
 import app.oramusic.data.ApiException
 import app.oramusic.data.FolderDetail
 import app.oramusic.data.PlayerState
+import app.oramusic.data.Playlist
+import app.oramusic.data.PlaylistDetail
 import app.oramusic.data.SearchResult
 import app.oramusic.data.ServerInfo
 import app.oramusic.data.ServerUrl
@@ -48,6 +50,12 @@ data class NowPlaying(
     val hasNext: Boolean = false,
     val hasPrevious: Boolean = false,
     val error: String? = null,
+    /** Zufallswiedergabe aktiv. */
+    val shuffle: Boolean = false,
+    /** Wiederholen: "off", "all" oder "one". */
+    val repeat: String = "off",
+    /** ID des aktuellen Titels (fuer das Herz im Player). */
+    val trackId: String? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -73,6 +81,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val folderDetail = MutableStateFlow<FolderDetail?>(null)
     val folderError = MutableStateFlow<String?>(null)
     val search = MutableStateFlow<SearchResult?>(null)
+
+    /** IDs aller Favoriten (Herz) – Quelle fuer alle Listen. */
+    val favoriteIds = MutableStateFlow<Set<String>>(emptySet())
+    val favorites = MutableStateFlow<List<Track>>(emptyList())
+    val playlists = MutableStateFlow<List<Playlist>>(emptyList())
+    val playlistDetail = MutableStateFlow<PlaylistDetail?>(null)
+    val playlistError = MutableStateFlow<String?>(null)
+    /** Kurze Rueckmeldung (z. B. "Zur Playlist hinzugefuegt"). */
+    val message = MutableStateFlow<String?>(null)
 
     val local = MutableStateFlow(NowPlaying())
     val server = MutableStateFlow(NowPlaying(available = false))
@@ -127,6 +144,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             albumDetail.value = null
             folderDetail.value = null
             search.value = null
+            favoriteIds.value = emptySet()
+            favorites.value = emptyList()
+            playlists.value = emptyList()
+            playlistDetail.value = null
         }
     }
 
@@ -141,6 +162,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 connectionError.value = null
             }
             libraryLoading.value = false
+            loadListsNow()
             pollServerOnce()
         }
     }
@@ -154,7 +176,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openAlbum(id: String) {
         albumDetail.value = null
-        viewModelScope.launch { guard { albumDetail.value = api.album(id) } }
+        viewModelScope.launch { guard { albumDetail.value = api.album(id).also { syncFavorites(it.tracks) } } }
     }
 
     /** Ordner der lokalen Bibliothek oeffnen ("" = Musikordner). */
@@ -163,7 +185,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             guard {
                 try {
-                    folderDetail.value = api.folder(path)
+                    folderDetail.value = api.folder(path).also { syncFavorites(it.tracks) }
                 } catch (e: ApiException) {
                     // Ordner verschwunden (z. B. nach Umbenennen): Hinweis statt endlosem Laden
                     if (e.status == 404 || e.status == 422) folderError.value = "Ordner nicht gefunden."
@@ -175,8 +197,114 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun search(q: String) {
         if (q.isBlank()) { search.value = null; return }
-        viewModelScope.launch { guard { search.value = api.search(q.trim()) } }
+        viewModelScope.launch { guard { search.value = api.search(q.trim()).also { syncFavorites(it.tracks) } } }
     }
+
+    // ---------------- Favoriten & Playlists ----------------
+
+    /** Herz-Status aus frisch geladenen Titeln uebernehmen (Server ist die Quelle). */
+    private fun syncFavorites(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val on = tracks.filter { it.favorite }.map { it.id }.toSet()
+        val off = tracks.filter { !it.favorite }.map { it.id }.toSet()
+        favoriteIds.value = favoriteIds.value - off + on
+    }
+
+    fun isFavorite(id: String?): Boolean = id != null && id in favoriteIds.value
+
+    /** Favoriten und Playlists neu laden (z. B. beim Oeffnen des Reiters "Listen"). */
+    fun loadLists() = viewModelScope.launch { loadListsNow() }
+
+    private suspend fun loadListsNow() {
+        if (session.value == null) return
+        guard {
+            val fav = api.favorites()
+            favorites.value = fav
+            favoriteIds.value = fav.map { it.id }.toSet()
+            playlists.value = api.playlists()
+        }
+    }
+
+    /** Herz umschalten – sofort anzeigen, bei Fehler zuruecknehmen. */
+    fun toggleFavorite(id: String) {
+        val on = id !in favoriteIds.value
+        favoriteIds.value = if (on) favoriteIds.value + id else favoriteIds.value - id
+        if (!on) favorites.value = favorites.value.filter { it.id != id }
+        viewModelScope.launch {
+            val ok = guard { api.setFavorite(id, on) }
+            if (!ok) favoriteIds.value = if (on) favoriteIds.value - id else favoriteIds.value + id
+            runCatching { favorites.value = api.favorites() }
+        }
+    }
+
+    fun openPlaylist(id: String) {
+        playlistError.value = null
+        if (playlistDetail.value?.playlist?.id != id) playlistDetail.value = null
+        viewModelScope.launch {
+            guard {
+                try {
+                    playlistDetail.value = api.playlist(id).also { syncFavorites(it.tracks) }
+                } catch (e: ApiException) {
+                    if (e.status == 404 || e.status == 422) playlistError.value = "Playlist nicht gefunden."
+                    else throw e
+                }
+            }
+        }
+    }
+
+    /** Neue Playlist anlegen, optional gleich mit Titeln. */
+    fun createPlaylist(name: String, ids: List<String> = emptyList()) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            if (guard { api.createPlaylist(name.trim(), ids) }) {
+                message.value = if (ids.isEmpty()) "Playlist \"${name.trim()}\" angelegt" else "Zu \"${name.trim()}\" hinzugefuegt"
+                runCatching { playlists.value = api.playlists() }
+            }
+        }
+    }
+
+    fun renamePlaylist(id: String, name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            if (guard { api.renamePlaylist(id, name.trim()) }) reloadPlaylist(id)
+        }
+    }
+
+    fun deletePlaylist(id: String) {
+        viewModelScope.launch {
+            if (guard { api.deletePlaylist(id) }) {
+                if (playlistDetail.value?.playlist?.id == id) playlistDetail.value = null
+                runCatching { playlists.value = api.playlists() }
+            }
+        }
+    }
+
+    fun addToPlaylist(id: String, ids: List<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            if (guard { api.addToPlaylist(id, ids) }) {
+                val name = playlists.value.firstOrNull { it.id == id }?.name ?: "Playlist"
+                message.value = "Zu \"$name\" hinzugefuegt"
+                reloadPlaylist(id)
+            }
+        }
+    }
+
+    fun removeFromPlaylist(id: String, position: Int) {
+        viewModelScope.launch { if (guard { api.removeFromPlaylist(id, position) }) reloadPlaylist(id) }
+    }
+
+    fun movePlaylistTrack(id: String, from: Int, to: Int) {
+        if (from == to || to < 0) return
+        viewModelScope.launch { if (guard { api.movePlaylistTrack(id, from, to) }) reloadPlaylist(id) }
+    }
+
+    private suspend fun reloadPlaylist(id: String) {
+        runCatching { playlists.value = api.playlists() }
+        if (playlistDetail.value?.playlist?.id == id) runCatching { playlistDetail.value = api.playlist(id) }
+    }
+
+    fun clearMessage() { message.value = null }
 
     /** Fuehrt einen Serveraufruf aus und uebersetzt Fehler in Hinweise fuer die Oberflaeche. */
     private suspend fun guard(block: suspend () -> Unit): Boolean = try {
@@ -257,6 +385,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Zufallswiedergabe an/aus. */
+    fun toggleShuffle() {
+        if (target.value == Target.SERVER) {
+            val on = !(serverState?.shuffle ?: false)
+            serverAction { api.serverMode(shuffle = on) }
+        } else {
+            val c = controller ?: return
+            c.shuffleModeEnabled = !c.shuffleModeEnabled
+            updateLocal()
+        }
+    }
+
+    /** Wiederholen durchschalten: aus -> alle -> Titel -> aus. */
+    fun cycleRepeat() {
+        if (target.value == Target.SERVER) {
+            val next = when (serverState?.repeat) { "all" -> "one"; "one" -> "off"; else -> "all" }
+            serverAction { api.serverMode(repeat = next) }
+        } else {
+            val c = controller ?: return
+            c.repeatMode = when (c.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+            updateLocal()
+        }
+    }
+
     private fun serverCommand(cmd: String) = serverAction { api.serverCommand(cmd) }
 
     /** Serveraktion ausfuehren und den zurueckgelieferten echten Zustand sofort anzeigen. */
@@ -311,7 +467,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 durationMs = s.durationMs ?: s.track?.durationMs ?: 0,
                 hasNext = s.track != null,
                 hasPrevious = s.track != null,
+                shuffle = s.shuffle,
+                repeat = s.repeat,
+                trackId = s.track?.id,
             )
+            s.track?.let { syncFavorites(listOf(it)) }
             connectionError.value = null
     }
 
@@ -330,6 +490,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             durationMs = c.duration.takeIf { it > 0 } ?: 0,
             hasNext = c.hasNextMediaItem(),
             hasPrevious = c.mediaItemCount > 0,
+            shuffle = c.shuffleModeEnabled,
+            repeat = when (c.repeatMode) {
+                Player.REPEAT_MODE_ALL -> "all"
+                Player.REPEAT_MODE_ONE -> "one"
+                else -> "off"
+            },
+            trackId = c.currentMediaItem?.mediaId,
         )
     }
 
