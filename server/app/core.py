@@ -76,9 +76,22 @@ class Store:
                     playlist_id TEXT NOT NULL, position INTEGER NOT NULL, track_id TEXT NOT NULL,
                     PRIMARY KEY (playlist_id, position)
                 );
+                -- Lautheit je Titel (aus ReplayGain-Tags oder eigener Messung). Gilt nur, solange
+                -- stamp zum Titel passt; ändert sich die Datei, wird neu gemessen.
+                CREATE TABLE IF NOT EXISTS loudness (
+                    id TEXT PRIMARY KEY, stamp TEXT NOT NULL, lufs REAL, peak REAL,
+                    album_lufs REAL, album_peak REAL, source TEXT NOT NULL
+                );
+                -- Für Subsonic-Apps: Sterne für Alben/Interpreten und Wiedergabezähler.
+                CREATE TABLE IF NOT EXISTS stars (
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT, added_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS plays (
+                    track_id TEXT PRIMARY KEY, count INTEGER NOT NULL, last_played TEXT
+                );
             """)
             for key, value in (("scan_interval", int(os.getenv("ORA_SCAN_INTERVAL", "120"))),
-                               ("server_volume", 70)):
+                               ("server_volume", 70), ("normalize", True)):
                 db.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (key, json.dumps(value)))
             columns = {r["name"] for r in db.execute("PRAGMA table_info(tokens)")}
             for column in ("id", "kind", "device_name", "created_at", "last_used"):
@@ -170,17 +183,25 @@ class Store:
         request.state.token_hash = hashed
         return row[0]
 
-    def check_password(self, db, host, password, username=None):
+    def throttle(self, host):
+        """Höchstens 5 Fehlversuche je Adresse und Minute (Anmeldung und Subsonic gemeinsam)."""
         t = time.monotonic()
         self.failures = {ip: entry for ip, entry in self.failures.items() if entry[1] > t}
         count, expiry = self.failures.get(host, (0, t + 60))
         if count >= 5:
             raise Problem(429, "RATE_LIMITED", "Zu viele Fehlversuche. Warte 60 Sekunden.",
                           {"Retry-After": str(max(1, int(expiry - t + 1)))})
+        return count
+
+    def failed(self, host, count):
+        self.failures[host] = (count + 1, time.monotonic() + 60)
+
+    def check_password(self, db, host, password, username=None):
+        count = self.throttle(host)
         row = db.execute("SELECT * FROM users WHERE name=?", (self.admin,)).fetchone()
         good = hmac.compare_digest(row["hash"], password_hash(password, row["salt"]))
         if not good or username not in (None, self.admin):
-            self.failures[host] = (count + 1, t + 60)
+            self.failed(host, count)
             if username is None:
                 raise Problem(403, "BAD_PASSWORD", "Das aktuelle Passwort stimmt nicht.")
             raise Problem(401, "BAD_CREDENTIALS", "Benutzername oder Passwort falsch.")

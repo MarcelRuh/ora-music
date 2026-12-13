@@ -11,6 +11,8 @@
   const targetSelect = $('#target');
   const toggleBtn = $('#btn-toggle');
   const STORE_KEY = 'ora.player';
+  const NORMALIZE_KEY = 'ora.normalize';
+  let normalizeBrowser = (() => { try { return localStorage.getItem(NORMALIZE_KEY) !== '0'; } catch { return true; } })();
 
   /* ---------- Hilfen ---------- */
 
@@ -287,7 +289,7 @@
     P.position = startMs;
     P.pendingSeek = startMs > 0 ? startMs : null;
     audio.src = track.stream_url;
-    audio.volume = P.volume / 100;
+    applyVolume();
     audio.load();
     renderPlayer();
     queueChanged();
@@ -453,8 +455,15 @@
       return;
     }
     P.volume = value;
-    audio.volume = value / 100;
+    applyVolume();
     save();
+  }
+
+  /* Lautstärke im Browser: gemessene Lautheit (gain_db) nur absenken – nie über 100 % */
+  function applyVolume() {
+    const track = P.queue.length ? cache.get(P.queue[P.index]) : null;
+    const gain = normalizeBrowser && track && typeof track.gain_db === 'number' ? Math.min(0, track.gain_db) : 0;
+    audio.volume = Math.max(0, Math.min(1, (P.volume / 100) * 10 ** (gain / 20)));
   }
 
   async function switchTarget(target) {
@@ -1269,9 +1278,10 @@
   const SCAN_STEPS = [[0, 'Aus'], [60, 'jede Minute'], [120, 'alle 2 Minuten'], [300, 'alle 5 Minuten'], [900, 'alle 15 Minuten'], [3600, 'jede Stunde']];
 
   async function viewAdmin() {
-    const [info, library, settings, sessions, appRelease] = await Promise.all([
+    const [info, library, settings, sessions, appRelease, subsonic] = await Promise.all([
       api('/api/info'), api('/api/library/status'), api('/api/settings'), api('/api/auth/sessions'),
       api('/api/app/latest').catch((err) => { if (err.status === 404) return null; throw err; }),
+      api('/api/subsonic').catch((err) => { if (err.status === 404) return null; throw err; }),
     ]);
     P.serverAvailable = info.server_speaker.available;
     P.serverReason = info.server_speaker.reason;
@@ -1343,6 +1353,79 @@
       speaker.reason ? h('p', { class: 'note', text: speaker.reason }) : null,
       h('label', { for: 'server-volume', text: 'Lautstärke' }), serverVolume,
       h('p', { class: 'note', text: 'Wähle unten in der Wiedergabeleiste „Server-Lautsprecher“, um Musik direkt über den Server abzuspielen.' }));
+
+    /* Lautstärke-Ausgleich */
+    const loud = library.loudness || { enabled: false, analyzed: 0, pending: 0 };
+    const normServer = h('input', { id: 'norm-server', type: 'checkbox', checked: settings.normalize !== false });
+    normServer.addEventListener('change', async () => {
+      normServer.disabled = true;
+      try {
+        const saved = await api('/api/settings', { method: 'PUT', body: { normalize: normServer.checked } });
+        settings.normalize = saved.normalize;
+        toast(saved.normalize ? 'Server-Lautsprecher gleicht die Lautstärke ab dem nächsten Titel aus.' : 'Lautstärke-Ausgleich am Server-Lautsprecher ist aus.');
+      } catch (err) { fail(err); normServer.checked = settings.normalize !== false; } finally { normServer.disabled = false; }
+    });
+    const normBrowser = h('input', { id: 'norm-browser', type: 'checkbox', checked: normalizeBrowser });
+    normBrowser.addEventListener('change', () => {
+      normalizeBrowser = normBrowser.checked;
+      try { localStorage.setItem(NORMALIZE_KEY, normalizeBrowser ? '1' : '0'); } catch { /* privater Modus */ }
+      applyVolume();
+    });
+    const loudnessPanel = h('div', { class: 'panel' },
+      h('h2', { text: 'Lautstärke-Ausgleich' }),
+      h('dl', { class: 'readout' },
+        h('dt', { text: 'Messung' }),
+        h('dd', null, h('span', { class: loud.enabled ? 'lamp on' : 'lamp warn', text: loud.enabled ? (loud.pending ? 'läuft' : 'fertig') : 'aus' })),
+        h('dt', { text: 'Gemessen' }), h('dd', { text: loud.analyzed.toLocaleString('de-DE') + ' Titel' }),
+        loud.pending ? [h('dt', { text: 'Ausstehend' }), h('dd', { text: loud.pending.toLocaleString('de-DE') + ' Titel' })] : null),
+      h('label', { class: 'check', for: 'norm-server' }, normServer, h('span', { text: 'Server-Lautsprecher' })),
+      h('label', { class: 'check', for: 'norm-browser' }, normBrowser, h('span', { text: 'Dieser Browser' })),
+      h('p', { class: 'note', text: 'Alle Titel klingen etwa gleich laut (Ziel −14 LUFS). Vorhandene ReplayGain-Tags werden genutzt, sonst misst der Server im Hintergrund. Die Android-App hat einen eigenen Schalter in ihren Einstellungen.' }));
+
+    /* iPhone & Subsonic */
+    const subsonicPanel = h('div', { class: 'panel' });
+    const copy = (text, what) => async () => {
+      try { await navigator.clipboard.writeText(text); toast(`${what} kopiert.`); } catch { toast('Kopieren geht hier nicht – bitte von Hand markieren.', true); }
+    };
+    const renderSubsonic = (sub) => {
+      if (!sub || !sub.available) {
+        subsonicPanel.replaceChildren(h('h2', { text: 'iPhone & Subsonic' }),
+          h('p', { class: 'note', text: 'Die Subsonic-Schnittstelle ist auf diesem Server abgeschaltet (ORA_SUBSONIC=off).' }));
+        return;
+      }
+      const toggle = h('input', { id: 'subsonic-on', type: 'checkbox', checked: sub.enabled });
+      toggle.addEventListener('change', async () => {
+        toggle.disabled = true;
+        try {
+          const next = await api('/api/subsonic', { method: 'PUT', body: { enabled: toggle.checked } });
+          toast(next.enabled ? 'Subsonic-Zugang ist eingeschaltet.' : 'Subsonic-Zugang ist ausgeschaltet.');
+          renderSubsonic(next);
+        } catch (err) { fail(err); toggle.checked = sub.enabled; toggle.disabled = false; }
+      });
+      const address = location.origin;
+      const renew = button('Neues Passwort', null, { small: true });
+      renew.addEventListener('click', busy(renew, async () => {
+        if (!confirm('Neues Subsonic-Passwort erzeugen? Angemeldete iPhone-Apps müssen es danach neu bekommen.')) return;
+        renderSubsonic(await api('/api/subsonic/password', { method: 'POST' }));
+        toast('Neues Subsonic-Passwort erzeugt.');
+      }));
+      subsonicPanel.replaceChildren();
+      append(subsonicPanel, [
+        h('h2', { text: 'iPhone & Subsonic' }),
+        h('label', { class: 'check', for: 'subsonic-on' }, toggle, h('span', { text: 'Zugang für Subsonic-Apps erlauben' })),
+        sub.enabled
+          ? [h('dl', { class: 'readout' },
+              h('dt', { text: 'Server' }), h('dd', null, h('code', { text: address })),
+              h('dt', { text: 'Benutzer' }), h('dd', null, h('code', { text: sub.username })),
+              h('dt', { text: 'Passwort' }), h('dd', null, h('code', { text: sub.password }))),
+            h('div', { class: 'actions' },
+              button('Adresse kopieren', copy(address, 'Adresse'), { small: true }),
+              button('Passwort kopieren', copy(sub.password, 'Passwort'), { small: true }),
+              renew)]
+          : null,
+        h('p', { class: 'note', text: 'Fürs iPhone und CarPlay: Installiere „Amperfy“ aus dem App Store, wähle „Subsonic“ und trage Server, Benutzer und dieses Passwort ein. Es ist ein eigenes Passwort nur für Subsonic-Apps – dein Anmeldepasswort bleibt geheim. Von unterwegs muss der Server über HTTPS erreichbar sein.' })]);
+    };
+    renderSubsonic(subsonic);
 
     /* Server */
     const serverPanel = h('div', { class: 'panel' },
@@ -1431,7 +1514,7 @@
     return [
       head('Verwaltung', 'Bibliothek, Wiedergabe und Zugänge deines ORA-Music-Servers.',
         button('Abmelden', logoutSelf)),
-      h('div', { class: 'panels' }, libraryPanel, speakerPanel, serverPanel, appPanel, pwForm, sessionsPanel),
+      h('div', { class: 'panels' }, libraryPanel, speakerPanel, loudnessPanel, subsonicPanel, serverPanel, appPanel, pwForm, sessionsPanel),
     ];
   }
 
@@ -1878,12 +1961,13 @@
       restore();
       if (P.target === 'server' && !P.serverAvailable) P.target = 'browser';
       targetSelect.value = P.target;
-      audio.volume = P.volume / 100;
+      applyVolume();
       if (P.target === 'browser' && P.queue.length) {
         try {
           const gone = await ensureTracks([P.queue[P.index]]);
           if (gone.size) { P.order = orderRemove(P.order, P.index); P.queue.splice(P.index, 1); P.index = Math.min(P.index, P.queue.length - 1); P.position = 0; }
         } catch { /* später erneut */ }
+        applyVolume();
       }
       setupPlayer();
       window.addEventListener('hashchange', () => route({ focus: true }));

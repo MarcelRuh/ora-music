@@ -48,9 +48,13 @@ Track-Objekt:
 ```json
 {"id":"t_<hex>","title":"…","artist":"…","album":"…","album_id":"a_<hex>","album_artist":"…",
  "track_no":1,"disc_no":1,"year":2020,"duration_ms":215000,"format":"mp3|flac|ogg|m4a|opus|wav",
- "cover_url":"/api/covers/a_<hex>?sig=…" | null, "stream_url":"/api/tracks/t_<hex>/stream","favorite":false}
+ "cover_url":"/api/covers/a_<hex>?sig=…" | null, "stream_url":"/api/tracks/t_<hex>/stream","favorite":false,
+ "gain_db":-3.2 | null}
 ```
 `favorite` = Titel ist als Favorit markiert (Herz).
+`gain_db` = Verstärkung in dB für den Lautstärke-Ausgleich (Ziel `ORA_LOUDNESS_TARGET`, Default −14 LUFS; begrenzt auf
+−20…+12 dB und so, dass die Spitze unter −1 dBFS bleibt). `null` = noch nicht gemessen. Clients
+verrechnen den Wert selbst (Web: nur leiser machen; App: leiser per Lautstärke, lauter per LoudnessEnhancer bis +6 dB).
 Album-Objekt: `{"id","title","artist","year","track_count","duration_ms","cover_url"}`.
 IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Album). `cover_url`/`stream_url` sind relativ zur Basis-URL.
 
@@ -64,9 +68,10 @@ IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Al
 | GET | `/api/folders?path=` | Ordneransicht der lokalen Dateien: `{"path","name","parent","folders":[{"path","name","track_count","cover_url"}],"tracks":[Track…]}`. `path` ist relativ zum Musikordner mit `/` (leer = Musikordner selbst), `parent` ist `null` an der Wurzel. Unterordner alphabetisch, Titel nach Dateiname; `track_count` zählt alle Titel darunter. Unbekannter Ordner → 404, ungültiger Pfad (`..`, absolut, Steuerzeichen) → 422 |
 | GET | `/api/search?q=` | `{"tracks":[…max 100],"albums":[…max 50],"artists":[…max 50]}` (case-insensitiv, Teilstring in Titel/Interpret/Album) |
 | GET | `/api/tracks/{id}/stream` | Datei, korrekter `Content-Type` (audio/mpeg, audio/flac …), `Accept-Ranges: bytes`, **HTTP Range → 206** mit `Content-Range`; ungültiger Range → 416 |
+| GET | `/api/tracks/{id}/stream?bitrate=128` | **Datensparmodus:** MP3 mit fester Bitrate (64/96/128/160/192/256/320, Zwischenwerte werden abgerundet). `Content-Length` = Dauer × Bitrate, Range-Anfragen werden auf eine Zeitposition umgerechnet (spulbar), Header `X-Ora-Transcoded: mp3;128`. Ist die Datei schon ein MP3 mit höchstens dieser Bitrate, kommt das Original. Mehr als `ORA_TRANSCODE_JOBS` (Default 4) gleichzeitige Umwandlungen → 503 |
 | GET | `/api/covers/{album_id}?sig=` | Bild (jpeg/png), `Cache-Control: private, max-age=86400`; `sig` = HMAC-SHA256(secret, album_id) hex, erste 32 Zeichen. Alternativ Bearer. Fehlt beides → 401 |
 | POST | `/api/library/rescan` | `{"added","updated","removed","total","duration_ms"}` (synchron; parallele Scans serialisieren) |
-| GET | `/api/library/status` | `{"total_tracks","total_albums","last_scan_at"(ISO),"scanning":bool,"music_dir_readable":bool,"watching":bool,"changed_at"(ISO\|null)}` – `watching` = Live-Erkennung aktiv, `changed_at` = letzte Änderung der Bibliothek (Clients laden damit nach) |
+| GET | `/api/library/status` | `{"total_tracks","total_albums","last_scan_at"(ISO),"scanning":bool,"music_dir_readable":bool,"watching":bool,"changed_at"(ISO\|null),"loudness":{"enabled","analyzed","pending","analyzing"}}` – `watching` = Live-Erkennung aktiv, `changed_at` = letzte Änderung der Bibliothek (Clients laden damit nach), `loudness` = Stand der Lautheitsmessung |
 
 Scan: rekursiv `ORA_MUSIC_DIR` (Default `/music`; nur für Downloads beschreibbar nötig), Endungen .mp3 .flac (Pflicht) + .ogg .opus .m4a .wav.
 Inkrementell (mtime+size). Beim Start, per `/rescan` und **live**: Linux-inotify überwacht den Musikordner rekursiv (`ORA_WATCH`, Default `on`); nach einer Änderung wird gescannt, sobald 2 s Ruhe ist (spätestens nach 20 s). `.part`- und andere Fremddateien lösen nichts aus. Zusätzlich als Rückfall alle `ORA_SCAN_INTERVAL` Sekunden (Default 120, 0 = aus).
@@ -74,6 +79,8 @@ Fehlende Tags: Dateiname `"<Interpret> - <Titel>"`, `"01 - <Titel>"`, `"01. <Tit
 Interpret = Großelternordner (bei `Interpret/Album/Datei`) – sonst „Unbekannter Interpret“ / „Unbekanntes Album“.
 Cover: eingebettet (ID3 APIC, FLAC-Picture, MP4 covr) sonst `cover.jpg|folder.jpg|front.jpg|cover.png|folder.png` im Ordner;
 zwischengespeichert in `ORA_DATA_DIR/covers/`.
+Lautheit: vorhandene ReplayGain-Tags (ID3 TXXX, Vorbis, MP4) werden übernommen, sonst misst der Server im Hintergrund
+mit ffmpeg (EBU R128, ein Titel nach dem anderen, niedrige Priorität). `ORA_LOUDNESS=off` schaltet die Messung ab (schon gemessene Werte bleiben); den Ausgleich selbst schaltet jedes Gerät für sich ab.
 
 ## Favoriten und Playlists
 Einträge verweisen auf Track-IDs. Ist eine Datei vorübergehend weg (oder umbenannt/verschoben → neue ID), wird der
@@ -145,7 +152,7 @@ Umgebung: `ORA_DOWNLOAD_UMASK` (Default `022`), `ORA_MUSIC_CHOWN` (Default `fals
 ## Android-App (Updates über den Server)
 | Methode | Pfad | Antwort |
 |---|---|---|
-| GET | `/api/app/latest` | `{"version_code":3,"version_name":"1.2.0","size":16232836,"sha256":"…"}` |
+| GET | `/api/app/latest` | `{"version_code":4,"version_name":"1.3.0","size":16249220,"sha256":"…"}` |
 | GET | `/api/app/apk` | APK (`application/vnd.android.package-archive`, Dateiname `ORA-Music-<version>.apk`, `Cache-Control: no-store`) |
 
 Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 401. Die App vergleicht `version_code` mit ihrer eigenen Version und prüft nach dem Laden Größe und `sha256`.
@@ -153,8 +160,32 @@ Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 40
 Quelle: `ora-music.apk` + `release.json` in `ORA_APK_DIR` (Default: `server/apk/` im Image, siehe `server/apk/README.md`). Neue Dateien werden ohne Neustart erkannt. Fehler: 404 `NO_APP_RELEASE`, wenn keine APK da ist, `release.json` fehlt oder ungültig ist oder die Prüfsumme nicht passt.
 
 ## Einstellungen
-| GET | `/api/settings` | `{"server_volume":70,"scan_interval":120, …}` |
+| GET | `/api/settings` | `{"server_volume":70,"scan_interval":120,"normalize":true, …}` – `normalize` = Lautstärke-Ausgleich am Server-Lautsprecher (ab dem nächsten Titel) |
 | PUT | `/api/settings` | Teil-Objekt → komplettes Objekt (persistiert in SQLite) |
+
+## Subsonic (iPhone, CarPlay)
+Eine Subsonic-/OpenSubsonic-kompatible Schnittstelle (API 1.16.1) unter `/rest/<funktion>` bzw. `/rest/<funktion>.view`
+für Apps wie Amperfy. Standardmäßig **aus**; `ORA_SUBSONIC=off` sperrt sie ganz.
+
+Verwaltung (Anmeldung wie üblich):
+| Methode | Pfad | Body | Antwort |
+|---|---|---|---|
+| GET | `/api/subsonic` | – | `{"available":bool,"enabled":bool,"username":"admin","password":"…","path":"/rest"}` |
+| PUT | `/api/subsonic` | `{"enabled":bool}` | wie GET; einschalten bei `ORA_SUBSONIC=off` → 409 `SUBSONIC_UNAVAILABLE` |
+| POST | `/api/subsonic/password` | – | wie GET mit neuem Passwort (alte Subsonic-Anmeldungen werden ungültig) |
+
+- Anmeldung: Benutzer = `ORA_ADMIN_USER`, Passwort = **eigenes, zufälliges Subsonic-Passwort** (nicht das Admin-Passwort),
+  per Token `t=md5(passwort+s)` + `s=<salt>` oder `p=` / `p=enc:<hex>`. Fehlversuche zählen in dieselbe Login-Sperre.
+- Antworten als XML (Standard) oder JSON (`f=json`), POST mit Formular (`formPost`).
+- Unterstützt: ping, getLicense, getMusicFolders, getUser(s), getScanStatus, startScan, getIndexes, getArtists, getArtist,
+  getMusicDirectory, getAlbum, getSong, getAlbumList(2), getRandomSongs, getGenres, getSongsByGenre, search(2/3),
+  getStarred(2), star, unstar, setRating, getPlaylists, getPlaylist, create/update/deletePlaylist, scrobble,
+  getNowPlaying, getPlayQueue, savePlayQueue, stream, download, getCoverArt, getAvatar, getBookmarks, getLyrics(BySongId),
+  getArtistInfo(2), getAlbumInfo(2), getSimilarSongs, getOpenSubsonicExtensions.
+- Favoriten (`star`) und Playlists sind dieselben wie in App und Web-Player. Ordner erscheinen über getIndexes/getMusicDirectory.
+- `stream`: `maxBitRate` und `format=mp3` wandeln um (wie `?bitrate=`), `timeOffset` startet mitten im Titel
+  (Erweiterung `transcodeOffset`), `format=raw` liefert immer das Original. Titel tragen `replayGain` (trackGain/albumGain,
+  Bezug −18 LUFS wie ReplayGain 2.0).
 
 ## Proxy
 Uvicorn mit `--proxy-headers --forwarded-allow-ips="$ORA_TRUSTED_PROXIES"` (Default leer = keinem Proxy vertrauen).

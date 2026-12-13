@@ -4,7 +4,7 @@ Der Server bietet die Datei `ora-music.apk` aus diesem Ordner der App als Update
 (`GET /api/app/latest`, `GET /api/app/apk`). `release.json` beschreibt die Version:
 
 ```json
-{"version_code": 3, "version_name": "1.2.0", "sha256": "<SHA-256 der APK>"}
+{"version_code": 4, "version_name": "1.3.0", "sha256": "<SHA-256 der APK>"}
 ```
 
 - Die APK selbst liegt nicht auf `main`, sondern auf dem Zweig `app-release` (ein einziger Commit,

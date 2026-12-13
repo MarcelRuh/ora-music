@@ -1,7 +1,6 @@
 import hmac
 import logging
 import os
-import re
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,7 +8,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
@@ -17,8 +16,13 @@ from .appupdate import AppRelease
 from .core import COOKIE, Problem, Store, missing
 from .downloads import Downloads
 from .library import ARTISTS, ORDER, TRACKS, Library
+from .loudness import Loudness
 from .player import Player
 from .playlists import Playlists
+from .streaming import needs_transcode, source_info, stream_response, transcode_response
+from .subsonic import install as install_subsonic
+
+VERSION = "1.3.0"
 from .watcher import Watcher
 
 
@@ -97,6 +101,12 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     server_volume: int | None = Field(default=None, ge=0, le=100)
     scan_interval: int | None = Field(default=None, ge=0, le=2147483647)
+    normalize: bool | None = None
+
+
+class SubsonicSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
 
 
 class DownloadRequest(BaseModel):
@@ -108,63 +118,6 @@ class DownloadRequest(BaseModel):
     subfolder: bool = True
 
 
-class AudioResponse(StreamingResponse):
-    def __init__(self, audio, count, **kwargs):
-        self.audio = audio
-
-        def chunks():
-            remaining = count
-            while remaining:
-                chunk = audio.read(min(128 * 1024, remaining))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
-                yield chunk
-
-        super().__init__(chunks(), **kwargs)
-
-    async def __call__(self, scope, receive, send):
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            self.audio.close()
-
-
-def stream_response(library, tid, request):
-    audio, mime = library.open_track(tid)
-    try:
-        size = os.fstat(audio.fileno()).st_size
-        start, end = 0, size - 1
-        headers = {"Accept-Ranges": "bytes", "Cache-Control": "private"}
-        status = 200
-        if (value := request.headers.get("range")) is not None:
-            match = re.fullmatch(r"bytes=(\d*)-(\d*)", value.strip(), re.ASCII | re.I)
-            error = Problem(416, "INVALID_RANGE", "Der angeforderte Dateibereich ist ungültig.",
-                            {"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"})
-            if not match or not any(match.groups()) or any(len(n) > 20 for n in match.groups()):
-                raise error
-            left, right = match.groups()
-            if left:
-                start = int(left)
-                end = min(end, int(right)) if right else end
-            else:
-                start = max(0, size - int(right))
-            if start > end:
-                raise error
-            status = 206
-            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        count = end - start + 1
-        headers["Content-Length"] = str(count)
-        if request.method == "HEAD":
-            audio.close()
-            return Response(status_code=status, media_type=mime, headers=headers)
-        audio.seek(start)
-        return AudioResponse(audio, count, status_code=status, media_type=mime, headers=headers)
-    except BaseException:
-        audio.close()
-        raise
-
-
 def create_app():
     @asynccontextmanager
     async def lifespan(app):
@@ -174,12 +127,15 @@ def create_app():
         state = app.state
         state.store, state.library, state.player = store, lib, player
         state.playlists = Playlists(store, lib)
+        state.loudness = loudness = Loudness(store, lib)
         wake, done = threading.Event(), threading.Event()
         state.wake = wake
 
         def scan():
             try:
-                return lib.scan()
+                result = lib.scan()
+                loudness.wake.set()
+                return result
             except Problem as exc:
                 logging.getLogger("uvicorn.error").warning("%s", exc.detail)
 
@@ -201,7 +157,9 @@ def create_app():
             watcher = Watcher(store.music, live_scan)
             watcher.start()
         lib.watcher = watcher
+        state.scan = scan
         scan()
+        loudness.start()
         state.downloads = downloads = Downloads(store, scan)
         worker = threading.Thread(target=schedule, daemon=True)
         worker.start()
@@ -210,13 +168,14 @@ def create_app():
         finally:
             done.set()
             wake.set()
+            loudness.close()
             worker.join()
             if watcher:
                 watcher.close()
             downloads.close()
             player.close()
 
-    app = FastAPI(title="ora-music", version="1.2.0", lifespan=lifespan,
+    app = FastAPI(title="ora-music", version=VERSION, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
     @app.exception_handler(Problem)
@@ -238,6 +197,7 @@ def create_app():
     api = APIRouter(prefix="/api", dependencies=[Depends(auth)])
     state = app.state
     state.app_release = AppRelease()
+    state.subsonic = install_subsonic(app, state, VERSION)
 
     @app.get("/")
     def home():
@@ -260,7 +220,7 @@ def create_app():
     @app.get("/api/info")
     def info():
         reason = state.player.reason()
-        return dict(name="ora-music", version="1.2.0", server_speaker=dict(available=reason is None, reason=reason))
+        return dict(name="ora-music", version=VERSION, server_speaker=dict(available=reason is None, reason=reason))
 
     @app.post("/api/auth/login")
     def login(body: Login, request: Request):
@@ -350,7 +310,10 @@ def create_app():
         return state.library.track(tid)
 
     @api.api_route("/tracks/{tid}/stream", methods=["GET", "HEAD"])
-    def stream(tid: str, request: Request):
+    def stream(tid: str, request: Request, bitrate: int = Query(default=0, ge=0, le=320)):
+        # Datensparmodus: ?bitrate=96|128|192 … liefert MP3 mit fester Bitrate (spulbar per Range).
+        if bitrate and needs_transcode(source_info(state.library, tid), bitrate):
+            return transcode_response(state.library, tid, request, bitrate)
         return stream_response(state.library, tid, request)
 
     @app.get("/api/covers/{aid}")
@@ -375,11 +338,13 @@ def create_app():
 
     @api.post("/library/rescan")
     def rescan():
-        return state.library.scan()
+        result = state.library.scan()
+        state.loudness.wake.set()
+        return result
 
     @api.get("/library/status")
     def library_status():
-        return state.library.status()
+        return {**state.library.status(), "loudness": state.loudness.status()}
 
     @api.get("/player")
     def player_state():
@@ -465,6 +430,18 @@ def create_app():
             values = state.store.settings(changes)
             state.wake.set()
             return values
+
+    @api.get("/subsonic")
+    def subsonic_status():
+        return state.subsonic.describe()
+
+    @api.put("/subsonic")
+    def subsonic_update(body: SubsonicSettings):
+        return state.subsonic.update(enabled=body.enabled)
+
+    @api.post("/subsonic/password")
+    def subsonic_password():
+        return state.subsonic.update(new_password=True)
 
     @api.get("/downloads")
     def downloads_status():

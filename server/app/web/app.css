@@ -554,3 +554,5 @@ a.dl-chip:hover { border-color: var(--pink); color: #fff; }
   .wide-only { display: none; }
   .buttons .icon.mode { display: none; }
 }
+.readout + .check { margin-top: 18px; }
+.check + .readout { margin-top: 14px; }

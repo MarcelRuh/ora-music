@@ -4,12 +4,12 @@ Kurzfassung in der [README](../README.md). Hier stehen die Details.
 
 ## 1. Image bauen und bereitstellen
 
-Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.2.0`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
+Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.3.0`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
 
 Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
 ```sh
-sudo docker build -t ora-music-server:1.2.0 ./server     # oder: sudo docker compose build
+sudo docker build -t ora-music-server:1.3.0 ./server     # oder: sudo docker compose build
 ```
 
 Für eine neue Version das Tag erhöhen (`1.2.1`) und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
@@ -18,9 +18,9 @@ Für eine neue Version das Tag erhöhen (`1.2.1`) und `ORA_IMAGE_TAG` in `.env` 
 
 ```sh
 # auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
-sudo docker save ora-music-server:1.2.0 | gzip > ora-music-server-1.2.0.tar.gz
+sudo docker save ora-music-server:1.3.0 | gzip > ora-music-server-1.3.0.tar.gz
 # auf dem Ziel
-sudo docker load -i ora-music-server-1.2.0.tar.gz
+sudo docker load -i ora-music-server-1.3.0.tar.gz
 ```
 
 Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
@@ -124,7 +124,7 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 ## 6. Android-App und Android Auto
 
 **Installation**
-- `ORA-Music-1.2.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
+- `ORA-Music-1.3.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
 - **Einmaliger Wechsel von der Debug-App (bis 1.1.0):** Die alte App hieß intern `app.oramusic.debug`, die neue `app.oramusic`. Android behandelt sie als zwei Apps, deshalb:
   1. Neue APK installieren (die alte bleibt vorerst daneben).
   2. Die neue App öffnen und neu anmelden. Favoriten und Playlists liegen auf dem Server und sind sofort da.
@@ -146,6 +146,15 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 - Bei einem Anruf oder einer Navigationsansage pausiert die App bzw. wird leiser (Audiofokus).
 - Bricht die Verbindung ab, erscheint ein Hinweis mit **„Fortsetzen“**. Die Wiedergabe geht dann an derselben Stelle weiter.
 - Im Player gibt es links **Zufall** (an/aus) und rechts **Wiederholen** (aus → alle Titel → aktueller Titel, Symbol mit „1“). Aktive Knöpfe sind farbig, darunter steht der Modus.
+
+**Wiedergabe-Einstellungen (⋮ → „Wiedergabe“)**
+- **Lautstärke angleichen** (Standard an): Alle Titel klingen etwa gleich laut, auch beim Mischen von leisen alten und lauten neuen Aufnahmen. Der Server liefert dafür je Titel einen Wert (aus ReplayGain-Tags oder eigener Messung, Ziel −14 LUFS). Zu laute Titel macht die App leiser, zu leise hebt sie um höchstens 6 dB an. Gilt ab dem nächsten Titel auch auf dem Sperrbildschirm und in Android Auto.
+- **Datensparmodus:**
+  - *Mobil* (Standard): Über mobile Daten (genauer: jedes getaktete Netz, z. B. auch ein Handy-Hotspot) kommt die Musik als MP3 mit der gewählten Qualität, im WLAN in Originalqualität.
+  - *Immer*: immer als MP3, auch im WLAN.
+  - *Aus*: immer Originalqualität (FLAC bleibt FLAC).
+- **Qualität:** 96, 128 (Standard) oder 192 kbit/s – etwa 43, 58 bzw. 86 MB pro Stunde Musik. Zum Vergleich: FLAC braucht oft 250–400 MB pro Stunde.
+- Heruntergeladene Titel spielen immer in voller Qualität vom Handy. Die Wahl gilt je Titel: Wechselt das Netz mitten im Lied, spielt es ohne Unterbrechung im bisherigen Format weiter; ab dem nächsten Titel gilt die neue Einstellung. Vorspulen geht auch bei MP3-Umwandlung.
 
 **Favoriten und Playlists**
 - Das **Herz** bei jedem Titel (und im Player neben dem Titel) macht ihn zum Favoriten bzw. nimmt ihn wieder heraus.
@@ -208,6 +217,8 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - Bibliothek: Anzahl Titel/Alben, Musikordner lesbar, **Live-Erkennung** (aktiv/aus), letzter Scan, Rückfall-Intervall, **Bibliothek neu einlesen**.
    - **Passwort ändern:** das neue Passwort gilt sofort; alle anderen Geräte (Handy, andere Browser) werden abgemeldet.
    - **Angemeldete Geräte:** alle App- und Browser-Sitzungen mit letzter Nutzung, einzeln abmelden oder „alle anderen abmelden“.
+   - **Lautstärke-Ausgleich:** Stand der Messung (gemessen/ausstehend) und zwei Schalter: *Server-Lautsprecher* (gilt ab dem nächsten Titel, auf dem Server gespeichert) und *Dieser Browser* (nur für diesen Browser gespeichert). Der Browser macht zu laute Titel leiser, lauter als die eingestellte Lautstärke wird nichts. Die Android-App hat ihren eigenen Schalter (Abschnitt 6).
+   - **iPhone & Subsonic:** Zugang für Subsonic-Apps ein-/ausschalten, Adresse, Benutzer und das eigene Subsonic-Passwort anzeigen und kopieren, neues Passwort erzeugen – siehe Abschnitt 10.
 
 **Passwort vergessen:** In ZimaOS bzw. `.env` einen *neuen* Wert für `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten. Nur ein geänderter Wert ersetzt das in der Oberfläche gesetzte Passwort; dabei werden alle Geräte abgemeldet. Bleibt der Wert gleich, gilt weiter das zuletzt in der Oberfläche gesetzte Passwort.
 
@@ -218,7 +229,8 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 - Das Browser-Cookie `ora_session` ist HttpOnly und SameSite=Lax, hinter https zusätzlich `Secure`. Ändernde Anfragen aus dem Browser brauchen den Header `X-Ora-Web: 1` (Schutz vor CSRF).
 - Die Web-Oberfläche läuft mit strikter Content-Security-Policy: nur eigene Quellen (`'self'`), keine Inline-Skripte, keine externen Schriften oder CDNs.
 - Cover-URLs für Android Auto sind HMAC-signiert (`sig`). Der Schlüssel liegt in `/data/cover.key`.
-- Login: nach 5 Fehlversuchen kommt 429.
+- Login: nach 5 Fehlversuchen kommt 429. Fehlversuche aus Subsonic-Apps zählen mit.
+- Subsonic (`/rest`): standardmäßig aus, eigenes zufälliges Passwort statt des Admin-Passworts (das Subsonic-Protokoll verlangt, dass der Server das Passwort im Klartext kennt). `ORA_SUBSONIC=off` sperrt die Schnittstelle ganz.
 
 **Proxy-Header**
 - `X-Forwarded-*` gilt nur für Verbindungen von `ORA_TRUSTED_PROXIES`.
@@ -251,3 +263,30 @@ Jede Datei bekommt Titel, Interpret, Album (bei Playlists der Playlist-Name), Tr
 - Schreibrechte: `/music` darf kein `:ro` haben und muss für UID 1000 (bzw. `PUID`) beschreibbar sein. Optional `ORA_MUSIC_CHOWN=true` (nur wenn der Container als root startet, wie in der ZimaOS-YAML).
 - `ORA_DOWNLOAD_UMASK` (Standard `022`): neue Dateien `644`, Ordner `755`, damit Samba/andere Apps sie lesen können. `002` macht sie für die Gruppe beschreibbar.
 - Eine Anmeldung ist nötig; nur Adressen von youtube.com, music.youtube.com und youtu.be werden angenommen, Zielordner können den Musikordner nicht verlassen.
+
+## 10. iPhone und CarPlay (Subsonic)
+
+Eine eigene iPhone-App gibt es nicht. ORA spricht stattdessen das **Subsonic-Protokoll** (OpenSubsonic, API 1.16.1) unter `/rest`. Damit funktionieren viele fertige Apps; empfohlen ist **Amperfy** (kostenlos, Open Source, mit CarPlay).
+
+**Einrichten**
+1. Web-Oberfläche → **Verwaltung → iPhone & Subsonic** → „Zugang für Subsonic-Apps erlauben“ einschalten.
+2. Dort stehen **Server** (die Adresse, unter der du die Web-Oberfläche gerade geöffnet hast), **Benutzer** und **Passwort**. Das Passwort ist ein eigenes, zufälliges Passwort nur für Subsonic-Apps – dein Anmeldepasswort bleibt geheim. „Adresse kopieren“ und „Passwort kopieren“ helfen beim Übertragen.
+3. Auf dem iPhone **Amperfy** aus dem App Store installieren, als Server-Typ **Subsonic** wählen, Server-Adresse, Benutzer und Passwort eintragen und anmelden. Amperfy lädt danach die Bibliothek.
+4. **Unterwegs:** Das iPhone braucht die öffentliche HTTPS-Adresse (`https://<deine-domain>`, Abschnitt 5). Mit der LAN-Adresse (`http://192.168.…:8780`) geht es nur im Heimnetz.
+5. **CarPlay:** iPhone mit dem Auto verbinden, Amperfy erscheint als Audio-App. Navigation über Bibliothek, Playlists und Favoriten.
+
+**Was geht**
+- Ordner, Interpreten, Alben, Titel, Suche, Zufallsmix, Favoriten (Stern = Herz in ORA) und Playlists – Favoriten und Playlists sind dieselben wie in der Android-App und im Web-Player. Gespielte Titel zählen in „Zuletzt gespielt“/„Häufig gespielt“.
+- **Datensparen:** In Amperfy unter den Einstellungen eine Streaming-Bitrate für mobile Daten wählen. Der Server wandelt dann in MP3 um (wie der Datensparmodus der Android-App).
+- **Lautstärke:** Jeder Titel trägt ReplayGain-Werte (Bezug −18 LUFS). Ob die App sie nutzt, hängt von der App ab.
+- Neue Songs erscheinen nach dem nächsten Abgleich in der App (Live-Erkennung auf dem Server; in Amperfy ggf. Bibliothek aktualisieren).
+
+**Passwort und Abschalten**
+- „Neues Passwort“ erzeugt ein neues Subsonic-Passwort. Alle Subsonic-Apps müssen es danach neu eingetragen bekommen. Ein geändertes Anmeldepasswort wirkt sich auf das Subsonic-Passwort nicht aus.
+- Schalter aus → Subsonic-Apps bekommen sofort keine Antwort mehr (Fehler „ausgeschaltet“).
+- `ORA_SUBSONIC=off` (in `.env` bzw. der ZimaOS-YAML) sperrt die Schnittstelle ganz; die Verwaltung zeigt dann nur einen Hinweis.
+
+**Technik und Einstellungen**
+- `ORA_LOUDNESS` (Standard `on`) misst die Lautheit neuer Titel im Hintergrund mit ffmpeg (niedrige Priorität), `ORA_LOUDNESS_TARGET` (Standard `-14`) ist der Zielpegel in LUFS. Vorhandene ReplayGain-Tags werden ohne Messung übernommen. Eine große Bibliothek ist nach dem ersten Start nach und nach gemessen; der Stand steht in der Verwaltung.
+- `ORA_TRANSCODE_JOBS` (Standard `4`) begrenzt gleichzeitige MP3-Umwandlungen (Datensparmodus der App und Subsonic-Bitrate). Weitere Anfragen beantwortet der Server dann mit 503 (ausgelastet).
+

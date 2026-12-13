@@ -3,6 +3,8 @@ package app.oramusic.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -13,11 +15,14 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -44,6 +49,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Ein Dienst fuer alles: Handy-App, Sperrbildschirm/Benachrichtigung und Android Auto
@@ -63,21 +69,36 @@ class PlaybackService : MediaLibraryService() {
     /** Warteschlange fuer "Wiedergabe fortsetzen" (nur Titel-IDs, keine Zugangsdaten). */
     private val resumePrefs by lazy { getSharedPreferences("ora_resume", Context.MODE_PRIVATE) }
 
+    /**
+     * Datensparmodus: pro Titel einmal entschieden (0 = Original, sonst kbit/s), damit ein
+     * laufender Stream nie mitten im Titel das Format wechselt (z. B. beim Wechsel WLAN -> Mobil).
+     */
+    private val streamChoice = ConcurrentHashMap<String, Int>()
+
+    /** Hebt leise Titel an (Lautstaerke angleichen); leiser geht ueber player.volume. */
+    private var enhancer: LoudnessEnhancer? = null
+
     override fun onCreate() {
         super.onCreate()
         val httpFactory = OkHttpDataSource.Factory(app.mediaHttp)
         // Heruntergeladene Titel kommen aus dem Offline-Speicher, alles andere wie bisher vom Server.
         // Der Player schreibt selbst nichts in den Cache (das machen nur die Offline-Downloads).
-        val dataSource = CacheDataSource.Factory()
+        val cached = CacheDataSource.Factory()
             .setCache(app.offline.cache)
             .setUpstreamDataSourceFactory(DefaultDataSource.Factory(this, httpFactory))
             .setCacheWriteDataSinkFactory(null)
             .setCacheKeyFactory { spec ->
-                OfflineKeys.trackIdFromPath(spec.uri.path)?.let { OfflineKeys.cacheKey(it) }
+                // Umgewandelte Streams (?bitrate=) nie mit der heruntergeladenen Original-Datei mischen
+                if (PlaybackTuning.hasBitrate(spec.uri.query)) spec.uri.toString()
+                else OfflineKeys.trackIdFromPath(spec.uri.path)?.let { OfflineKeys.cacheKey(it) }
                     ?: spec.key ?: spec.uri.toString()
             }
+        // Datensparmodus: auf mobilen Daten den Server um eine kleinere MP3 bitten
+        val dataSource = ResolvingDataSource.Factory(cached) { spec -> withDataSaver(spec) }
+        // Umgewandelte MP3s haben keinen Xing-Header: Spulen ueber die konstante Bitrate
+        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource, extractors))
             // Audiofokus: bei Anrufen/Navigationsansagen pausieren bzw. leiser, danach fortsetzen
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -91,7 +112,15 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = saveResume()
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                saveResume()
+                applyGain()
+                pruneStreamChoices()
+            }
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                releaseEnhancer()
+                applyGain()
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) saveResume()
             }
@@ -109,6 +138,8 @@ class PlaybackService : MediaLibraryService() {
         session = MediaLibrarySession.Builder(this, player, LibraryCallback())
             .setSessionActivity(open)
             .build()
+        // Schalter "Lautstaerke angleichen" wirkt sofort auf den laufenden Titel
+        scope.launch { app.playbackPrefs.normalize.collect { applyGain() } }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -122,6 +153,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         saveResume()
         scope.cancel()
+        releaseEnhancer()
         session?.run {
             player.release()
             release()
@@ -192,6 +224,62 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
         }
+    }
+
+    /** Stream-Adresse je nach Datensparmodus um ?bitrate= ergaenzen (laeuft im Lade-Thread). */
+    private fun withDataSaver(spec: DataSpec): DataSpec {
+        val id = OfflineKeys.trackIdFromPath(spec.uri.path) ?: return spec
+        if (PlaybackTuning.hasBitrate(spec.uri.query)) return spec
+        val kbps = streamChoice.computeIfAbsent(id) { chooseKbps(it) }
+        if (kbps <= 0) return spec
+        return spec.withUri(Uri.parse(PlaybackTuning.withBitrate(spec.uri.toString(), kbps)))
+    }
+
+    private fun chooseKbps(id: String): Int {
+        val prefs = app.playbackPrefs
+        val metered = getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false
+        return PlaybackTuning.streamKbps(prefs.dataSaver.value, metered, app.offline.isDownloaded(id), prefs.kbps.value) ?: 0
+    }
+
+    /** Nur die Entscheidungen fuer den laufenden und den naechsten Titel behalten. */
+    private fun pruneStreamChoices() {
+        val keep = HashSet<String>()
+        player.currentMediaItem?.mediaId?.let(keep::add)
+        val next = player.nextMediaItemIndex
+        if (next != C.INDEX_UNSET) keep += player.getMediaItemAt(next).mediaId
+        streamChoice.keys.retainAll(keep)
+    }
+
+    /** Lautstaerke angleichen: leise Titel anheben, laute absenken (Messwert vom Server). */
+    private fun applyGain() {
+        if (!::player.isInitialized) return
+        val extras = player.currentMediaItem?.mediaMetadata?.extras
+        val db = if (extras != null && extras.containsKey(BrowseIds.EXTRA_GAIN)) extras.getDouble(BrowseIds.EXTRA_GAIN) else null
+        val plan = PlaybackTuning.gain(db, app.playbackPrefs.normalize.value)
+        player.volume = plan.volume
+        setBoost(plan.boostMb)
+    }
+
+    private fun setBoost(mb: Int) {
+        try {
+            if (mb <= 0) {
+                enhancer?.enabled = false
+                return
+            }
+            val sessionId = player.audioSessionId
+            if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
+            val e = enhancer ?: LoudnessEnhancer(sessionId).also { enhancer = it }
+            e.setTargetGain(mb)
+            e.enabled = true
+        } catch (e: RuntimeException) {
+            // Effekt auf diesem Geraet nicht verfuegbar: dann nur absenken, nie anheben
+            releaseEnhancer()
+        }
+    }
+
+    private fun releaseEnhancer() {
+        try { enhancer?.release() } catch (_: RuntimeException) { }
+        enhancer = null
     }
 
     /** Hat das Handy gerade gar kein Internet? */

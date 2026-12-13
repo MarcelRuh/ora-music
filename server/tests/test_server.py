@@ -109,7 +109,7 @@ def test_logout_and_restart(env, monkeypatch):
     monkeypatch.delenv("ORA_ADMIN_PASSWORD")
     with TestClient(create_app()) as c:
         assert c.get("/api/tracks", headers=h).json() == t
-        assert c.get("/api/settings", headers=h).json() == dict(server_volume=34, scan_interval=12)
+        assert c.get("/api/settings", headers=h).json() == dict(server_volume=34, scan_interval=12, normalize=True)
         assert c.get("/api/player", headers=h).json()["volume"] == 34
         assert c.post("/api/auth/logout", headers=h).status_code == 204
         assert c.get("/api/auth/me", headers=h).status_code == 401

@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.FilterChip
@@ -121,6 +122,9 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
+import app.oramusic.playback.DataSaver
+import app.oramusic.playback.PlaybackTuning
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
@@ -299,15 +303,21 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
     }
 }
 
-/** Menue oben rechts: Nach Updates suchen, Abmelden (mit Rueckfrage, wenn Downloads auf dem Handy liegen). */
+/** Menue oben rechts: Wiedergabe, Nach Updates suchen, Abmelden (mit Rueckfrage, wenn Downloads auf dem Handy liegen). */
 @Composable
 fun MoreMenu(vm: MainViewModel) {
     var open by remember { mutableStateOf(false) }
     var askLogout by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
     val index by vm.offlineIndex.collectAsState()
     Box {
         IconButton({ open = true }) { Icon(Icons.Filled.MoreVert, "Weitere Optionen") }
         DropdownMenu(open, { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Wiedergabe") },
+                leadingIcon = { Icon(Icons.Filled.Tune, null) },
+                onClick = { open = false; settings = true },
+            )
             if (vm.updatesEnabled) {
                 DropdownMenuItem(
                     text = { Text("Nach Updates suchen") },
@@ -334,7 +344,72 @@ fun MoreMenu(vm: MainViewModel) {
             dismissButton = { TextButton({ askLogout = false }) { Text("Abbrechen") } },
         )
     }
+    if (settings) PlaybackSettingsDialog(vm) { settings = false }
 }
+
+/** Einstellungen fuer die Wiedergabe auf dem Handy: Lautstaerke angleichen und Datensparmodus. */
+@Composable
+fun PlaybackSettingsDialog(vm: MainViewModel, onDismiss: () -> Unit) {
+    val normalize by vm.normalize.collectAsState()
+    val saver by vm.dataSaver.collectAsState()
+    val kbps by vm.saverKbps.collectAsState()
+    val hint = @Composable { text: String ->
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Wiedergabe") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Lautstaerke angleichen")
+                        hint("Alle Titel klingen etwa gleich laut. Der Server misst dafuer jeden Titel einmal.")
+                    }
+                    Switch(normalize, { vm.setNormalize(it) })
+                }
+                Spacer(Modifier.height(20.dp))
+                Text("Datensparmodus")
+                Spacer(Modifier.height(6.dp))
+                val modes = listOf(DataSaver.OFF to "Aus", DataSaver.MOBILE to "Mobil", DataSaver.ALWAYS to "Immer")
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    modes.forEachIndexed { i, (mode, label) ->
+                        SegmentedButton(
+                            selected = saver == mode, onClick = { vm.setDataSaver(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(i, modes.size),
+                        ) { Text(label) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                hint(when (saver) {
+                    DataSaver.OFF -> "Titel kommen immer in Originalqualitaet."
+                    DataSaver.MOBILE -> "Ueber mobile Daten schickt der Server eine kleinere MP3, im WLAN das Original."
+                    DataSaver.ALWAYS -> "Der Server schickt immer eine kleinere MP3."
+                } + " Heruntergeladene Titel spielen immer in voller Qualitaet.")
+                if (saver != DataSaver.OFF) {
+                    Spacer(Modifier.height(14.dp))
+                    Text("Qualitaet")
+                    Spacer(Modifier.height(6.dp))
+                    val choices = PlaybackTuning.KBPS_CHOICES
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        choices.forEachIndexed { i, value ->
+                            SegmentedButton(
+                                selected = kbps == value, onClick = { vm.setSaverKbps(value) },
+                                shape = SegmentedButtonDefaults.itemShape(i, choices.size),
+                            ) { Text("$value") }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    hint("kbit/s · etwa ${mbPerHour(kbps)} MB pro Stunde Musik")
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Fertig") } },
+    )
+}
+
+/** Datenmenge pro Stunde bei einer Bitrate (kbit/s). */
+fun mbPerHour(kbps: Int): Int = kbps * 3600 / 8 / 1000
 
 /** Hinweis "Update verfuegbar" mit Installation per Tipp (nur Release-App). */
 @Composable

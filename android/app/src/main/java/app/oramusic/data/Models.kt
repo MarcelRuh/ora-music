@@ -44,6 +44,8 @@ data class Track(
     val favorite: Boolean = false,
     /** Nur in Playlists: Position des Eintrags (0-basiert, fuer Entfernen/Verschieben). */
     val position: Int? = null,
+    /** Lautstaerke-Ausgleich in dB (vom Server gemessen, Ziel -14 LUFS); null = noch nicht gemessen. */
+    @SerialName("gain_db") val gainDb: Double? = null,
 )
 
 @Serializable

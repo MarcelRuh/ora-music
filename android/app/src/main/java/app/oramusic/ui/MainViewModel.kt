@@ -31,6 +31,7 @@ import app.oramusic.data.Track
 import app.oramusic.offline.OfflineIndex
 import app.oramusic.offline.OfflineKeys
 import app.oramusic.offline.OfflineStatus
+import app.oramusic.playback.DataSaver
 import app.oramusic.playback.PlaybackService
 import app.oramusic.playback.toMediaItem
 import coil.ImageLoader
@@ -105,6 +106,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val offlineStatus: StateFlow<OfflineStatus> = ora.offline.status
     val offlineIndex: StateFlow<OfflineIndex> = ora.offline.index
     val wifiOnly: StateFlow<Boolean> = ora.offline.wifiOnly
+
+    // ---------------- Wiedergabe (Lautstaerke angleichen, Datensparmodus) ----------------
+    val normalize: StateFlow<Boolean> = ora.playbackPrefs.normalize
+    val dataSaver: StateFlow<DataSaver> = ora.playbackPrefs.dataSaver
+    val saverKbps: StateFlow<Int> = ora.playbackPrefs.kbps
 
     val local = MutableStateFlow(NowPlaying())
     val server = MutableStateFlow(NowPlaying(available = false))
@@ -393,6 +399,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (t.isNotEmpty()) playTracks(t, 0)
     }
     fun setWifiOnly(on: Boolean) = ora.offline.setWifiOnly(on)
+    fun setNormalize(on: Boolean) = ora.playbackPrefs.setNormalize(on)
+    fun setDataSaver(mode: DataSaver) = ora.playbackPrefs.setDataSaver(mode)
+    fun setSaverKbps(kbps: Int) = ora.playbackPrefs.setKbps(kbps)
     fun retryDownloads() = ora.offline.requestSync()
 
     fun clearMessage() { message.value = null }

@@ -132,6 +132,12 @@ class Player:
         self.mpv.start()
         self.mpv.command("set_property", "pause", True)
         self.mpv.command("set_property", "volume", self.volume)
+        # Lautstärke-Ausgleich: gemessene Verstärkung des Titels als Audiofilter.
+        gain = track.get("gain_db") if self.store.settings().get("normalize", True) else None
+        try:
+            self.mpv.command("set_property", "af", f"lavfi=[volume={gain:.2f}dB]" if gain else "")
+        except Exception:  # noqa: BLE001 – ohne Filter weiterspielen
+            pass
         self.mpv.command("loadfile", str(path), "replace", wait_loaded=True)
         if position:
             self.mpv.command("seek", position / 1000, "absolute+exact")

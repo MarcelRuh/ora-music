@@ -25,6 +25,8 @@ services:
       ORA_MUSIC_CHOWN: "false"
       ORA_SERVER_SPEAKER: auto
       ORA_AUDIO_DEVICE: auto
+      # iPhone/CarPlay über Subsonic-Apps (z. B. Amperfy): Zugang in der Verwaltung einschalten, off sperrt ihn
+      ORA_SUBSONIC: "on"
       TZ: Europe/Berlin
     # Optionale gezielte Audio-Freigabe (Kartennummer und Audio-GID des Hosts anpassen):
     # devices:

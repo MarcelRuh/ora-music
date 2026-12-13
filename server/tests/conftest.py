@@ -25,7 +25,7 @@ def env(tmp_path, monkeypatch):
     for k in ("ORA_ADMIN_PASSWORD_FILE",):
         monkeypatch.delenv(k, raising=False)
     for k, v in dict(ORA_ADMIN_USER="admin", ORA_ADMIN_PASSWORD=password, ORA_SCAN_INTERVAL="0", ORA_WATCH="off",
-                     ORA_DATA_DIR=str(data), ORA_MUSIC_DIR=str(music), ORA_SERVER_SPEAKER="off").items():
+                     ORA_DATA_DIR=str(data), ORA_MUSIC_DIR=str(music), ORA_SERVER_SPEAKER="off", ORA_LOUDNESS="off").items():
         monkeypatch.setenv(k, v)
     return music, data, password
 

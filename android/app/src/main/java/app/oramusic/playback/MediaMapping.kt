@@ -24,6 +24,8 @@ object BrowseIds {
     const val DOWNLOADS = "downloads"
     const val LOGIN_HINT = "login_hint"
     const val EXTRA_ALBUM_ID = "ora.album_id"
+    /** Lautstaerke-Ausgleich des Titels in dB (Double). */
+    const val EXTRA_GAIN = "ora.gain"
 
     private val TRACK_ID = Regex("^t_[0-9a-f]{64}$")
     private val PLAYLIST_ID = Regex("^p_[0-9a-f]{16}$")
@@ -76,7 +78,10 @@ fun Track.toMediaItem(base: String): MediaItem {
         .setIsBrowsable(false)
         .setIsPlayable(true)
         .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-        .setExtras(Bundle().apply { albumId?.let { putString(BrowseIds.EXTRA_ALBUM_ID, it) } })
+        .setExtras(Bundle().apply {
+            albumId?.let { putString(BrowseIds.EXTRA_ALBUM_ID, it) }
+            gainDb?.let { putDouble(BrowseIds.EXTRA_GAIN, it) }
+        })
         .build()
     return MediaItem.Builder()
         .setMediaId(id)

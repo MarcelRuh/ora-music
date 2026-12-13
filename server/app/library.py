@@ -10,13 +10,16 @@ from threading import Lock
 import mutagen
 
 from .core import Problem, digest, missing, now
+from .loudness import gain_db, replaygain
 
 MIME = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4",
         "ogg": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav"}
 COVER_NAMES = ("cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png")
 TRACKS = """SELECT t.*, a.artwork AS album_art,
-             EXISTS(SELECT 1 FROM favorites f WHERE f.track_id=t.id) AS favorite
-             FROM tracks t JOIN albums a ON a.id=t.album_id"""
+             EXISTS(SELECT 1 FROM favorites f WHERE f.track_id=t.id) AS favorite,
+             l.lufs AS loudness_lufs, l.peak AS loudness_peak
+             FROM tracks t JOIN albums a ON a.id=t.album_id
+             LEFT JOIN loudness l ON l.id=t.id AND l.stamp=t.stamp"""
 ARTISTS = """SELECT artist AS name, COUNT(DISTINCT album_id) AS album_count,
              COUNT(*) AS track_count FROM tracks GROUP BY artist"""
 ORDER = " ORDER BY fold(t.artist), fold(t.album), t.disc_no, t.track_no, fold(t.title), t.id"
@@ -63,12 +66,13 @@ def read_tags(file, relative, sidecar):
             image = bytes(pictures[0])
     if not image and sidecar:
         image = sidecar.read_bytes()
+    gain = replaygain(raw)
     return dict(title=first("title", "TIT2") or title, artist=artist, album=album,
                 album_artist=album_artist, album_id=album_id,
                 track_no=number(first("tracknumber", "TRCK")) or (number(numeric[1]) if numeric else None),
                 disc_no=number(first("discnumber", "TPOS")) or 1,
                 year=number(first("date", "TDRC")[:4]), duration_ms=round(getattr(meta.info, "length", 0) * 1000),
-                format=relative.suffix[1:].lower()), image
+                format=relative.suffix[1:].lower()), image, gain
 
 
 class Library:
@@ -85,7 +89,7 @@ class Library:
                 raise Problem(503, "MUSIC_DIR_UNREADABLE", "Prüfe Pfad und Leserechte des Musikordners.")
             with self.store.db() as db:
                 old = dict(db.execute("SELECT id, stamp FROM tracks"))
-            seen, changes = set(), []
+            seen, changes, gains = set(), [], []
             def failed(exc):
                 raise exc
             try:
@@ -109,7 +113,7 @@ class Library:
                         if old.get(tid) == stamp:
                             continue
                         try:
-                            fields, image = read_tags(path, rel, sidecar)
+                            fields, image, gain = read_tags(path, rel, sidecar)
                         except (mutagen.MutagenError, ValueError):
                             seen.discard(tid)
                             continue
@@ -123,15 +127,21 @@ class Library:
                                 tmp.write_bytes(image)
                                 tmp.replace(cached)
                         changes.append(dict(id=tid, path=str(rel), stamp=stamp, artwork=cover, **fields))
+                        if gain:
+                            gains.append(dict(id=tid, stamp=stamp, **gain))
             except OSError:
                 raise Problem(503, "MUSIC_DIR_UNREADABLE", "Prüfe den Musikordner und starte den Scan erneut.") from None
             removed = old.keys() - seen
             with self.store.db() as db:
                 db.executemany("DELETE FROM tracks WHERE id=?", ((k,) for k in removed))
+                db.executemany("DELETE FROM loudness WHERE id=?", ((k,) for k in removed))
                 if changes:
                     keys = list(changes[0])
                     db.executemany(f"INSERT OR REPLACE INTO tracks ({','.join(keys)}) "
                                    f"VALUES ({','.join(':'+k for k in keys)})", changes)
+                # Lautheit aus ReplayGain-Tags übernehmen; alle anderen Titel misst loudness.py nach.
+                db.executemany("INSERT OR REPLACE INTO loudness VALUES "
+                               "(:id,:stamp,:lufs,:peak,:album_lufs,:album_peak,'tag')", gains)
                 db.execute("INSERT OR REPLACE INTO private_state VALUES ('last_scan',?)", (json.dumps(now()),))
                 if changes or removed:
                     db.execute("INSERT OR REPLACE INTO private_state VALUES ('library_changed',?)",
@@ -165,6 +175,7 @@ class Library:
                     album_id = row["album_id"]
                     row["stream_url"] = f"/api/tracks/{row['id']}/stream"
                     row["favorite"] = bool(row.get("favorite"))
+                    row["gain_db"] = gain_db(row.pop("loudness_lufs", None), row.pop("loudness_peak", None))
                 row["cover_url"] = f"/api/covers/{album_id}?sig={self.store.sig(album_id)}" if cover else None
             result.append(row)
         return result

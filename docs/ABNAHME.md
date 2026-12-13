@@ -1,4 +1,4 @@
-# ORA Music – Abnahme (Stand 10.12.2026)
+# ORA Music – Abnahme (Stand 13.12.2026)
 
 Testumgebung: Projektserver Debian 13 ohne Soundkarte, ohne öffentliche Domain, ohne Handy.
 
@@ -148,16 +148,52 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
   4. Im Auto mit ausgeschalteten mobilen Daten: *Playlists → Favoriten* bzw. *Heruntergeladen* → Titel spielt ohne Netz, Skip per Lenkrad.
   5. Sobald es eine Version 1.2.1 auf dem Server gibt: Banner „Update verfügbar“ → Installieren → beim ersten Mal „Unbekannte Apps installieren“ erlauben → App startet in der neuen Version, Downloads und Anmeldung sind noch da.
 
+## Ablauf 13: iPhone/Subsonic, Lautstärke-Ausgleich, Datensparmodus (Version 1.3.0)
+
+- ✅ Server, Lautheit: `app/loudness.py` misst jeden Titel einmal im Hintergrund (ReplayGain-Tags, sonst ffmpeg EBU R128 mit `nice -n 19`), Ziel −14 LUFS, Spitze bleibt ≤ −1 dBFS, Ausgleich zwischen −20 und +12 dB. Titel-JSON hat `gain_db`, `library/status` zeigt den Fortschritt. Der Server-Lautsprecher gleicht an, wenn die Einstellung `normalize` an ist.
+- ✅ Server, Datensparmodus: `/api/tracks/{id}/stream?bitrate=` (64–320 kbit/s) liefert eine MP3 mit fester Länge. Range/206 funktioniert, Vorspulen geht also. Kleine MP3s kommen im Original. Höchstens `ORA_TRANSCODE_JOBS` gleichzeitig, danach 503.
+- ✅ Server, Subsonic (`app/subsonic.py`, OpenSubsonic 1.16.1 unter `/rest`):
+  - Standardmäßig aus, eigenes Zufallspasswort.
+  - Anmeldung über Token+Salt oder Passwort.
+  - Dieselbe Sperre nach Fehlversuchen wie beim normalen Login.
+  - `ORA_SUBSONIC=off` sperrt die Schnittstelle ganz.
+  - Tests in `tests/test_subsonic.py`. Server-Tests gesamt: 86 bestanden, pyflakes ohne Befund.
+- ✅ Server-E2E (uvicorn, ein leiser FLAC- und ein lauterer MP3-Titel):
+  - Lautheit: Beide Titel sind nach wenigen Sekunden gemessen (`gain_db` +12,0 / +8,6).
+  - `?bitrate=128`: Antwort 200 mit `X-Ora-Transcoded: mp3;128` und 640.000 Bytes für 40 s (ffprobe: MP3, 128 kbit/s). Range ab der Mitte liefert 206. Ohne `bitrate` kommt das FLAC-Original.
+  - Subsonic: Ausgeschaltet kommt Fehler 50 mit Hinweis. Eingeschaltet:
+    - `ping` gibt `ok`, falsches Passwort gibt Fehler 40.
+    - `getAlbumList2`, `getAlbum` (mit `replayGain`) und `getIndexes` liefern Daten.
+    - `stream&maxBitRate=96` liefert `mp3;96`.
+    - `star` erscheint in `getStarred2` und unter den ORA-Favoriten.
+  - Das Log enthält weder Passwort noch Token.
+- ✅ Container-E2E (Image `ora-music-server:1.3.0`, Port 8780): Lautheit gemessen, `/rest/ping` ok, `stream&maxBitRate=128` liefert eine MP3 mit 128 kbit/s, `/api/app/latest` meldet 1.3.0. Im Log stehen keine Geheimnisse.
+- ✅ Web (Playwright): Verwaltung → *Lautstärke-Ausgleich* (Schalter „Server-Lautsprecher“ und „Dieser Browser“, Fortschritt der Messung) und *iPhone & Subsonic* (Einschalten, Adresse/Benutzer/Passwort kopieren, neues Passwort). Der Web-Player senkt laute Titel nur ab und hebt nichts an. Keine Konsolenfehler.
+- ✅ App 1.3.0: ⋮ → „Wiedergabe“ mit drei Einstellungen:
+  - *Lautstärke angleichen*: leiser über die Player-Lautstärke, lauter über `LoudnessEnhancer`, höchstens +6 dB.
+  - *Datensparmodus*: Aus, nur mobil oder immer.
+  - *Qualität*: 96, 128 oder 192 kbit/s.
+
+  Die Entscheidung gilt pro Titel, ein Titel wechselt also beim Netzwechsel nicht mittendrin. Heruntergeladene Titel spielen immer im Original aus dem Speicher.
+- ✅ Release-Build: Paket `app.oramusic`, versionCode 4, versionName 1.3.0, signiert (CN=ORA Music, `apksigner verify` OK). 33 Unit-Tests, 0 Fehler (neu: `PlaybackTuningTest`). dex-Prüfung leer.
+- ⏳ **iPhone, CarPlay und Handy (Marcel):**
+  1. Server auf 1.3.0 aktualisieren. In der Verwaltung unter *iPhone & Subsonic* den Zugang einschalten.
+  2. Auf dem iPhone Amperfy installieren und die Server-Adresse, den Benutzer und das Passwort aus der Verwaltung eintragen. Unterwegs braucht es die HTTPS-Adresse hinter dem Proxy.
+  3. Ordner, Alben und Favoriten erscheinen in Amperfy. Ein Titel spielt, Vorspulen geht, ein Herz in Amperfy erscheint in ORA unter *Favoriten*.
+  4. iPhone im Auto verbinden: Amperfy erscheint in CarPlay, Titel starten, Skip per Lenkrad.
+  5. Auf dem Android-Handy das Update auf 1.3.0 über das Banner installieren. ⋮ → „Wiedergabe“ → Datensparmodus „Nur mobil“, dann mobile Daten an und WLAN aus. Ein neuer Titel kommt als kleine MP3, sichtbar am geringeren Verbrauch in den Android-Datennutzungs-Einstellungen.
+  6. Lautheit prüfen: einen sehr leisen und einen sehr lauten Titel hintereinander spielen, auf dem Handy, im Browser und über den Server-Lautsprecher. Beide sollen ähnlich laut sein. Mit dem Schalter aus kommt der Unterschied zurück.
+
 ## Ausgeführte Build- und Testbefehle
 
 ```sh
-# Server-Unit-Tests (76 passed)
+# Server-Unit-Tests (86 passed) und pyflakes (leer)
 # Web-Oberfläche: Syntaxprüfung
 node --check server/app/web/app.js
-cd server && PYTHONPATH=. .venv/bin/pytest -q
+cd server && PYTHONPATH=. .venv/bin/pytest -q && .venv/bin/python -m pyflakes app tests
 
 # Image (EXIT=0)
-sudo docker build -t ora-music-server:1.2.0 ./server
+sudo docker build -t ora-music-server:1.3.0 ./server
 
 # Container-E2E
 mkdir -p /tmp/ora-e2e/{music,data,run} && sudo chown 1000:1000 /tmp/ora-e2e/data
@@ -175,13 +211,19 @@ cd android && ANDROID_HOME=$HOME/android-sdk ./gradlew assembleDebug testDebugUn
   -Dorg.gradle.jvmargs=-Xmx1536m -Dorg.gradle.workers.max=2
 unzip -p app/build/outputs/apk/debug/app-debug.apk 'classes*.dex' | strings | grep -iE 'client_secret|ORA_ADMIN|music\.example|spotify'   # leer
 
-# Android 1.2.0 Release (BUILD SUCCESSFUL, 28 Tests, 0 Fehler)
+# Server-E2E 1.3.0 (Lautheit, ?bitrate=, Subsonic) – siehe Ablauf 13
+curl -D - -H "Authorization: Bearer …" ".../api/tracks/<id>/stream?bitrate=128"             # 200, X-Ora-Transcoded: mp3;128
+curl ".../rest/ping.view?u=admin&t=<md5(passwort+salt)>&s=<salt>&v=1.16.1&c=test&f=json"  # status ok
+curl -D - ".../rest/stream?u=…&t=…&s=…&v=1.16.1&c=test&id=<id>&maxBitRate=96"             # mp3;96
+
+# Android 1.3.0 Release (BUILD SUCCESSFUL, 33 Tests, 0 Fehler)
 ANDROID_HOME=$HOME/android-sdk ./gradlew assembleRelease testReleaseUnitTest --no-daemon \
   -Dorg.gradle.jvmargs=-Xmx1536m -Dorg.gradle.workers.max=2
-aapt2 dump badging app/build/outputs/apk/release/app-release.apk      # app.oramusic, versionCode 3, 1.2.0
+aapt2 dump badging app/build/outputs/apk/release/app-release.apk      # app.oramusic, versionCode 4, 1.3.0
 apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk   # CN=ORA Music
 unzip -p app/build/outputs/apk/release/app-release.apk 'classes*.dex' | strings | grep -iE 'client_secret|ORA_ADMIN|music\.example|spotify'   # leer
 ```
 
-APK: `ORA-Music-1.2.0.apk` (= `app-release.apk`, Paket `app.oramusic`, versionCode 3), 16.232.836 Bytes, SHA-256 `18b300c2a4e729752cef40b35d9df752e543576a5ea500a90d905072e3d07602`.
-Vorher: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-256 `73011d364c8546cde5b46bbe1c2acd786e34016cd64272cc57fa29ddddc43b76`.
+APK: `ORA-Music-1.3.0.apk` (= `app-release.apk`, Paket `app.oramusic`, versionCode 4), 16.249.220 Bytes, SHA-256 `e9cc84e91ccacf5ce55fb7180895b08390245a55ef45255055e546e12fe40806`.
+Vorher: `ORA-Music-1.2.0.apk` (versionCode 3), 16.232.836 Bytes, SHA-256 `18b300c2a4e729752cef40b35d9df752e543576a5ea500a90d905072e3d07602`.
+Davor: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-256 `73011d364c8546cde5b46bbe1c2acd786e34016cd64272cc57fa29ddddc43b76`.
