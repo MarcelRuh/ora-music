@@ -1,5 +1,6 @@
-# ZimaOS / CasaOS – diese Datei allein importieren. Keine .env und kein Build nötig.
-# Vor dem ersten Start das Passwort lokal eintragen und beide Hostpfade prüfen.
+# ORA Music mit Docker Compose (Linux auf amd64 oder arm64). Keine .env und kein Build nötig.
+# Vor dem ersten Start das Passwort lokal eintragen und beide source-Pfade an
+# vorhandene Ordner auf dem Host anpassen. Die Pfade unter /DATA sind Beispiele.
 # Bei Updates die bisherigen Einstellungen und insbesondere den Datenordner beibehalten.
 # Für den lokalen Build mit .env gibt es compose.local.yaml.
 services:
@@ -38,6 +39,8 @@ services:
     #   - /dev/snd/pcmC1D0p:/dev/snd/pcmC1D0p
     #   - /dev/snd/timer:/dev/snd/timer
     # group_add: ["29"]
+
+# Optionale Angaben für den Import in ZimaOS oder CasaOS.
 x-casaos:
   architectures:
     - amd64
@@ -52,9 +55,9 @@ x-casaos:
   port_map: "8780"
   scheme: http
   tagline:
-    de_de: Selbst gehosteter Musikserver
-    en_us: Self-hosted music server
+    de_de: Selbst gehosteter Musikserver mit Webplayer, Android-App und Subsonic
+    en_us: Self-hosted music server with a web player, Android app and Subsonic support
   title:
-    custom: ora-music
-    de_de: ora-music
-    en_us: ora-music
+    custom: ORA Music
+    de_de: ORA Music
+    en_us: ORA Music

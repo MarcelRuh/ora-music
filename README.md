@@ -1,45 +1,54 @@
 # ORA Music
 
-Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver – im **Ora-Design**. Die Musik wird so angezeigt, wie sie auf der Platte liegt: **Ordner sind die Hauptansicht** (z. B. Ordner *Remix1* → seine Lieder), Alben, Interpreten und Titel gibt es zusätzlich. Abspielen über die **Server-Lautsprecher**, im **Browser**, auf dem **Handy**, in **Android Auto** und – über Subsonic-Apps wie Amperfy – auf dem **iPhone und in CarPlay**.
+**ORA Music ist ein selbst gehosteter Musikserver für Docker.** Du kannst ihn auf einem Linux-Server oder NAS mit Docker Compose betreiben. Der Webplayer und die Android-App zeigen deine MP3- und FLAC-Dateien in derselben Ordnerstruktur wie auf deiner Festplatte. Du kannst auch nach Alben, Interpreten und Titeln suchen.
 
-| Teil | Ort |
-|---|---|
-| Server (FastAPI, SQLite, mpv) | `server/`, fertiges Image `ghcr.io/marcelruh/ora-music` (amd64/arm64, wöchentlich neu gebaut für ein aktuelles yt-dlp) oder lokal gebaut `ora-music-server:1.4.1` |
-| Android-App (Kotlin, Compose, Media3) | `android/`, signierte Release-APK `android/app/build/outputs/apk/release/app-release.apk` (Paket `app.oramusic`); die aktuelle APK steckt auch im Server-Image (Updates in der App, Download in der Verwaltung) |
-| Compose / ZimaOS | [`compose.yaml`](compose.yaml) für ZimaOS und Docker, `compose.local.yaml` mit `.env.example` und optional `compose.audio.yaml` für den lokalen Build |
-| Logo / Icons | `branding/ora-music-logo.png`, Icons erzeugt mit `branding/make_icons.py` |
-| Ausführliche Anleitung + Abnahme | [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md), [`docs/ABNAHME.md`](docs/ABNAHME.md), [`server/tests/ABNAHME.md`](server/tests/ABNAHME.md) |
-| Web-Oberfläche (Web-Player + Verwaltung) | im Server enthalten: `http://<host>:8780/`, Verwaltung unter `/admin` |
-| API | [`API.md`](API.md) |
+- **Im Browser** hörst du Musik, verwaltest Playlists und steuerst bei Bedarf die Lautsprecher am Server.
+- **Auf Android** kannst du Musik streamen, für unterwegs herunterladen und mit Android Auto abspielen.
+- **Auf dem iPhone und in CarPlay** greifst du über eine Subsonic-App wie Amperfy auf deine Bibliothek zu.
+
+[Compose-Datei](compose.yaml) · [Anleitung](docs/ANLEITUNG.md) · [ZimaOS-Import](docs/ANLEITUNG.md#4-zimaos) · [API](API.md)
 
 ## 1. Installation
 
-**ZimaOS oder Docker Compose mit fertigem Image (Standard)**
+### Schnellstart mit Docker Compose
 
-Die [`compose.yaml`](compose.yaml) ist identisch mit der [ZimaOS-Vorlage](zimaos/ora-music.compose.yaml). Beide verwenden das fertige Image und brauchen keine `.env`.
+Das fertige Image `ghcr.io/marcelruh/ora-music:latest` gibt es für `linux/amd64` und `linux/arm64`. Du brauchst dafür nur die [`compose.yaml`](compose.yaml).
 
-1. In einer privaten Kopie `ORA_ADMIN_PASSWORD=` ausfüllen. Die beiden Host-Ordner für Musik (`/DATA/Media/Music`) und Daten (`/DATA/AppData/ora-music`) müssen vorhanden sein. Bei Bedarf die Pfade unter `source` ändern.
-2. Die YAML im [ZimaOS-Dashboard importieren](docs/ANLEITUNG.md#4-zimaos). Für Docker Compose im Ordner der Kopie `sudo docker compose up -d` ausführen.
-3. `http://<LAN-IP>:8780/` öffnen und anmelden.
+1. Speichere die Datei in einem eigenen, privaten Ordner. Trage unter `ORA_ADMIN_PASSWORD` ein eigenes Passwort ein. Schreibe ein wörtliches `$` als `$$`.
+2. Passe unter `volumes` die beiden `source`-Pfade an vorhandene Ordner auf deinem Server an. Die `target`-Pfade bleiben unverändert.
 
-**Lokal bauen (`compose.local.yaml` mit `.env`)**
+   | Ordner auf dem Server (`source`, Beispiel) | Im Container (`target`) | Inhalt |
+   |---|---|---|
+   | `/srv/music` | `/music` | Deine Musikbibliothek. Für Downloads braucht UID 1000 Schreibrechte. |
+   | `/srv/ora-music/data` | `/data` | Nur für ORA Music. Der Container kann hier beim Start die Dateibesitzer ändern. Beim Update beibehalten. |
+
+3. Prüfe und starte den Dienst im Ordner der Compose-Datei.
+
+   ```sh
+   sudo docker compose config --quiet
+   sudo docker compose up -d
+   ```
+
+4. Öffne im Heimnetz `http://<Server-IP>:8780/` und melde dich mit `admin` und deinem Passwort an. Die Verwaltung findest du unter `/admin`.
+
+### Import in ZimaOS oder CasaOS
+
+Du kannst dieselbe Datei über die Oberfläche importieren. Die [Importvorlage](zimaos/ora-music.compose.yaml) ist identisch. Die Angaben unter `x-casaos` sind für das Dashboard vorgesehen. Die [Anleitung für ZimaOS](docs/ANLEITUNG.md#4-zimaos) erklärt den Import. Eine bestehende Installation braucht keinen Neuimport.
+
+### Lokal aus dem Quellcode bauen
+
+Kopiere [`.env.example`](.env.example) nach `.env` und passe Passwort, Hostpfade und gegebenenfalls den Reverse-Proxy an. Lege den Datenordner mit Schreibrechten für `PUID` und `PGID` an. Starte dann im Projektordner den lokalen Build.
 
 ```sh
-cp .env.example .env            # Pfade, ORA_ADMIN_PASSWORD, ORA_TRUSTED_PROXIES anpassen
-sudo install -d -o 1000 -g 1000 /DATA/AppData/ora-music   # Datenordner = ORA_DATA_HOST_DIR
-sudo install -d -o 1000 -g 1000 /DATA/Media/Music             # Musikordner = ORA_MUSIC_HOST_DIR, für Downloads beschreibbar
-sudo docker build -t ora-music-server:1.4.1 ./server
-sudo docker compose -f compose.local.yaml up -d
-sudo docker compose -f compose.local.yaml ps          # Status "healthy"
+sudo docker compose -f compose.local.yaml up -d --build
+sudo docker compose -f compose.local.yaml ps
 ```
 
-Mit Soundkarte lautet der Befehl `sudo docker compose -f compose.local.yaml -f compose.audio.yaml up -d` (Anleitung, Abschnitt 3).
+Für eine Soundkarte ergänze vor `up` die Option `-f compose.audio.yaml`. Wenn du bereits lokal mit einer älteren `.env` arbeitest, ergänze dort `COMPOSE_FILE=compose.local.yaml` oder gib weiterhin `-f compose.local.yaml` an. Weitere Hinweise zu Build, Audio und Reverse-Proxy findest du in der [Anleitung](docs/ANLEITUNG.md).
 
-**Bei bestehenden ZimaOS-Installationen ist kein Neuimport nötig.** Wer bisher lokal mit `.env` gebaut hat, ergänzt dort vor dem nächsten Start `COMPOSE_FILE=compose.local.yaml` oder verwendet `-f compose.local.yaml`. Die [Anleitung](docs/ANLEITUNG.md) erklärt den Umstieg in Abschnitt 2 und die Proxy-Einstellungen in Abschnitt 5.
+## 2. Anmeldung in der Android-App
 
-## 2. Anmeldung
-
-1. `ORA-Music-1.4.1.apk` auf das Handy kopieren und installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
+1. In der Webverwaltung unter **Android-App → APK herunterladen** die signierte App vom Server laden und auf dem Handy installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
 2. App öffnen und die **Server-Adresse** eintragen. Im vertrauenswürdigen Heimnetz direkt über `http://<LAN-IP>:8780`, bei öffentlichen Adressen und Proxys ab 1.4.0 ausschließlich über `https://<deine-domain>`. Ab Android 17 bei einem lokalen Server den Zugriff auf das Heimnetz erlauben.
 3. **Benutzername** und **Passwort** aus der Compose-Datei bzw. `.env` eingeben (`ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD`). Das Token wird verschlüsselt im Android-Keystore gespeichert.
 4. Android Auto nutzt dieselbe Anmeldung. Ohne Anmeldung zeigt das Auto nur den Hinweis „Bitte zuerst ORA Music auf dem Handy anmelden“.
@@ -64,7 +73,7 @@ Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und 
 - **Downloads:** YouTube-Videos und ganze Playlists als Audio direkt in einen Ordner laden (z. B. `Remix1/YouTube`), Playlists auf Wunsch in einem eigenen Unterordner. Formate: *Original* (beste Qualität, Opus/M4A ohne Umwandlung), *M4A* oder *MP3*. Der Server übernimmt verfügbare Metadaten und Bilder, auch aus Opus-Dateien. Nach dem Download liest er die Bibliothek automatisch neu ein. Jeder Titel kann sein eigenes Cover haben. Dafür muss der Musikordner beschreibbar sein (Anleitung, Abschnitt 9). **Lade nur Inhalte herunter, die du herunterladen darfst** (eigene Uploads, gemeinfreie oder passend lizenzierte Musik).
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, **Lautstärke-Ausgleich** (Stand der Messung, Schalter für Server-Lautsprecher und diesen Browser), **iPhone & Subsonic** (Zugang ein/aus, Adresse und eigenes Passwort), Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden, **Android-App** (Version auf dem Server und „APK herunterladen“ für die Erstinstallation).
 
-Passwort vergessen? Einen neuen Wert in `ORA_ADMIN_PASSWORD` eintragen. Den Container durch Speichern der App-Einstellungen in ZimaOS oder mit dem passenden `up -d` neu erstellen. Die Passwortänderung meldet alle Geräte ab.
+Passwort vergessen? Einen neuen Wert in `ORA_ADMIN_PASSWORD` eintragen. Führe den Startbefehl aus Abschnitt 1 erneut aus oder speichere die geänderten Einstellungen im Dashboard. Die Passwortänderung meldet alle Geräte ab.
 
 ## 5. iPhone und CarPlay (Subsonic)
 
@@ -75,6 +84,15 @@ Eine eigene iPhone-App gibt es nicht. Der Server spricht aber das verbreitete **
 3. Ordner, Alben, Favoriten und Playlists sind dieselben wie in App und Web-Player; CarPlay zeigt die Bibliothek im Auto. Datensparen stellt man in Amperfy über die Streaming-Bitrate ein, der Server wandelt dann in MP3 um.
 
 Details: Anleitung, Abschnitt 10.
+
+## Projektübersicht
+
+| Bereich | Dateien und Technik |
+|---|---|
+| Server und Webplayer | [`server/`](server/) mit FastAPI, SQLite und mpv. Das veröffentlichte Image wird für aktuelle yt-dlp-Versionen auch wöchentlich neu gebaut. |
+| Android-App | [`android/`](android/) mit Kotlin, Jetpack Compose und Media3. Die Release-APK liegt nach dem Build unter `android/app/build/outputs/apk/release/app-release.apk`. Das veröffentlichte Server-Image enthält die APK für Installation und Updates. |
+| Logo und Icons | [Logo](branding/ora-music-logo.png) und [Skript zur Icon-Erstellung](branding/make_icons.py) |
+| Prüfprotokolle | [Abnahme](docs/ABNAHME.md) und [Server-Tests](server/tests/ABNAHME.md) |
 
 ## Tests für Server und Web-Player
 

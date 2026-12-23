@@ -81,6 +81,9 @@ jobs:
 
       - id: meta
         uses: docker/metadata-action@v6
+        env:
+          # GitHub zeigt bei Images für mehrere Architekturen die Beschreibung aus dem Index.
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -89,8 +92,9 @@ jobs:
             type=semver,pattern={{version}}
             type=sha,format=short
           labels: |
-            org.opencontainers.image.title=ora-music
-            org.opencontainers.image.description=Selbst gehosteter Musikserver für ZimaOS
+            org.opencontainers.image.title=ORA Music
+          annotations: |
+            org.opencontainers.image.title=ORA Music
 
       - uses: docker/build-push-action@v7
         with:
@@ -99,6 +103,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
