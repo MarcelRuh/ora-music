@@ -1,13 +1,14 @@
 package app.oramusic.update
 
+import app.oramusic.bestEffort
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.core.net.toUri
 import app.oramusic.BuildConfig
 import app.oramusic.OraApp
 import app.oramusic.data.ApiException
@@ -16,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +60,10 @@ class AppUpdater(private val app: OraApp) {
     private var lastCheck = 0L
     private var job: Job? = null
 
+    /** Laufende Sitzung des PackageInstallers und ob Android gerade auf die Bestaetigung wartet. */
+    @Volatile private var sessionId = NO_SESSION
+    private var awaitingConfirmation = false
+
     private val updateDir get() = File(app.cacheDir, "update")
 
     private val busy get() = _state.value.let { it is State.Downloading || it is State.Installing || it is State.Checking }
@@ -70,9 +76,10 @@ class AppUpdater(private val app: OraApp) {
         lastCheck = now
         scope.launch {
             val before = _state.value
-            val result = checkNow()
-            // Ein Fehler bei der stillen Pruefung soll keinen Hinweis erzeugen.
-            if (result is State.Failed) _state.value = if (before is State.Available) before else State.Idle
+            val result = query()
+            _state.value = afterSilentCheck(before, result)
+            // Server nicht erreicht: beim naechsten Abgleich gleich wieder pruefen, nicht erst in 30 Minuten
+            if (result is State.Failed && result.message != NO_RELEASE) lastCheck = 0L
         }
     }
 
@@ -80,6 +87,10 @@ class AppUpdater(private val app: OraApp) {
     suspend fun checkNow(): State {
         if (!enabled) return State.UpToDate.also { _state.value = it }
         if (busy) return _state.value
+        return query()
+    }
+
+    private suspend fun query(): State {
         _state.value = State.Checking
         lastCheck = SystemClock.elapsedRealtime()
         val next = try {
@@ -94,7 +105,7 @@ class AppUpdater(private val app: OraApp) {
             when {
                 e.status == 404 && e.code == "NO_APP_RELEASE" -> State.Failed(null, NO_RELEASE)
                 e.isNetwork -> State.Failed(null, "Server nicht erreichbar.")
-                else -> State.Failed(null, e.message ?: "Update-Pruefung fehlgeschlagen.")
+                else -> State.Failed(null, e.message ?: "Update-Prüfung fehlgeschlagen.")
             }
         }
         _state.value = next
@@ -121,9 +132,15 @@ class AppUpdater(private val app: OraApp) {
             else -> return null
         }
         if (!app.packageManager.canRequestPackageInstalls()) {
-            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
+            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${app.packageName}".toUri())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { app.startActivity(intent) }
+            try {
+                app.startActivity(intent)
+            } catch (_: android.content.ActivityNotFoundException) {
+                return "Bitte öffne die Einstellungen und erlaube ORA Music, Apps zu installieren."
+            } catch (_: SecurityException) {
+                return "Android erlaubt auf diesem Gerät keine Installation durch ORA Music."
+            }
             return "Bitte erlaube ORA Music, Apps zu installieren, und tippe dann erneut auf Installieren."
         }
         if (job?.isActive == true) return null
@@ -131,13 +148,35 @@ class AppUpdater(private val app: OraApp) {
             _state.value = State.Downloading(release, 0f)
             try {
                 val file = download(release)
+                awaitingConfirmation = false
                 _state.value = State.Installing(release)
                 withContext(Dispatchers.IO) { commit(file) }
             } catch (e: Exception) {
-                _state.value = State.Failed(release, e.message ?: "Update fehlgeschlagen.")
+                _state.value = State.Failed(release, failureText(e))
             }
         }
         return null
+    }
+
+    /** Gehoert eine Rueckmeldung von Android zu einer aelteren, schon ersetzten Installation? */
+    fun isOutdated(receivedSession: Int): Boolean = isOutdated(sessionId, receivedSession)
+
+    /** Android fragt jetzt "Diese App aktualisieren?" (InstallReceiver). */
+    fun onConfirmationRequested() { awaitingConfirmation = true }
+
+    /**
+     * App wieder im Vordergrund. War die Rueckfrage von Android nicht zu sehen (App lag im
+     * Hintergrund) oder wurde sie verlassen, kommt nie eine Rueckmeldung – dann das Update wieder
+     * anbieten, statt fuer immer "wird installiert" zu zeigen.
+     */
+    fun onForeground() {
+        val waiting = _state.value as? State.Installing ?: return
+        scope.launch {
+            delay(CONFIRM_GRACE_MS) // eine gerade eintreffende Rueckmeldung hat Vorrang
+            if (_state.value !== waiting || job?.isActive == true) return@launch
+            val gone = runCatching { app.packageManager.packageInstaller.getSessionInfo(sessionId) }.getOrNull() == null
+            if (awaitingConfirmation || gone) _state.value = State.Available(waiting.release)
+        }
     }
 
     /** Rueckmeldung des PackageInstallers (InstallReceiver). */
@@ -163,15 +202,17 @@ class AppUpdater(private val app: OraApp) {
     }
 
     private suspend fun download(release: AppRelease): File = withContext(Dispatchers.IO) {
-        val base = app.sessions.session.value?.serverUrl ?: throw IOException("Nicht angemeldet.")
+        val base = app.sessions.session.value?.serverUrl ?: throw UpdateException("Nicht angemeldet.")
         val dir = updateDir.apply { mkdirs() }
         dir.listFiles()?.forEach { if (it.name != fileName(release)) it.delete() }
         val target = File(dir, fileName(release))
+        // Schon vollstaendig geladen (z. B. Installation abgebrochen): nicht noch einmal laden
+        if (ApkFile.matches(target, release.size, release.sha256)) return@withContext target
         val part = File(dir, fileName(release) + ".part")
         val request = Request.Builder().url(base.trimEnd('/') + "/api/app/apk").get().build()
         app.mediaHttp.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("Download fehlgeschlagen (HTTP ${resp.code}).")
-            val body = resp.body ?: throw IOException("Leere Antwort vom Server.")
+            if (!resp.isSuccessful) throw UpdateException("Download fehlgeschlagen (HTTP ${resp.code}).")
+            val body = resp.body
             val total = body.contentLength().takeIf { it > 0 } ?: release.size
             val digest = MessageDigest.getInstance("SHA-256")
             var done = 0L
@@ -185,6 +226,7 @@ class AppUpdater(private val app: OraApp) {
                         out.write(buf, 0, n)
                         digest.update(buf, 0, n)
                         done += n
+                        if (done > release.size) break // passt nicht zur angekuendigten Datei
                         val p = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
                         if (p - lastEmit >= 0.01f || p >= 1f) {
                             lastEmit = p
@@ -194,14 +236,14 @@ class AppUpdater(private val app: OraApp) {
                     out.fd.sync()
                 }
             }
-            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            val hash = ApkFile.hex(digest.digest())
             if (done != release.size || !hash.equals(release.sha256, ignoreCase = true)) {
                 part.delete()
-                throw IOException("Die heruntergeladene Datei ist beschaedigt. Bitte erneut versuchen.")
+                throw UpdateException("Die heruntergeladene Datei ist beschädigt. Bitte erneut versuchen.")
             }
         }
         target.delete()
-        if (!part.renameTo(target)) throw IOException("Update konnte nicht gespeichert werden.")
+        if (!part.renameTo(target)) throw UpdateException("Update konnte nicht gespeichert werden.")
         target
     }
 
@@ -214,8 +256,21 @@ class AppUpdater(private val app: OraApp) {
                 setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             }
         }
-        val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
+        val id = installer.createSession(params)
+        sessionId = id
+        // Liegengebliebene eigene Sitzungen belegen Speicher und zaehlen gegen das Limit von Android.
+        // Erst jetzt aufraeumen: ihre "abgebrochen"-Meldung gehoert nicht zu dieser Installation.
+        installer.mySessions.filter { it.sessionId != id }.forEach { bestEffort { installer.abandonSession(it.sessionId) } }
+        try {
+            writeAndCommit(installer, id, file)
+        } catch (e: Exception) {
+            bestEffort { installer.abandonSession(id) }
+            throw if (e is IOException) UpdateException("Installation konnte nicht vorbereitet werden. Bitte Speicherplatz prüfen.") else e
+        }
+    }
+
+    private fun writeAndCommit(installer: PackageInstaller, id: Int, file: File) {
+        installer.openSession(id).use { session ->
             session.openWrite("base.apk", 0, file.length()).use { out ->
                 file.inputStream().use { it.copyTo(out, 64 * 1024) }
                 session.fsync(out)
@@ -223,7 +278,7 @@ class AppUpdater(private val app: OraApp) {
             val intent = Intent(app, InstallReceiver::class.java).setPackage(app.packageName)
             var flags = PendingIntent.FLAG_UPDATE_CURRENT
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) flags = flags or PendingIntent.FLAG_MUTABLE
-            val pending = PendingIntent.getBroadcast(app, sessionId, intent, flags)
+            val pending = PendingIntent.getBroadcast(app, id, intent, flags)
             session.commit(pending.intentSender)
         }
     }
@@ -233,5 +288,53 @@ class AppUpdater(private val app: OraApp) {
     companion object {
         const val NO_RELEASE = "Auf dem Server liegt keine App-Version."
         private const val CHECK_INTERVAL_MS = 30 * 60 * 1000L
+        private const val CONFIRM_GRACE_MS = 2_000L
+        const val NO_SESSION = -1
+
+        /** Nach einem Neustart der App ist die eigene Sitzung unbekannt – dann jede Meldung annehmen. */
+        internal fun isOutdated(current: Int, received: Int): Boolean =
+            current != NO_SESSION && received != NO_SESSION && received != current
+
+        /**
+         * Ein Fehler bei der stillen Pruefung erzeugt keinen Hinweis und nimmt auch keinen weg:
+         * ein schon gefundenes Update (oder dessen Fehlermeldung) bleibt stehen.
+         */
+        internal fun afterSilentCheck(before: State, result: State): State = when {
+            result !is State.Failed -> result
+            before is State.Available || (before is State.Failed && before.release != null) -> before
+            else -> State.Idle
+        }
+
+        /** Verstaendlicher Text statt der rohen (englischen) Systemmeldung. */
+        internal fun failureText(e: Exception): String = when {
+            e is UpdateException -> e.message.orEmpty()
+            e is IOException && generateSequence<Throwable>(e) { it.cause }.take(5)
+                .any { it.message?.contains("ENOSPC") == true || it.message?.contains("No space left") == true } ->
+                "Zu wenig Speicherplatz auf dem Handy."
+            e is IOException -> "Download abgebrochen. Verbindung zum Server prüfen."
+            else -> "Update fehlgeschlagen."
+        }
+    }
+}
+
+/** Fehler mit fertigem Hinweistext fuer die Oberflaeche. */
+internal class UpdateException(message: String) : IOException(message)
+
+/** Pruefung der geladenen APK gegen Groesse und SHA-256 vom Server. */
+internal object ApkFile {
+    fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+    fun matches(file: File, size: Long, sha256: String): Boolean {
+        if (!file.isFile || file.length() != size) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return hex(digest.digest()).equals(sha256, ignoreCase = true)
     }
 }

@@ -1,6 +1,7 @@
 package app.oramusic.playback
 
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,18 +29,18 @@ class PlaybackPrefs(context: Context) {
     val kbps: StateFlow<Int> = _kbps.asStateFlow()
 
     fun setNormalize(on: Boolean) {
-        prefs.edit().putBoolean(KEY_NORMALIZE, on).apply()
+        prefs.edit { putBoolean(KEY_NORMALIZE, on) }
         _normalize.value = on
     }
 
     fun setDataSaver(mode: DataSaver) {
-        prefs.edit().putString(KEY_SAVER, mode.name).apply()
+        prefs.edit { putString(KEY_SAVER, mode.name) }
         _dataSaver.value = mode
     }
 
     fun setKbps(value: Int) {
         val v = PlaybackTuning.snapKbps(value)
-        prefs.edit().putInt(KEY_KBPS, v).apply()
+        prefs.edit { putInt(KEY_KBPS, v) }
         _kbps.value = v
     }
 
@@ -81,6 +82,14 @@ object PlaybackTuning {
         return path + "?" + (params + "bitrate=$kbps").joinToString("&") + fragment
     }
 
+    /**
+     * Umgewandelter Stream abgelehnt: mit dem Original weitermachen? Nicht bei abgelaufener
+     * Anmeldung (401/403) – die trifft das Original genauso.
+     */
+    fun retryOriginal(kbps: Int?, httpStatus: Int?): Boolean =
+        kbps != null && kbps > 0 && httpStatus != null && httpStatus != 401 && httpStatus != 403
+
+    /** Wird fuer diese Stream-Adresse umgewandelt? */
     fun hasBitrate(query: String?): Boolean =
         query?.split('&')?.any { it.startsWith("bitrate=") } == true
 

@@ -7,6 +7,7 @@ Ein Byte-Bereich wird in eine Startzeit umgerechnet und ffmpeg beginnt dort neu.
 import asyncio
 import os
 import re
+import select
 import subprocess
 import threading
 
@@ -135,20 +136,23 @@ class Job:
 
 
 class TranscodeResponse(StreamingResponse):
-    def __init__(self, job, count, **kwargs):
+    def __init__(self, job, first, count, **kwargs):
         self.job = job
 
         async def chunks():
             sent = 0
+            chunk = first
             try:
-                while count is None or sent < count:
-                    chunk = await asyncio.to_thread(job.proc.stdout.read1, 64 * 1024)
-                    if not chunk:
-                        break
+                while chunk:
                     if count is not None:
                         chunk = chunk[:count - sent]
                     sent += len(chunk)
                     yield chunk
+                    if sent == count:
+                        return
+                    chunk = await asyncio.to_thread(job.proc.stdout.read1, 64 * 1024)
+                if await asyncio.to_thread(job.proc.wait, timeout=5) != 0:
+                    raise OSError("Die Audio-Umwandlung wurde abgebrochen.")
                 # Angekündigte Länge genau einhalten (geschätzt aus Dauer × Bitrate): Rest mit Nullbytes
                 # auffüllen – MP3-Decoder überspringen sie beim Suchen des nächsten Frames.
                 while count is not None and sent < count:
@@ -188,7 +192,7 @@ def transcode_response(library, tid, request, kbps, offset_s=0.0):
         headers["Content-Length"] = str(count)
     else:
         headers["Accept-Ranges"] = "none"
-    if request.method == "HEAD":
+    if request.method == "HEAD" or total == 0:
         library.path(tid)
         return Response(status_code=status, media_type="audio/mpeg", headers=headers)
     if not JOBS.acquire(blocking=False):
@@ -214,4 +218,24 @@ def transcode_response(library, tid, request, kbps, offset_s=0.0):
         except OSError:
             JOBS.release()
             raise Problem(503, "TRANSCODE_UNAVAILABLE", "Die Umwandlung ist auf dem Server nicht verfügbar.") from None
-    return TranscodeResponse(Job(proc), count, status_code=status, media_type="audio/mpeg", headers=headers)
+    # Vor dem HTTP-Erfolg auf erste Audiodaten warten. Läuft im Worker der synchronen Route.
+    job = Job(proc)
+    try:
+        ready = select.poll()
+        ready.register(proc.stdout, select.POLLIN)
+        if not ready.poll(15_000):
+            raise Problem(503, "TRANSCODE_TIMEOUT", "Die Umwandlung hat nicht rechtzeitig begonnen.")
+        first = proc.stdout.read1(64 * 1024)
+        # Beim Sprung ans Ende kann die auf Millisekunden gerundete Startzeit schon
+        # hinter dem letzten Sample liegen. Nur bei erfolgreichem Ende auffüllen.
+        if not first:
+            try:
+                failed = proc.wait(timeout=5) != 0
+            except subprocess.TimeoutExpired:
+                raise Problem(503, "TRANSCODE_TIMEOUT", "Die Umwandlung hat nicht rechtzeitig begonnen.") from None
+            if failed or not begin:
+                raise Problem(422, "TRANSCODE_FAILED", "Der Titel konnte nicht in MP3 umgewandelt werden.")
+        return TranscodeResponse(job, first, count, status_code=status, media_type="audio/mpeg", headers=headers)
+    except BaseException:
+        job.close()
+        raise

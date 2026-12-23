@@ -13,6 +13,7 @@ import app.oramusic.data.Folder
 import app.oramusic.playback.BrowseIds
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -81,7 +82,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.material3.SliderState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -94,7 +96,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.oramusic.data.Album
@@ -137,8 +141,23 @@ import androidx.compose.material3.LocalContentColor
 import app.oramusic.data.Playlist
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material3.Switch
 import app.oramusic.offline.OfflineKeys
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import app.oramusic.offline.Pin
 import app.oramusic.update.AppUpdater
 
 enum class Tab(val label: String, val icon: ImageVector) {
@@ -151,18 +170,25 @@ enum class Tab(val label: String, val icon: ImageVector) {
 
 // ======================= Anmeldung =======================
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(vm: MainViewModel) {
     var url by rememberSaveable { mutableStateOf(vm.lastServerUrl) }
     var user by rememberSaveable { mutableStateOf(vm.lastUsername) }
-    var pw by remember { mutableStateOf("") }
+    val pw = remember { TextFieldState() }
     val error by vm.loginError.collectAsState()
     val busy by vm.loginBusy.collectAsState()
     val normalized = ServerUrl.normalize(url)
     val insecure = normalized != null && ServerUrl.isInsecurePublic(normalized)
+    val canLogin = !busy && !insecure && url.isNotBlank() && user.isNotBlank() && pw.text.isNotEmpty()
+    fun submit() {
+        if (!canLogin) return
+        vm.login(url, user, pw.text.toString())
+        pw.clearText()
+    }
 
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Image(
@@ -182,9 +208,12 @@ fun LoginScreen(vm: MainViewModel) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth(),
         )
+        if (normalized != null && !insecure && (ServerUrl.isLocalServer(normalized) || error != null)) {
+            LanAccessButton()
+        }
         if (insecure) {
             Text(
-                "Achtung: unverschluesselte Verbindung (http) ins Internet. Fuer unterwegs die https-Adresse des Proxys verwenden.",
+                "Für diese Adresse ist HTTPS erforderlich. Gib die https-Adresse deines Servers ein.",
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -194,18 +223,17 @@ fun LoginScreen(vm: MainViewModel) {
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            pw, { pw = it }, label = { Text("Passwort") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+        OutlinedSecureTextField(
+            state = pw, label = { Text("Passwort") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { vm.login(url, user, pw) }),
+            onKeyboardAction = { submit() },
             modifier = Modifier.fillMaxWidth(),
         )
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         Spacer(Modifier.height(16.dp))
         Button(
-            onClick = { vm.login(url, user, pw); pw = "" },
-            enabled = !busy && url.isNotBlank() && user.isNotBlank() && pw.isNotEmpty(),
+            onClick = ::submit,
+            enabled = canLogin,
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) {
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Anmelden")
@@ -219,6 +247,8 @@ fun LoginScreen(vm: MainViewModel) {
 @Composable
 fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
     var openAlbum by rememberSaveable { mutableStateOf<String?>(null) }
+    // Album aus der Suche geoeffnet: "Zurueck" fuehrt wieder zu den Treffern
+    var albumFromSearch by rememberSaveable { mutableStateOf(false) }
     // Startansicht: die Ordnerstruktur des Musikordners (z. B. "Remix1" mit seinen Liedern)
     var folderPath by rememberSaveable { mutableStateOf("") }
     // Reiter "Listen": null = Uebersicht, FAVORITES_KEY = Favoriten, sonst Playlist-ID
@@ -237,11 +267,23 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
     val inList = tab == Tab.LISTS && openList != null
     val canGoBack = inAlbum || inFolder || inList
     val goBack = {
-        if (inAlbum) openAlbum = null
+        if (inAlbum) {
+            openAlbum = null
+            if (albumFromSearch) { albumFromSearch = false; onTab(Tab.SEARCH) }
+        }
         else if (inList) openList = null
         else folderPath = BrowseIds.parentPath(folderPath)
     }
     BackHandler(enabled = canGoBack) { goBack() }
+    val rescanning by vm.rescanning.collectAsState()
+    // Merkt sich je Ansicht Scrollstand und Suchtext, auch beim Wechsel zwischen den Reitern
+    val places = rememberSaveableStateHolder()
+    val place = when (tab) {
+        Tab.FOLDERS -> "folder:$folderPath"
+        Tab.ALBUMS -> "album:${openAlbum.orEmpty()}"
+        Tab.LISTS -> "list:${openList.orEmpty()}"
+        else -> tab.name
+    }
 
     Scaffold(
         topBar = {
@@ -252,6 +294,7 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                             inAlbum -> "Album"
                             inFolder -> folderPath.substringAfterLast('/')
                             inList && openList == FAVORITES_KEY -> "Favoriten"
+                            inList && openList == ORPHANS_KEY -> "Ohne Liste"
                             inList -> playlistDetail?.playlist?.takeIf { it.id == openList }?.name ?: "Playlist"
                             else -> tab.label
                         },
@@ -260,11 +303,15 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                 },
                 navigationIcon = {
                     if (canGoBack) {
-                        IconButton({ goBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurueck") }
+                        IconButton({ goBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück") }
                     }
                 },
                 actions = {
-                    if (tab == Tab.FOLDERS || tab == Tab.ALBUMS) IconButton({ vm.rescan() }) { Icon(Icons.Filled.Refresh, "Bibliothek neu einlesen") }
+                    if (tab == Tab.FOLDERS || tab == Tab.ALBUMS) IconButton({ vm.rescan() }, enabled = !rescanning) {
+                        if (rescanning) CircularProgressIndicator(
+                            Modifier.size(22.dp).semantics { contentDescription = "Bibliothek wird neu eingelesen" }, strokeWidth = 2.dp,
+                        ) else Icon(Icons.Filled.Refresh, "Bibliothek neu einlesen")
+                    }
                     MoreMenu(vm)
                 },
             )
@@ -276,7 +323,18 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                 NavigationBar {
                     Tab.entries.forEach { t ->
                         NavigationBarItem(
-                            selected = t == tab, onClick = { onTab(t) },
+                            selected = t == tab,
+                            onClick = {
+                                // Aktiven Reiter noch einmal tippen: zurueck zu seinem Anfang
+                                if (t == tab) when (t) {
+                                    Tab.FOLDERS -> folderPath = ""
+                                    Tab.ALBUMS -> openAlbum = null
+                                    Tab.LISTS -> openList = null
+                                    else -> Unit
+                                }
+                                albumFromSearch = false
+                                onTab(t)
+                            },
                             icon = { Icon(t.icon, null) }, label = { Text(t.label) },
                         )
                     }
@@ -286,18 +344,27 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             UpdateBanner(vm)
-            connError?.let { ConnectionBanner(it) { vm.refreshAll() } }
+            connError?.let {
+                ConnectionBanner(it) { vm.refreshAll() }
+                if (vm.offlineMode.collectAsState().value) LanAccessButton { vm.refreshAll() }
+            }
             TargetSelector(vm)
-            when (tab) {
-                Tab.FOLDERS -> FolderScreen(vm, folderPath) { folderPath = it }
-                Tab.ALBUMS -> if (openAlbum != null) AlbumScreen(vm, openAlbum!!) else LibraryScreen(vm) { openAlbum = it }
-                Tab.LISTS -> when (val l = openList) {
-                    null -> ListsScreen(vm) { openList = it }
-                    FAVORITES_KEY -> FavoritesScreen(vm)
-                    else -> PlaylistScreen(vm, l) { openList = null }
+            CompositionLocalProvider(LocalTrackMarks provides rememberTrackMarks(vm)) {
+                places.SaveableStateProvider(place) {
+                    when (tab) {
+                        Tab.FOLDERS -> FolderScreen(vm, folderPath) { folderPath = it }
+                        Tab.ALBUMS -> openAlbum?.let { id -> AlbumScreen(vm, id) { openAlbum = null } }
+                            ?: LibraryScreen(vm) { openAlbum = it }
+                        Tab.LISTS -> when (val l = openList) {
+                            null -> ListsScreen(vm) { openList = it }
+                            FAVORITES_KEY -> FavoritesScreen(vm)
+                            ORPHANS_KEY -> OrphanScreen(vm)
+                            else -> PlaylistScreen(vm, l) { openList = null }
+                        }
+                        Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; albumFromSearch = true; onTab(Tab.ALBUMS) }
+                        Tab.PLAYER -> PlayerScreen(vm)
+                    }
                 }
-                Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; onTab(Tab.ALBUMS) }
-                Tab.PLAYER -> PlayerScreen(vm)
             }
         }
     }
@@ -330,7 +397,7 @@ fun MoreMenu(vm: MainViewModel) {
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null) },
                 onClick = {
                     open = false
-                    if (index.pins.isEmpty()) vm.logout() else askLogout = true
+                    if (index.pins.isEmpty() && index.unassigned.isEmpty()) vm.logout() else askLogout = true
                 },
             )
         }
@@ -339,7 +406,10 @@ fun MoreMenu(vm: MainViewModel) {
         AlertDialog(
             onDismissRequest = { askLogout = false },
             title = { Text("Abmelden?") },
-            text = { Text("Beim Abmelden werden alle heruntergeladenen Titel vom Handy geloescht. Auf dem Server bleibt alles erhalten.") },
+            text = { Text("Beim Abmelden werden alle heruntergeladenen Titel vom Handy gelöscht. Auf dem Server ändert sich nichts." +
+                if (index.unassigned.isEmpty()) "" else
+                    "\n\nAchtung: ${countLabel(index.unassigned.size)} ohne Liste findet der Server vielleicht nicht mehr. " +
+                        "Sie lassen sich dann nicht neu laden.") },
             confirmButton = { TextButton({ askLogout = false; vm.logout() }) { Text("Abmelden") } },
             dismissButton = { TextButton({ askLogout = false }) { Text("Abbrechen") } },
         )
@@ -361,13 +431,8 @@ fun PlaybackSettingsDialog(vm: MainViewModel, onDismiss: () -> Unit) {
         title = { Text("Wiedergabe") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("Lautstaerke angleichen")
-                        hint("Alle Titel klingen etwa gleich laut. Der Server misst dafuer jeden Titel einmal.")
-                    }
-                    Switch(normalize, { vm.setNormalize(it) })
-                }
+                SwitchRow("Lautstärke angleichen", "Alle Titel klingen etwa gleich laut. Der Server misst dafür jeden Titel einmal.",
+                    normalize) { vm.setNormalize(it) }
                 Spacer(Modifier.height(20.dp))
                 Text("Datensparmodus")
                 Spacer(Modifier.height(6.dp))
@@ -382,13 +447,13 @@ fun PlaybackSettingsDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.height(6.dp))
                 hint(when (saver) {
-                    DataSaver.OFF -> "Titel kommen immer in Originalqualitaet."
-                    DataSaver.MOBILE -> "Ueber mobile Daten schickt der Server eine kleinere MP3, im WLAN das Original."
+                    DataSaver.OFF -> "Titel kommen immer in Originalqualität."
+                    DataSaver.MOBILE -> "Über mobile Daten schickt der Server eine kleinere MP3, im WLAN das Original."
                     DataSaver.ALWAYS -> "Der Server schickt immer eine kleinere MP3."
-                } + " Heruntergeladene Titel spielen immer in voller Qualitaet.")
+                } + " Heruntergeladene Titel spielen immer in voller Qualität.")
                 if (saver != DataSaver.OFF) {
                     Spacer(Modifier.height(14.dp))
-                    Text("Qualitaet")
+                    Text("Qualität")
                     Spacer(Modifier.height(6.dp))
                     val choices = PlaybackTuning.KBPS_CHOICES
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -435,13 +500,13 @@ fun UpdateBanner(vm: MainViewModel) {
                         is AppUpdater.State.Downloading -> "Update ${release.versionName} wird geladen \u2026 ${(s.progress * 100).toInt()} %"
                         is AppUpdater.State.Installing -> "Update ${release.versionName} wird installiert \u2026"
                         is AppUpdater.State.Failed -> "Update fehlgeschlagen: ${s.message}"
-                        else -> "Update verfuegbar: ORA Music ${release.versionName}"
+                        else -> "Update verfügbar: ORA Music ${release.versionName}"
                     },
                     Modifier.weight(1f).padding(horizontal = 12.dp),
                     color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.bodySmall,
                 )
                 if (passive) {
-                    TextButton({ vm.dismissUpdate() }) { Text("Spaeter") }
+                    TextButton({ vm.dismissUpdate() }) { Text("Später") }
                     TextButton({ vm.installUpdate() }) {
                         Text(if (s is AppUpdater.State.Failed) "Erneut" else "Installieren")
                     }
@@ -485,7 +550,7 @@ fun TargetSelector(vm: MainViewModel) {
                 selected = target == Target.DEVICE, onClick = { vm.setTarget(Target.DEVICE) },
                 shape = SegmentedButtonDefaults.itemShape(0, 2),
                 icon = { Icon(Icons.Filled.Smartphone, null, Modifier.size(18.dp)) },
-            ) { Text("Dieses Geraet") }
+            ) { Text("Dieses Gerät") }
             SegmentedButton(
                 selected = target == Target.SERVER, onClick = { vm.setTarget(Target.SERVER) },
                 enabled = serverOk, shape = SegmentedButtonDefaults.itemShape(1, 2),
@@ -494,7 +559,7 @@ fun TargetSelector(vm: MainViewModel) {
         }
         if (!serverOk && info != null) {
             Text(
-                "Server-Lautsprecher nicht verfuegbar: ${info?.serverSpeaker?.reason ?: "keine Soundkarte"}",
+                "Server-Lautsprecher nicht verfügbar: ${info?.serverSpeaker?.reason ?: "keine Soundkarte"}",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -507,19 +572,18 @@ fun TargetSelector(vm: MainViewModel) {
 fun LibraryScreen(vm: MainViewModel, onAlbum: (String) -> Unit) {
     val albums by vm.albums.collectAsState()
     val loading by vm.libraryLoading.collectAsState()
-    if (albums.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (loading) CircularProgressIndicator()
-            else Text("Noch keine Musik gefunden.\nDateien in den Musikordner legen und oben \"Neu einlesen\" tippen.",
-                Modifier.padding(32.dp))
-        }
-        return
+    val connError by vm.connectionError.collectAsState()
+    if (albums.isEmpty()) return when {
+        loading -> CenterLoading()
+        connError != null -> CenterMessage("Die Alben konnten nicht geladen werden.\nHeruntergeladene Musik findest du unter \"Listen\".")
+        else -> CenterMessage("Noch keine Musik gefunden.\nLege Dateien in den Musikordner und lies die Bibliothek neu ein.",
+            "Neu einlesen") { vm.rescan() }
     }
     LazyVerticalGrid(
         GridCells.Adaptive(150.dp), contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(albums, key = { it.id }) { a -> AlbumTile(vm, a) { onAlbum(a.id) } }
+        items(albums, key = { it.id }, contentType = { "album" }) { a -> AlbumTile(vm, a) { onAlbum(a.id) } }
     }
 }
 
@@ -534,27 +598,14 @@ fun FolderScreen(vm: MainViewModel, path: String, onFolder: (String) -> Unit) {
     val error by vm.folderError.collectAsState()
     val connError by vm.connectionError.collectAsState()
     val d = detail
-    if (d == null || d.path != path) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            when {
-                error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(error ?: "", Modifier.padding(16.dp))
-                    TextButton({ onFolder("") }) { Text("Zum Musikordner") }
-                }
-                connError != null -> TextButton({ vm.openFolder(path) }) { Text("Erneut laden") }
-                else -> CircularProgressIndicator()
-            }
-        }
-        return
+    if (d == null || d.path != path) return when {
+        error != null -> CenterMessage(error ?: "", "Zum Musikordner") { onFolder("") }
+        connError != null -> CenterMessage("Der Ordner konnte nicht geladen werden.", "Erneut laden") { vm.openFolder(path) }
+        else -> CenterLoading()
     }
-    if (d.folders.isEmpty() && d.tracks.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Dieser Ordner enthaelt keine Musik.", Modifier.padding(32.dp))
-        }
-        return
-    }
+    if (d.folders.isEmpty() && d.tracks.isEmpty()) return CenterMessage("Dieser Ordner enthält keine Musik.")
     LazyColumn {
-        item {
+        item(contentType = "header") {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
                 FolderCrumbs(path, onFolder)
                 val parts = listOfNotNull(
@@ -572,14 +623,14 @@ fun FolderScreen(vm: MainViewModel, path: String, onFolder: (String) -> Unit) {
                 if (path.isNotEmpty()) {
                     DownloadToggle(vm, OfflineKeys.folder(path),
                         confirm = "Alle Titel in diesem Ordner und in seinen Unterordnern werden aufs Handy geladen. " +
-                            "Neue Titel kommen beim naechsten Abgleich automatisch dazu.") { vm.pinFolder(d) }
+                            "Neue Titel kommen beim nächsten Abgleich automatisch dazu.") { vm.pinFolder(d) }
                 }
             }
         }
-        if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item { SectionTitle("Ordner") }
-        items(d.folders, key = { "f:" + it.path }) { f -> FolderRow(vm, f) { onFolder(f.path) } }
-        if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item { SectionTitle("Titel") }
-        itemsIndexed(d.tracks, key = { _, t -> t.id }) { i, t -> TrackRow(vm, t, showAlbum = true) { vm.playTracks(d.tracks, i) } }
+        if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item(contentType = "section") { SectionTitle("Ordner") }
+        items(d.folders, key = { "f:" + it.path }, contentType = { "folder" }) { f -> FolderRow(vm, f) { onFolder(f.path) } }
+        if (d.folders.isNotEmpty() && d.tracks.isNotEmpty()) item(contentType = "section") { SectionTitle("Titel") }
+        itemsIndexed(d.tracks, key = { _, t -> t.id }, contentType = { _, _ -> "track" }) { i, t -> TrackRow(vm, t, showAlbum = true) { vm.playTracks(d.tracks, i) } }
     }
 }
 
@@ -599,7 +650,7 @@ fun FolderCrumbs(path: String, onFolder: (String) -> Unit) {
                 color = if (current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp))
                     .then(if (current) Modifier else Modifier.clickable { onFolder(target) })
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                    .heightIn(min = 48.dp).wrapContentHeight().padding(horizontal = 6.dp),
             )
         }
     }
@@ -608,7 +659,7 @@ fun FolderCrumbs(path: String, onFolder: (String) -> Unit) {
 @Composable
 fun FolderRow(vm: MainViewModel, f: Folder, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
+        content = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
         supportingContent = { Text(if (f.trackCount == 1) "1 Titel" else "${f.trackCount} Titel") },
         leadingContent = { FolderCover(vm, vm.cover(f.coverUrl), Modifier.size(48.dp)) },
         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
@@ -652,16 +703,19 @@ fun Cover(vm: MainViewModel, url: String?, modifier: Modifier) {
 }
 
 @Composable
-fun AlbumScreen(vm: MainViewModel, albumId: String) {
+fun AlbumScreen(vm: MainViewModel, albumId: String, onClosed: () -> Unit) {
     LaunchedEffect(albumId) { vm.openAlbum(albumId) }
     val detail by vm.albumDetail.collectAsState()
+    val error by vm.albumError.collectAsState()
+    val connError by vm.connectionError.collectAsState()
     val d = detail
-    if (d == null || d.album.id != albumId) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        return
+    if (d == null || d.album.id != albumId) return when {
+        error != null -> CenterMessage(error ?: "", "Zu den Alben", onClosed)
+        connError != null -> CenterMessage("Das Album konnte nicht geladen werden.", "Erneut laden") { vm.openAlbum(albumId) }
+        else -> CenterLoading()
     }
     LazyColumn {
-        item {
+        item(contentType = "header") {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Cover(vm, vm.cover(d.album.coverUrl), Modifier.size(112.dp))
                 Column(Modifier.padding(start = 16.dp).weight(1f)) {
@@ -675,7 +729,7 @@ fun AlbumScreen(vm: MainViewModel, albumId: String) {
                 }
             }
         }
-        itemsIndexed(d.tracks, key = { _, t -> t.id }) { i, t -> TrackRow(vm, t, showAlbum = false) { vm.playTracks(d.tracks, i) } }
+        itemsIndexed(d.tracks, key = { _, t -> t.id }, contentType = { _, _ -> "track" }) { i, t -> TrackRow(vm, t, showAlbum = false) { vm.playTracks(d.tracks, i) } }
     }
 }
 
@@ -721,11 +775,16 @@ fun DownloadToggle(vm: MainViewModel, key: String, confirm: String? = null, onPi
     if (remove) AlertDialog(
         onDismissRequest = { remove = false },
         title = { Text("Download entfernen?") },
-        text = { Text("\"${pin?.title ?: ""}\" wird vom Handy geloescht. Auf dem Server bleibt alles erhalten.") },
+        text = { Text(removePinText(pin)) },
         confirmButton = { TextButton({ remove = false; vm.unpin(key) }) { Text("Entfernen") } },
         dismissButton = { TextButton({ remove = false }) { Text("Abbrechen") } },
     )
 }
+
+/** Rueckfrage vor dem Entfernen: findet der Server die Liste nicht mehr, ist die Kopie auf dem Handy vielleicht die letzte. */
+fun removePinText(pin: Pin?): String = "\"${pin?.title.orEmpty()}\" wird vom Handy gelöscht. " +
+    if (pin?.missing == true) "Der Server findet diese Liste nicht mehr. Die Titel lassen sich danach vielleicht nicht neu laden."
+    else "Auf dem Server bleibt alles erhalten."
 
 /** Eintrag im Titel-Menue (drei Punkte). */
 data class TrackAction(val label: String, val icon: ImageVector, val enabled: Boolean = true, val run: () -> Unit)
@@ -743,21 +802,31 @@ fun TrackRow(
     actions: List<TrackAction> = emptyList(),
     onClick: () -> Unit,
 ) {
-    val favs by vm.favoriteIds.collectAsState()
-    val fav = t.id in favs
-    val done by vm.downloaded.collectAsState()
+    val marks = LocalTrackMarks.current
+    val fav by remember(marks, t.id) { derivedStateOf { t.id in marks.favorites.value } }
+    val onPhone by remember(marks, t.id) { derivedStateOf { t.id in marks.downloaded.value } }
+    val current by remember(marks, t.id) { derivedStateOf { t.id == marks.current.value } }
     var menu by remember { mutableStateOf(false) }
     var addDialog by remember { mutableStateOf(false) }
     ListItem(
-        headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        content = {
+            Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (current) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                fontWeight = if (current) FontWeight.SemiBold else null)
+        },
         supportingContent = {
             Text(listOfNotNull(t.artist, if (showAlbum) t.album else null, formatMs(t.durationMs ?: 0)).joinToString(" · "),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
-        leadingContent = { Text(leading ?: "–", Modifier.width(28.dp)) },
+        leadingContent = {
+            Box(Modifier.widthIn(min = 28.dp)) {
+                if (current) Icon(Icons.Filled.GraphicEq, "Aktueller Titel", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                else Text(leading ?: "–", maxLines = 1)
+            }
+        },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (t.id in done) Icon(Icons.Filled.DownloadDone, "Auf dem Handy", Modifier.size(18.dp),
+                if (onPhone) Icon(Icons.Filled.DownloadDone, "Auf dem Handy", Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 IconButton({ vm.toggleFavorite(t.id) }) {
                     Icon(
@@ -767,10 +836,10 @@ fun TrackRow(
                     )
                 }
                 Box {
-                    IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Weitere Aktionen") }
+                    IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Weitere Aktionen für \"${t.title}\"") }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(
-                            text = { Text("Zur Playlist hinzufuegen") },
+                            text = { Text("Zur Playlist hinzufügen") },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
                             onClick = { menu = false; addDialog = true },
                         )
@@ -798,13 +867,13 @@ fun AddToPlaylistDialog(vm: MainViewModel, ids: List<String>, onDismiss: () -> U
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Zur Playlist hinzufuegen") },
+        title = { Text("Zur Playlist hinzufügen") },
         text = {
             Column {
                 LazyColumn(Modifier.fillMaxWidth().height(if (lists.isEmpty()) 0.dp else 220.dp)) {
                     items(lists, key = { it.id }) { pl ->
                         ListItem(
-                            headlineContent = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            content = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             supportingContent = { Text(countLabel(pl.trackCount)) },
                             leadingContent = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
                             modifier = Modifier.clickable { vm.addToPlaylist(pl.id, ids); onDismiss() },
@@ -865,7 +934,7 @@ fun ListsScreen(vm: MainViewModel, onOpen: (String) -> Unit) {
     LazyColumn {
         item {
             ListItem(
-                headlineContent = { Text("Favoriten", fontWeight = FontWeight.SemiBold) },
+                content = { Text("Favoriten", fontWeight = FontWeight.SemiBold) },
                 supportingContent = { Text(countLabel(favs.size)) },
                 leadingContent = {
                     Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primaryContainer),
@@ -886,10 +955,10 @@ fun ListsScreen(vm: MainViewModel, onOpen: (String) -> Unit) {
             }
         }
         if (lists.isEmpty()) item {
-            Text("Noch keine Playlists. Lege eine an oder tippe bei einem Titel auf ⋮ → \"Zur Playlist hinzufuegen\".",
+            Text("Noch keine Playlists. Lege eine an oder wähle im Menü eines Titels (drei Punkte) \"Zur Playlist hinzufügen\".",
                 Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        items(lists, key = { it.id }) { pl -> PlaylistRow(vm, pl) { onOpen(pl.id) } }
+        items(lists, key = { it.id }, contentType = { "playlist" }) { pl -> PlaylistRow(vm, pl) { onOpen(pl.id) } }
         item { DownloadsSection(vm, onOpen) }
     }
     if (create) NameDialog("Neue Playlist", "", "Anlegen", { create = false }) { vm.createPlaylist(it) }
@@ -905,26 +974,28 @@ fun DownloadsSection(vm: MainViewModel, onOpen: (String) -> Unit) {
     var remove by remember { mutableStateOf<String?>(null) }
     Column {
         SectionTitle("Heruntergeladen")
-        if (index.pins.isEmpty()) {
+        if (index.pins.isEmpty() && index.unassigned.isEmpty()) {
             Text("Noch nichts heruntergeladen. Tippe in den Favoriten, einer Playlist, einem Album oder Ordner auf " +
-                "\"Herunterladen\" – dann laeuft die Musik auch ohne Netz, z. B. im Auto.",
+                "\"Herunterladen\" – dann läuft die Musik auch ohne Netz, z. B. im Auto.",
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        index.pins.entries.sortedBy { it.value.title.lowercase() }.forEach { (key, pin) ->
+        val pins = remember(index.pins) { index.pins.entries.sortedBy { it.value.title.lowercase() } }
+        pins.forEach { (key, pin) ->
             val total = pin.trackIds.size
-            val ok = pin.trackIds.count { it in done }
+            val ok = remember(pin, done) { pin.trackIds.count { it in done } }
             val target: (() -> Unit)? = when {
                 key == OfflineKeys.FAVORITES -> { { onOpen(FAVORITES_KEY) } }
                 OfflineKeys.playlistId(key) != null -> { { onOpen(OfflineKeys.playlistId(key)!!) } }
                 else -> null
             }
             ListItem(
-                headlineContent = { Text(pin.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
+                content = { Text(pin.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
                 supportingContent = {
                     Column {
                         Text(listOfNotNull(pin.subtitle, if (ok >= total) countLabel(total) else "$ok von $total Titeln")
                             .joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (ok < total) LinearProgressIndicator(
+                        if (pin.missing) Text("Am Server nicht gefunden, bleibt auf dem Handy")
+                        else if (ok < total) LinearProgressIndicator(
                             progress = { if (total == 0) 0f else ok.toFloat() / total },
                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                         )
@@ -936,15 +1007,22 @@ fun DownloadsSection(vm: MainViewModel, onOpen: (String) -> Unit) {
                 },
                 trailingContent = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton({ vm.playPin(key) }, enabled = ok > 0) { Icon(Icons.Filled.PlayArrow, "Abspielen") }
-                        IconButton({ remove = key }) { Icon(Icons.Filled.Delete, "Download entfernen") }
+                        IconButton({ vm.playPin(key) }, enabled = ok > 0) { Icon(Icons.Filled.PlayArrow, "\"${pin.title}\" abspielen") }
+                        IconButton({ remove = key }) { Icon(Icons.Filled.Delete, "Download \"${pin.title}\" entfernen") }
                     }
                 },
                 modifier = if (target != null) Modifier.clickable(onClick = target) else Modifier,
             )
         }
+        if (index.unassigned.isNotEmpty()) ListItem(
+            content = { Text("Ohne Liste", fontWeight = FontWeight.SemiBold) },
+            supportingContent = { Text("${countLabel(index.unassigned.size)} · bleiben, bis du sie löschst") },
+            leadingContent = { Icon(Icons.Filled.MusicNote, null) },
+            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+            modifier = Modifier.clickable { onOpen(ORPHANS_KEY) },
+        )
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            if (index.pins.isNotEmpty()) {
+            if (index.pins.isNotEmpty() || index.unassigned.isNotEmpty()) {
                 Text("Belegt: ${formatBytes(status.bytes)} · ${countLabel(status.done)} auf dem Handy",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -958,21 +1036,15 @@ fun DownloadsSection(vm: MainViewModel, onOpen: (String) -> Unit) {
                     TextButton({ vm.retryDownloads() }) { Text("Erneut versuchen") }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Nur im WLAN laden")
-                    Text("Spart mobiles Datenvolumen", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(wifiOnly, { vm.setWifiOnly(it) })
-            }
+            Spacer(Modifier.height(4.dp))
+            SwitchRow("Nur im WLAN laden", "Spart mobiles Datenvolumen", wifiOnly) { vm.setWifiOnly(it) }
         }
     }
     remove?.let { key ->
         AlertDialog(
             onDismissRequest = { remove = null },
             title = { Text("Download entfernen?") },
-            text = { Text("\"${index.pins[key]?.title ?: ""}\" wird vom Handy geloescht. Auf dem Server bleibt alles erhalten.") },
+            text = { Text(removePinText(index.pins[key])) },
             confirmButton = { TextButton({ remove = null; vm.unpin(key) }) { Text("Entfernen") } },
             dismissButton = { TextButton({ remove = null }) { Text("Abbrechen") } },
         )
@@ -988,7 +1060,7 @@ fun formatBytes(b: Long): String = when {
 @Composable
 fun PlaylistRow(vm: MainViewModel, pl: Playlist, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
+        content = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold) },
         supportingContent = {
             Text(listOfNotNull(countLabel(pl.trackCount), pl.durationMs?.takeIf { it > 0 }?.let { formatMs(it) }).joinToString(" · "))
         },
@@ -1010,21 +1082,16 @@ fun PlaylistRow(vm: MainViewModel, pl: Playlist, onClick: () -> Unit) {
 fun FavoritesScreen(vm: MainViewModel) {
     LaunchedEffect(Unit) { vm.loadLists() }
     val favs by vm.favorites.collectAsState()
-    if (favs.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Noch keine Favoriten.\nTippe bei einem Titel auf das Herz.", Modifier.padding(32.dp))
-        }
-        return
-    }
+    if (favs.isEmpty()) return CenterMessage("Noch keine Favoriten.\nTippe bei einem Titel auf das Herz.")
     LazyColumn {
-        item {
+        item(contentType = "header") {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(countLabel(favs.size), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 DownloadToggle(vm, OfflineKeys.FAVORITES) { vm.pinFavorites() }
                 Button({ vm.playTracks(favs, 0) }) { Icon(Icons.Filled.PlayArrow, null); Text("Abspielen") }
             }
         }
-        itemsIndexed(favs, key = { _, t -> t.id }) { i, t ->
+        itemsIndexed(favs, key = { _, t -> t.id }, contentType = { _, _ -> "track" }) { i, t ->
             TrackRow(vm, t, showAlbum = true, leading = "${i + 1}") { vm.playTracks(favs, i) }
         }
     }
@@ -1039,21 +1106,13 @@ fun PlaylistScreen(vm: MainViewModel, id: String, onClosed: () -> Unit) {
     var rename by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
     val d = detail
-    if (d == null || d.playlist.id != id) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            when {
-                error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(error ?: "", Modifier.padding(16.dp))
-                    TextButton(onClosed) { Text("Zur Uebersicht") }
-                }
-                connError != null -> TextButton({ vm.openPlaylist(id) }) { Text("Erneut laden") }
-                else -> CircularProgressIndicator()
-            }
-        }
-        return
+    if (d == null || d.playlist.id != id) return when {
+        error != null -> CenterMessage(error ?: "", "Zur Übersicht", onClosed)
+        connError != null -> CenterMessage("Die Playlist konnte nicht geladen werden.", "Erneut laden") { vm.openPlaylist(id) }
+        else -> CenterLoading()
     }
     LazyColumn {
-        item {
+        item(contentType = "header") {
             Column(Modifier.padding(16.dp)) {
                 Text(d.playlist.name, style = MaterialTheme.typography.titleLarge)
                 Text(countLabel(d.tracks.size), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1065,21 +1124,21 @@ fun PlaylistScreen(vm: MainViewModel, id: String, onClosed: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     if (d.tracks.isNotEmpty()) DownloadToggle(vm, OfflineKeys.playlist(d.playlist.id)) { vm.pinPlaylist(d) }
                     IconButton({ rename = true }) { Icon(Icons.Filled.Edit, "Umbenennen") }
-                    IconButton({ delete = true }) { Icon(Icons.Filled.Delete, "Playlist loeschen") }
+                    IconButton({ delete = true }) { Icon(Icons.Filled.Delete, "Playlist löschen") }
                 }
             }
         }
         if (d.tracks.isEmpty()) item {
-            Text("Diese Playlist ist leer. Tippe bei einem Titel auf ⋮ → \"Zur Playlist hinzufuegen\".",
+            Text("Diese Playlist ist leer. Wähle im Menü eines Titels (drei Punkte) \"Zur Playlist hinzufügen\".",
                 Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        itemsIndexed(d.tracks, key = { i, t -> "${t.position ?: i}:${t.id}" }) { i, t ->
+        itemsIndexed(d.tracks, key = { i, t -> "${t.position ?: i}:${t.id}" }, contentType = { _, _ -> "track" }) { i, t ->
             val pos = t.position ?: i
             TrackRow(
                 vm, t, showAlbum = true, leading = "${i + 1}",
                 actions = listOf(
-                    TrackAction("Nach oben", Icons.Filled.ArrowUpward, enabled = i > 0) { vm.movePlaylistTrack(id, pos, pos - 1) },
-                    TrackAction("Nach unten", Icons.Filled.ArrowDownward, enabled = i < d.tracks.lastIndex) { vm.movePlaylistTrack(id, pos, pos + 1) },
+                    TrackAction("Nach oben", Icons.Filled.ArrowUpward, enabled = i > 0) { vm.movePlaylistTrack(id, pos, d.positionAt(i - 1)) },
+                    TrackAction("Nach unten", Icons.Filled.ArrowDownward, enabled = i < d.tracks.lastIndex) { vm.movePlaylistTrack(id, pos, d.positionAt(i + 1)) },
                     TrackAction("Aus Playlist entfernen", Icons.Filled.Close) { vm.removeFromPlaylist(id, pos) },
                 ),
             ) { vm.playTracks(d.tracks, i) }
@@ -1088,9 +1147,9 @@ fun PlaylistScreen(vm: MainViewModel, id: String, onClosed: () -> Unit) {
     if (rename) NameDialog("Playlist umbenennen", d.playlist.name, "Speichern", { rename = false }) { vm.renamePlaylist(id, it) }
     if (delete) AlertDialog(
         onDismissRequest = { delete = false },
-        title = { Text("Playlist loeschen?") },
-        text = { Text("\"${d.playlist.name}\" wird geloescht. Die Musikdateien bleiben erhalten.") },
-        confirmButton = { TextButton({ delete = false; vm.deletePlaylist(id); onClosed() }) { Text("Loeschen") } },
+        title = { Text("Playlist löschen?") },
+        text = { Text("\"${d.playlist.name}\" wird gelöscht. Die Musikdateien bleiben erhalten.") },
+        confirmButton = { TextButton({ delete = false; vm.deletePlaylist(id); onClosed() }) { Text("Löschen") } },
         dismissButton = { TextButton({ delete = false }) { Text("Abbrechen") } },
     )
 }
@@ -1101,30 +1160,52 @@ fun PlaylistScreen(vm: MainViewModel, id: String, onClosed: () -> Unit) {
 fun SearchScreen(vm: MainViewModel, onAlbum: (String) -> Unit) {
     var q by rememberSaveable { mutableStateOf("") }
     val res by vm.search.collectAsState()
+    val searching by vm.searching.collectAsState()
+    val searchError by vm.searchError.collectAsState()
+    val offline by vm.offlineMode.collectAsState()
+    val focus = LocalFocusManager.current
     LaunchedEffect(q) { kotlinx.coroutines.delay(300); vm.search(q) }
     Column {
         OutlinedTextField(
             q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             placeholder = { Text("Titel, Interpret oder Album") }, singleLine = true,
             leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = if (q.isEmpty()) null else {
+                { IconButton({ q = "" }) { Icon(Icons.Filled.Close, "Suchtext löschen") } }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { vm.search(q); focus.clearFocus() }),
         )
+        // Feste Hoehe, damit die Treffer beim Tippen nicht springen
+        Box(Modifier.fillMaxWidth().height(4.dp).padding(horizontal = 16.dp)) {
+            if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (offline && q.isNotBlank()) Text(
+            "Kein Server erreichbar: gesucht wird nur in deinen Downloads.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        searchError?.let { return@Column CenterMessage(it, "Erneut versuchen") { vm.search(q) } }
         val r = res
         LazyColumn {
             if (r != null && r.albums.isNotEmpty()) {
-                item { SectionTitle("Alben") }
-                items(r.albums, key = { "a" + it.id }) { a ->
+                item(contentType = "section") { SectionTitle("Alben") }
+                items(r.albums, key = { "a" + it.id }, contentType = { "album" }) { a ->
                     ListItem(
-                        headlineContent = { Text(a.title) }, supportingContent = { Text(a.artist ?: "") },
+                        content = { Text(a.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(a.artist ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { Cover(vm, vm.cover(a.coverUrl), Modifier.size(48.dp)) },
                         modifier = Modifier.clickable { onAlbum(a.id) },
                     )
                 }
             }
             if (r != null && r.tracks.isNotEmpty()) {
-                item { SectionTitle("Titel") }
-                itemsIndexed(r.tracks, key = { _, t -> "t" + t.id }) { i, t -> TrackRow(vm, t, showAlbum = true) { vm.playTracks(r.tracks, i) } }
+                item(contentType = "section") { SectionTitle("Titel") }
+                itemsIndexed(r.tracks, key = { _, t -> "t" + t.id }, contentType = { _, _ -> "track" }) { i, t -> TrackRow(vm, t, showAlbum = true) { vm.playTracks(r.tracks, i) } }
             }
-            if (r != null && r.albums.isEmpty() && r.tracks.isEmpty()) item { Text("Nichts gefunden.", Modifier.padding(16.dp)) }
+            if (r != null && !searching && r.albums.isEmpty() && r.tracks.isEmpty()) item {
+                Text("Nichts gefunden. Prüfe die Schreibweise oder suche nach einem Teil des Namens.", Modifier.padding(16.dp))
+            }
         }
     }
 }
@@ -1136,12 +1217,16 @@ fun SectionTitle(t: String) =
 
 // ======================= Player =======================
 
+/** Aktueller Titel ohne laufende Position: sonst zeichnete sich der ganze Player bei jeder Abfrage neu. */
 @Composable
 fun rememberNowPlaying(vm: MainViewModel): NowPlaying {
-    val target by vm.target.collectAsState()
-    val local by vm.local.collectAsState()
-    val server by vm.server.collectAsState()
-    return if (target == Target.SERVER) server else local
+    val target = vm.target.collectAsState()
+    val local = vm.local.collectAsState()
+    val server = vm.server.collectAsState()
+    val np by remember(vm) {
+        derivedStateOf { (if (target.value == Target.SERVER) server.value else local.value).copy(positionMs = 0) }
+    }
+    return np
 }
 
 @Composable
@@ -1149,20 +1234,20 @@ fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit) {
     val np = rememberNowPlaying(vm)
     val target by vm.target.collectAsState()
     if (np.title == null) return
-    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Player öffnen", onClick = onOpen)) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(vm, np.coverUrl, Modifier.size(44.dp))
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(np.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                 Text(
-                    (if (target == Target.SERVER) "Server-Lautsprecher" else "Dieses Geraet") + (np.artist?.let { " · $it" } ?: ""),
+                    (if (target == Target.SERVER) "Server-Lautsprecher" else "Dieses Gerät") + (np.artist?.let { " · $it" } ?: ""),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                 )
             }
             IconButton({ vm.togglePlay() }) {
                 Icon(if (np.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (np.isPlaying) "Pause" else "Abspielen")
             }
-            IconButton({ vm.next() }) { Icon(Icons.Filled.SkipNext, "Naechster Titel") }
+            IconButton({ vm.next() }) { Icon(Icons.Filled.SkipNext, "Nächster Titel") }
         }
     }
 }
@@ -1171,25 +1256,53 @@ fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit) {
 fun PlayerScreen(vm: MainViewModel) {
     val np = rememberNowPlaying(vm)
     val target by vm.target.collectAsState()
-    var dragging by remember { mutableStateOf(false) }
-    var dragValue by remember { mutableFloatStateOf(0f) }
-
-    Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            if (target == Target.SERVER) "Spielt auf: Server-Lautsprecher" else "Spielt auf: diesem Geraet",
-            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
-        )
+    val window = LocalWindowInfo.current.containerSize
+    if (window.width > window.height) {
+        // Quer: Cover links, Bedienung rechts (scrollt, wenn die Hoehe nicht reicht)
+        Row(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(0.4f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                Cover(vm, np.coverUrl, Modifier.aspectRatio(1f))
+            }
+            Column(
+                Modifier.weight(0.6f).padding(start = 24.dp).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                PlayerTarget(target)
+                PlayerControls(vm, np, target)
+            }
+        }
+    } else Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        PlayerTarget(target)
         Spacer(Modifier.height(12.dp))
-        Cover(vm, np.coverUrl, Modifier.fillMaxWidth(0.8f).aspectRatio(1f))
+        Cover(vm, np.coverUrl, Modifier.widthIn(max = 420.dp).fillMaxWidth(0.8f).aspectRatio(1f))
         Spacer(Modifier.height(16.dp))
-        val favs by vm.favoriteIds.collectAsState()
+        PlayerControls(vm, np, target)
+    }
+}
+
+@Composable
+private fun PlayerTarget(target: Target) {
+    Text(
+        if (target == Target.SERVER) "Spielt auf: Server-Lautsprecher" else "Spielt auf: diesem Gerät",
+        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+/** Titel, Fehler, Position und Tasten. */
+@Composable
+private fun PlayerControls(vm: MainViewModel, np: NowPlaying, target: Target) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
         val trackId = np.trackId
-        val fav = trackId != null && trackId in favs
+        val marks = LocalTrackMarks.current
+        val fav by remember(marks, trackId) { derivedStateOf { trackId != null && trackId in marks.favorites.value } }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.size(48.dp))
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(np.title ?: "Nichts ausgewaehlt", style = MaterialTheme.typography.titleLarge, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
+                Text(np.title ?: "Nichts ausgewählt", style = MaterialTheme.typography.titleLarge, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 Text(listOfNotNull(np.artist, np.album).joinToString(" · "), style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -1220,36 +1333,27 @@ fun PlayerScreen(vm: MainViewModel) {
         }
 
         Spacer(Modifier.height(16.dp))
-        val dur = np.durationMs.coerceAtLeast(1)
-        Slider(
-            value = if (dragging) dragValue else (np.positionMs.toFloat() / dur).coerceIn(0f, 1f),
-            onValueChange = { dragging = true; dragValue = it },
-            onValueChangeFinished = { vm.seekTo((dragValue * dur).toLong()); dragging = false },
-            enabled = np.title != null && np.durationMs > 0,
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatMs(if (dragging) (dragValue * dur).toLong() else np.positionMs), style = MaterialTheme.typography.bodySmall)
-            Text(formatMs(np.durationMs), style = MaterialTheme.typography.bodySmall)
-        }
+        PositionBar(vm, np.title != null, np.durationMs)
         Spacer(Modifier.height(8.dp))
         val active = MaterialTheme.colorScheme.primary
         val inactive = MaterialTheme.colorScheme.onSurfaceVariant
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            IconButton({ vm.toggleShuffle() }) {
-                Icon(Icons.Filled.Shuffle, if (np.shuffle) "Zufall aus" else "Zufall an",
-                    tint = if (np.shuffle) active else inactive)
+            IconToggleButton(np.shuffle, { vm.toggleShuffle() }) {
+                Icon(Icons.Filled.Shuffle, "Zufallswiedergabe", tint = if (np.shuffle) active else inactive)
             }
             IconButton({ vm.previous() }, Modifier.size(56.dp)) { Icon(Icons.Filled.SkipPrevious, "Vorheriger Titel", Modifier.size(36.dp)) }
             FilledIconButton({ vm.togglePlay() }, Modifier.size(76.dp), colors = IconButtonDefaults.filledIconButtonColors()) {
-                if (np.isBuffering) CircularProgressIndicator(Modifier.size(32.dp), color = MaterialTheme.colorScheme.onPrimary)
+                if (np.isBuffering) CircularProgressIndicator(Modifier.size(32.dp).semantics { contentDescription = "Lädt" }, color = MaterialTheme.colorScheme.onPrimary)
                 else Icon(if (np.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     if (np.isPlaying) "Pause" else "Abspielen", Modifier.size(44.dp))
             }
-            IconButton({ vm.next() }, Modifier.size(56.dp)) { Icon(Icons.Filled.SkipNext, "Naechster Titel", Modifier.size(36.dp)) }
-            IconButton({ vm.cycleRepeat() }) {
+            IconButton({ vm.next() }, Modifier.size(56.dp)) { Icon(Icons.Filled.SkipNext, "Nächster Titel", Modifier.size(36.dp)) }
+            IconButton({ vm.cycleRepeat() }, Modifier.semantics {
+                stateDescription = when (np.repeat) { "all" -> "alle Titel"; "one" -> "dieser Titel"; else -> "aus" }
+            }) {
                 Icon(
                     if (np.repeat == "one") Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                    when (np.repeat) { "all" -> "Alle wiederholen (an)"; "one" -> "Titel wiederholen (an)"; else -> "Wiederholen aus" },
+                    "Wiederholen",
                     tint = if (np.repeat != "off") active else inactive,
                 )
             }
@@ -1263,6 +1367,35 @@ fun PlayerScreen(vm: MainViewModel) {
                 style = MaterialTheme.typography.labelSmall, color = active, modifier = Modifier.padding(top = 4.dp),
             )
         }
+    }
+}
+
+/** Regler und Zeiten. Nur dieser Teil liest die laufende Position. */
+@Composable
+private fun PositionBar(vm: MainViewModel, enabled: Boolean, durationMs: Long) {
+    val target by vm.target.collectAsState()
+    val local by vm.local.collectAsState()
+    val server by vm.server.collectAsState()
+    val position = (if (target == Target.SERVER) server else local).positionMs
+    var dragging by remember { mutableStateOf(false) }
+    val dur = durationMs.coerceAtLeast(1)
+    val fraction = (position.toFloat() / dur).coerceIn(0f, 1f)
+    val slider = remember { SliderState(fraction) }
+    if (!dragging) SideEffect { slider.value = fraction }
+    val shown = if (dragging) (slider.value * dur).toLong() else position
+    Slider(
+        state = slider,
+        onValueChange = { dragging = true; slider.value = it },
+        onValueChangeFinished = { vm.seekTo((slider.value * dur).toLong()); dragging = false },
+        enabled = enabled && durationMs > 0,
+        modifier = Modifier.semantics {
+            contentDescription = "Position im Titel"
+            stateDescription = "${formatMs(shown)} von ${formatMs(durationMs)}"
+        },
+    )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(formatMs(shown), style = MaterialTheme.typography.bodySmall)
+        Text(formatMs(durationMs), style = MaterialTheme.typography.bodySmall)
     }
 }
 

@@ -54,4 +54,14 @@ class PlaybackTuningTest {
         assertEquals(-4.5, json.decodeFromString<Track>("""{"id":"t_1","title":"A","gain_db":-4.5}""").gainDb!!, 0.0001)
         assertNull(json.decodeFromString<Track>("""{"id":"t_1","title":"A"}""").gainDb)
     }
+
+    @Test fun refusedConversionFallsBackToOriginalOnlyWhenThatCanHelp() {
+        assertTrue(PlaybackTuning.retryOriginal(128, 503)) // Umwandlung auf dem Server ausgelastet
+        assertTrue(PlaybackTuning.retryOriginal(128, 422))
+        assertFalse(PlaybackTuning.retryOriginal(128, 401)) // Anmeldung abgelaufen
+        assertFalse(PlaybackTuning.retryOriginal(128, 403))
+        assertFalse(PlaybackTuning.retryOriginal(128, null)) // kein Netz
+        assertFalse(PlaybackTuning.retryOriginal(null, 503)) // war schon das Original
+        assertFalse(PlaybackTuning.retryOriginal(0, 503))
+    }
 }

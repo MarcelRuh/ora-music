@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
@@ -17,14 +16,14 @@ val signing = Properties().apply { if (signingFile.isFile) signingFile.inputStre
 
 android {
     namespace = "app.oramusic"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
         applicationId = "app.oramusic"
         minSdk = 26
-        targetSdk = 36
-        versionCode = 4
-        versionName = "1.3.0"
+        targetSdk = 37
+        versionCode = 5
+        versionName = "1.4.0"
     }
 
     signingConfigs {
@@ -52,15 +51,21 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // AndroidX liefert diese Bibliothek für alle vier ABIs bereits ohne Debug-Symbole.
+        jniLibs.keepDebugSymbols += "**/libandroidx.graphics.path.so"
+    }
+}
+
+// Auch die tatsächlich ausgelieferte Variante mit denselben Unit-Tests prüfen.
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variant ->
+        variant.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
     }
 }
 
@@ -83,7 +88,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.coil.compose)
     implementation(libs.androidx.security.crypto)
-    implementation(libs.androidx.webkit)
 
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)

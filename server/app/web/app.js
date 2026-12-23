@@ -12,6 +12,13 @@
   const toggleBtn = $('#btn-toggle');
   const STORE_KEY = 'ora.player';
   const NORMALIZE_KEY = 'ora.normalize';
+  const BITRATE_KEY = 'ora.bitrate';
+  const BITRATES = [0, 96, 128, 192];
+  let browserBitrate = 0;
+  try {
+    const saved = Number(localStorage.getItem(BITRATE_KEY));
+    if (BITRATES.includes(saved)) browserBitrate = saved;
+  } catch { /* privater Modus */ }
   let normalizeBrowser = (() => { try { return localStorage.getItem(NORMALIZE_KEY) !== '0'; } catch { return true; } })();
 
   /* ---------- Hilfen ---------- */
@@ -94,6 +101,7 @@
   }
 
   function fmtLong(ms) {
+    if (ms > 0 && ms < 60000) return fmt(ms);
     const minutes = Math.round((ms || 0) / 60000);
     if (minutes < 60) return `${minutes} min`;
     return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
@@ -160,20 +168,32 @@
   /* ---------- Titel-Zwischenspeicher ---------- */
 
   const cache = new Map();
-  const remember = (list) => { for (const t of list || []) if (t && t.id) cache.set(t.id, t); return list; };
+  const stale = new Set();
+  const remember = (list) => {
+    for (const t of list || []) {
+      if (!t || !t.id) continue;
+      cache.set(t.id, t);
+      stale.delete(t.id);
+    }
+    return list;
+  };
 
   async function ensureTracks(ids) {
-    const missingIds = [...new Set(ids)].filter((id) => !cache.has(id));
-    const gone = new Set();
-    for (let i = 0; i < missingIds.length; i += 6) {
-      await Promise.all(missingIds.slice(i, i + 6).map(async (id) => {
-        try { remember([await api('/api/tracks/' + encodeURIComponent(id))]); } catch (err) {
-          if (err.status === 404) gone.add(id); else throw err;
-        }
-      }));
+    const wanted = [...new Set(ids)].filter((id) => !cache.has(id) || stale.has(id));
+    const gone = new Set(wanted);
+    const valid = wanted.filter((id) => /^t_[0-9a-f]{64}$/.test(id));
+    for (let i = 0; i < valid.length; i += 500) {
+      const track_ids = valid.slice(i, i + 500);
+      const data = await api('/api/tracks/resolve', { method: 'POST', body: { track_ids } });
+      if (!Array.isArray(data?.items) || data.items.some((t) => !t || !gone.has(t.id) || !t.stream_url)) {
+        throw new Error('Die Titelliste konnte nicht geladen werden.');
+      }
+      for (const t of remember(data.items)) gone.delete(t.id);
     }
+    for (const id of gone) { cache.delete(id); stale.delete(id); }
     return gone;
   }
+
 
   /* ---------- Player ---------- */
 
@@ -189,6 +209,7 @@
     serverReason: null,
     dragging: false,
     pendingSeek: null,
+    sourceTrack: null,  // Metadaten der geladenen Quelle bleiben auch während eines neuen Scans erhalten.
     shuffle: false,
     repeat: 'off',    // 'off' | 'all' | 'one'
     order: null,      // Browser: ursprüngliche Reihenfolge der gemischten Warteschlange
@@ -224,11 +245,11 @@
 
   const isServer = () => P.target === 'server';
   const hasSource = () => Boolean(audio.getAttribute('src'));
-  const browserPosition = () => (hasSource() ? audio.currentTime * 1000 : P.position);
+  const browserPosition = () => P.pendingSeek ?? (hasSource() ? audio.currentTime * 1000 : P.position);
 
   function currentTrack() {
     if (isServer()) return P.server && P.server.track ? P.server.track : cache.get(P.queue[P.index]) || null;
-    return cache.get(P.queue[P.index]) || null;
+    return cache.get(P.queue[P.index]) || P.sourceTrack;
   }
 
   function isPlaying() {
@@ -258,8 +279,8 @@
     P.server = state;
     P.serverAt = Date.now();
     if (isServer()) {
-      const changed = state.queue.join() !== P.queue.join() || state.index !== P.index;
-      P.queue = state.queue.slice();
+      const changed = state.index !== P.index || (state.queue !== P.queue && state.queue.join() !== P.queue.join());
+      P.queue = state.queue;
       P.index = state.queue.length ? state.index : -1;
       if (state.track) remember([state.track]);
       P.shuffle = Boolean(state.shuffle);
@@ -271,24 +292,61 @@
   }
 
   let loadSeq = 0;
-  async function loadBrowser(index, startMs = 0, autoplay = true) {
-    const id = P.queue[index];
-    if (!id) return;
+  async function loadBrowser(index, startMs = 0, autoplay = true, { direction = 1, queue = P.queue, order = P.order } = {}) {
+    const previousQueue = P.queue;
+    if (!queue[index]) return;
     const seq = ++loadSeq;
-    const gone = await ensureTracks([id]);
-    if (seq !== loadSeq) return; // inzwischen wurde ein anderer Titel gewählt
-    if (gone.size) {
-      toast('Dieser Titel ist nicht mehr in der Bibliothek.', true);
-      P.order = orderRemove(P.order, index);
-      P.queue.splice(index, 1);
-      if (!P.queue.length) { stopBrowser(); return; }
-      return loadBrowser(Math.min(index, P.queue.length - 1), 0, autoplay);
+    // Bei nicht erreichbaren Ordnern nur überspringen, nie aus der gespeicherten Liste löschen.
+    let checked = 0;
+    let track;
+    while (checked < queue.length) {
+      const positions = [];
+      const count = checked ? PAGE : 1;
+      while (positions.length < count && checked < queue.length) {
+        const pos = index + direction * checked++;
+        if (P.repeat !== 'all' && (pos < 0 || pos >= queue.length)) break;
+        positions.push((pos + queue.length) % queue.length);
+      }
+      if (!positions.length) break;
+      await ensureTracks(positions.map((i) => queue[i]));
+      if (seq !== loadSeq || isServer()) return;
+      if (P.queue !== previousQueue) {
+        // Während der Anfrage wurde die Liste bearbeitet. Nur eindeutige Ziele weiterverfolgen.
+        const id = queue[index];
+        const target = P.queue.indexOf(id);
+        if (queue === previousQueue && target >= 0 && target === P.queue.lastIndexOf(id)
+            && queue.indexOf(id) === queue.lastIndexOf(id)) {
+          return loadBrowser(target, startMs, autoplay, { direction });
+        }
+        toast('Die Warteschlange wurde geändert. Bitte wähle den Titel erneut.');
+        return;
+      }
+      const found = positions.find((i) => cache.has(queue[i]));
+      if (found !== undefined) {
+        if (index !== found) {
+          startMs = 0;
+          toast('Nicht verfügbare Titel wurden übersprungen.');
+        }
+        index = found;
+        track = cache.get(queue[index]);
+        break;
+      }
     }
-    const track = cache.get(id);
+    if (!track) {
+      toast('Kein weiterer Titel verfügbar. Prüfe den Musikordner.', true);
+      renderPlayer();
+      return;
+    }
+    // Die bisherige Wiedergabe erst ersetzen, wenn der neue Titel gefunden wurde.
+    P.queue = queue;
+    P.order = order;
     P.index = index;
     P.position = startMs;
     P.pendingSeek = startMs > 0 ? startMs : null;
-    audio.src = track.stream_url;
+    const source = new URL(track.stream_url, location.origin);
+    if (browserBitrate) source.searchParams.set('bitrate', browserBitrate);
+    P.sourceTrack = track;
+    audio.src = source.href;
     applyVolume();
     audio.load();
     renderPlayer();
@@ -296,12 +354,15 @@
     save();
     if (autoplay) {
       try { await audio.play(); } catch (err) {
-        if (err && err.name !== 'AbortError') toast('Der Browser hat die Wiedergabe blockiert. Drücke auf Abspielen.', true);
+        if (err?.name === 'NotAllowedError' && seq === loadSeq) toast('Der Browser hat die Wiedergabe blockiert. Drücke auf Abspielen.', true);
       }
     }
   }
 
   function stopBrowser() {
+    ++loadSeq;
+    P.pendingSeek = null;
+    P.sourceTrack = null;
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
@@ -312,7 +373,7 @@
   /* keepOrder: Reihenfolge übernehmen, auch wenn Zufall an ist (Warteschlange bearbeiten) */
   async function serverPlay(ids, index, startMs, keepPaused, keepOrder = false) {
     let state = await api('/api/player/play', { method: 'POST',
-      body: { track_ids: ids, start_index: index, position_ms: Math.round(startMs), keep_order: keepOrder } });
+      body: { track_ids: ids, start_index: index, position_ms: Math.round(startMs), keep_order: keepOrder, allow_missing: true } });
     if (keepPaused) state = await api('/api/player/pause', { method: 'POST' });
     setServer(state);
   }
@@ -323,13 +384,10 @@
       if (isServer()) {
         await serverPlay(ids, start, startMs, false);
       } else if (P.shuffle && ids.length > 1) {
-        P.order = shuffledOrder(ids.length, start);
-        P.queue = P.order.map((i) => ids[i]);
-        await loadBrowser(0, startMs, true);
+        const order = shuffledOrder(ids.length, start);
+        await loadBrowser(0, startMs, true, { queue: order.map((i) => ids[i]), order });
       } else {
-        P.order = null;
-        P.queue = ids.slice();
-        await loadBrowser(start, startMs, true);
+        await loadBrowser(start, startMs, true, { queue: ids.slice(), order: null });
       }
     } catch (err) { fail(err); }
   }
@@ -344,17 +402,15 @@
       return;
     }
     const wasPlaying = isPlaying();
+    const reload = restart && hasSource();
+    if (restart) stopBrowser();
     P.queue = ids;
     P.order = validOrder(order, ids.length) ? order : null;
-    if (restart) {
-      if (hasSource()) await loadBrowser(index, 0, wasPlaying);
-      else { P.index = index; P.position = 0; }
-    } else {
-      P.index = index;
-    }
+    P.index = index;
     save();
     renderPlayer();
     queueChanged();
+    if (reload) await loadBrowser(index, 0, wasPlaying);
   }
 
   async function enqueue(ids, next = false) {
@@ -368,6 +424,18 @@
     try {
       await applyQueue(queue, P.index, { order: orderInsert(P.order, at, ids.length, P.queue.length) });
       toast(next ? `${plural(ids.length, 'Titel', 'Titel')} als Nächstes eingereiht.` : `${plural(ids.length, 'Titel', 'Titel')} zur Warteschlange hinzugefügt.`);
+    } catch (err) { fail(err); }
+  }
+
+  async function moveInQueue(from, to) {
+    if (from === to || to < 0 || to >= P.queue.length) return;
+    // Mit Positionen arbeiten, da derselbe Titel mehrfach vorkommen kann.
+    const positions = P.queue.map((_, i) => i);
+    positions.splice(to, 0, positions.splice(from, 1)[0]);
+    try {
+      await applyQueue(positions.map((i) => P.queue[i]), positions.indexOf(P.index), {
+        order: P.order && positions.map((i) => P.order[i]),
+      });
     } catch (err) { fail(err); }
   }
 
@@ -409,7 +477,7 @@
     try {
       if (isServer()) { setServer(await api('/api/player/toggle', { method: 'POST' })); return; }
       if (!P.queue.length) { toast('Wähle zuerst einen Ordner oder Titel.'); return; }
-      if (!hasSource()) { await loadBrowser(Math.max(0, P.index), P.position, true); return; }
+      if (!hasSource() || audio.error) { await loadBrowser(Math.max(0, P.index), browserPosition(), true); return; }
       if (audio.paused) await audio.play(); else audio.pause();
     } catch (err) { fail(err); }
   }
@@ -428,10 +496,9 @@
       if (!P.queue.length) return;
       const wrap = P.repeat === 'all' && P.queue.length > 1;
       if (browserPosition() > 3000 || (P.index <= 0 && !wrap)) {
-        if (hasSource()) audio.currentTime = 0; else P.position = 0;
-        renderPlayer();
+        await seekTo(0);
       } else {
-        await loadBrowser(P.index > 0 ? P.index - 1 : P.queue.length - 1, 0, true);
+        await loadBrowser(P.index > 0 ? P.index - 1 : P.queue.length - 1, 0, true, { direction: -1 });
       }
     } catch (err) { fail(err); }
   }
@@ -439,7 +506,9 @@
   async function seekTo(ms) {
     try {
       if (isServer()) { setServer(await api('/api/player/seek', { method: 'POST', body: { position_ms: Math.round(ms) } })); return; }
-      if (hasSource()) audio.currentTime = ms / 1000; else P.position = ms;
+      if (hasSource() && audio.readyState === 0) P.pendingSeek = ms;
+      else if (hasSource()) audio.currentTime = ms / 1000;
+      else P.position = ms;
       save();
       renderPlayer();
     } catch (err) { fail(err); }
@@ -461,7 +530,7 @@
 
   /* Lautstärke im Browser: gemessene Lautheit (gain_db) nur absenken – nie über 100 % */
   function applyVolume() {
-    const track = P.queue.length ? cache.get(P.queue[P.index]) : null;
+    const track = currentTrack();
     const gain = normalizeBrowser && track && typeof track.gain_db === 'number' ? Math.min(0, track.gain_db) : 0;
     audio.volume = Math.max(0, Math.min(1, (P.volume / 100) * 10 ** (gain / 20)));
   }
@@ -523,7 +592,14 @@
   async function poll() {
     if (!isServer() || polling || document.hidden || $('#shell').hidden) return;
     polling = true;
-    try { setServer(await api('/api/player')); } catch { /* nächster Versuch */ } finally { polling = false; }
+    const before = P.server;
+    const known = before?.queue === P.queue && before.queue_version;
+    try {
+      const state = await api('/api/player' + (known ? '?known_queue=' + encodeURIComponent(known) : ''));
+      if (!isServer() || before !== P.server || $('#shell').hidden) return;
+      if (!state.queue && known && state.queue_version === known) state.queue = P.queue;
+      if (Array.isArray(state.queue)) setServer(state);
+    } catch { /* nächster Versuch */ } finally { polling = false; }
   }
   function schedulePoll() {
     clearInterval(pollTimer);
@@ -534,15 +610,17 @@
   /* ---------- Player-Leiste ---------- */
 
   let lastCoverUrl;
-  let lastTrackId;
+  let lastMetadata;
   let lastPlaying = null;
   function renderPlayer() {
     const track = currentTrack();
     const playing = isPlaying();
-    if ((track && track.id) !== lastTrackId) {
-      lastTrackId = track && track.id;
-      $('#now-title').textContent = track ? track.title : 'Nichts in der Wiedergabe';
-      $('#now-artist').textContent = track ? track.artist || track.album || '' : 'Wähle einen Ordner oder Titel';
+    const unavailable = !track && !isServer() && P.index >= 0 && Boolean(P.queue[P.index]);
+    const metadata = track ? JSON.stringify([track.id, track.title, track.artist, track.album, track.cover_url]) : unavailable;
+    if (metadata !== lastMetadata) {
+      lastMetadata = metadata;
+      $('#now-title').textContent = track ? track.title : unavailable ? 'Titel nicht verfügbar' : 'Nichts in der Wiedergabe';
+      $('#now-artist').textContent = track ? track.artist || track.album || '' : unavailable ? 'Zum erneuten Laden auf Abspielen drücken' : 'Wähle einen Ordner oder Titel';
       $('#now-artist').title = track && track.album ? `Album: ${track.album}` : '';
       const url = track ? track.cover_url : null;
       if (url !== lastCoverUrl || !$('#now-cover').firstChild) {
@@ -565,6 +643,7 @@
     if (!P.dragging) {
       seek.value = String(Math.round(pos));
       $('#time-pos').textContent = fmt(pos);
+      seek.setAttribute('aria-valuetext', `${fmt(pos)} von ${fmt(dur)}`);
     }
     $('#time-dur').textContent = fmt(dur);
     setFill(seek);
@@ -714,6 +793,7 @@
     seek.addEventListener('input', () => {
       P.dragging = true;
       $('#time-pos').textContent = fmt(Number(seek.value));
+      seek.setAttribute('aria-valuetext', `${fmt(Number(seek.value))} von ${fmt(duration())}`);
       setFill(seek);
     });
     seek.addEventListener('change', () => {
@@ -739,21 +819,29 @@
     audio.addEventListener('ended', () => {
       if (isServer()) return;
       if (P.repeat === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
-      if (P.index < P.queue.length - 1) loadBrowser(P.index + 1, 0, true);
-      else if (P.repeat === 'all' && P.queue.length) loadBrowser(0, 0, true);
+      if (P.index < P.queue.length - 1 || (P.repeat === 'all' && P.queue.length)) next();
       else { audio.currentTime = 0; audio.pause(); P.position = 0; save(); renderPlayer(); }
     });
     audio.addEventListener('error', () => {
       if (!hasSource() || isServer()) return;
       const code = audio.error ? audio.error.code : 0;
-      toast(code === 4 ? 'Dieses Format kann der Browser nicht abspielen.' : 'Der Titel konnte nicht geladen werden.', true);
+      const reduced = new URL(audio.src).searchParams.has('bitrate');
+      const detail = reduced ? 'Der Sparstream ist nicht verfügbar. Versuche es erneut oder wähle in der Verwaltung die Originalqualität.'
+        : code === 4 ? 'Der Titel ist nicht erreichbar oder der Browser unterstützt das Format nicht.' : 'Der Titel konnte nicht geladen werden.';
+      toast(detail, true);
       renderPlayer();
     });
 
     document.addEventListener('keydown', (event) => {
-      if (event.code !== 'Space' || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.target.closest('input, textarea, select, button, a, [contenteditable]')) return;
-      if ($('#shell').hidden) return;
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      if ($('#shell').hidden || dialog.open || event.target.closest('input, textarea, select, [contenteditable]')) return;
+      if (event.key === '/') {
+        event.preventDefault();
+        $('#search').focus();
+        $('#search').select();
+        return;
+      }
+      if (event.code !== 'Space' || event.target.closest('button, a')) return;
       event.preventDefault();
       toggle();
     });
@@ -791,7 +879,7 @@
     body.replaceChildren();
     append(body, [nodes]);
     if (!dialog.open) dialog.showModal();
-    const first = body.querySelector('input, button:not([disabled])');
+    const first = body.querySelector('input, button:not([disabled]), a[href]');
     if (first) first.focus();
   }
 
@@ -859,33 +947,46 @@
     if (cached) cached.favorite = on;
   }
 
-  function favButton(t, onUnfavorite) {
-    const btn = h('button', { class: 'mini fav', type: 'button', 'aria-label': 'Favorit' });
+  function favButton(t, onUnfavorite, group) {
+    const btn = h('button', { class: 'mini fav', type: 'button', 'aria-label': `Favorit: ${t.title}` });
     const paint = () => {
       btn.setAttribute('aria-pressed', String(Boolean(t.favorite)));
       btn.title = t.favorite ? 'Aus den Favoriten entfernen' : 'Zu den Favoriten';
       btn.replaceChildren(icon(t.favorite ? 'heart-fill' : 'heart'));
     };
+    group.push({ btn, track: t, paint });
     paint();
     btn.addEventListener('click', async (event) => {
       event.stopPropagation();
       const on = !t.favorite;
-      btn.disabled = true;
+      for (const heart of group) heart.btn.disabled = true;
       try {
         await setFavorite(t, on);
-        paint();
+        for (const heart of group) {
+          heart.track.favorite = on;
+          heart.paint();
+        }
         toast(on ? `„${t.title}“ ist jetzt ein Favorit.` : `„${t.title}“ aus den Favoriten entfernt.`);
         if (!on && onUnfavorite) onUnfavorite();
-      } catch (err) { fail(err); } finally { btn.disabled = false; }
+      } catch (err) { fail(err); } finally {
+        for (const heart of group) heart.btn.disabled = false;
+      }
     });
     return btn;
   }
 
   /* Aktionsmenü für einen Titel (vor allem auf schmalen Bildschirmen) */
-  function trackMenu(t, extra, favBtn) {
+  function trackMenu(t, extra, favBtn, queueIndex = null) {
+    const inQueue = queueIndex !== null;
+    const queueAtOpen = inQueue ? P.queue : null;
     const items = [
-      ['next-up', 'Als Nächstes abspielen', () => enqueue([t.id], true)],
-      ['queue', 'Zur Warteschlange hinzufügen', () => enqueue([t.id])],
+      !inQueue ? ['next-up', 'Als Nächstes abspielen', () => enqueue([t.id], true)] : null,
+      !inQueue ? ['queue', 'Zur Warteschlange hinzufügen', () => enqueue([t.id])] : null,
+      inQueue && queueIndex !== P.index && queueIndex !== P.index + 1
+        ? ['next-up', 'Als Nächstes abspielen', () => moveInQueue(queueIndex, queueIndex < P.index ? P.index : P.index + 1)] : null,
+      inQueue && queueIndex > 0 ? ['up', 'Nach oben', () => moveInQueue(queueIndex, queueIndex - 1)] : null,
+      inQueue && queueIndex < P.queue.length - 1 ? ['down', 'Nach unten', () => moveInQueue(queueIndex, queueIndex + 1)] : null,
+      inQueue ? ['remove', 'Aus der Warteschlange entfernen', () => removeAt(queueIndex)] : null,
       ['plus', 'Zur Playlist hinzufügen …', () => pickPlaylist([t.id])],
       [t.favorite ? 'heart-fill' : 'heart', t.favorite ? 'Aus den Favoriten entfernen' : 'Zu den Favoriten', () => favBtn.click()],
       t.album_id ? ['disc', 'Zum Album', () => { location.hash = '#/album/' + encodeURIComponent(t.album_id); }] : null,
@@ -894,24 +995,42 @@
     openDialog(t.title, [
       h('p', { class: 'menu-head', text: [t.artist, t.album].filter(Boolean).join(' · ') }),
       h('ul', { class: 'menu' }, items.map(([name, label, action]) => h('li', null,
-        h('button', { class: 'menu-item', type: 'button', onclick: () => { closeDialog(); action(); } }, icon(name), h('span', { text: label }))))),
+        h('button', { class: 'menu-item', type: 'button', onclick: () => {
+          closeDialog();
+          if (inQueue && queueAtOpen.join() !== P.queue.join()) {
+            toast('Die Warteschlange hat sich inzwischen geändert. Öffne das Menü erneut.');
+            return;
+          }
+          action();
+        } }, icon(name), h('span', { text: label }))))),
     ]);
   }
 
   /* list: Titel; options.play(i) startet die Wiedergabe ab i; options.queue = Ansicht der Warteschlange */
   /* ops(t, i): weitere Knöpfe; menu(t, i): weitere Menüeinträge [icon, Text, Aktion];
      onUnfavorite: nach dem Entfernen eines Favoriten */
-  function trackTable(list, { play, numbers = 'index', album = true, queue = false, ops: extraOps = null, menu = null, onUnfavorite = null } = {}) {
+  function trackTable(list, { play, numbers = 'index', album = true, queue = false, offset = 0, ops: extraOps = null, menu = null, onUnfavorite = null } = {}) {
     const multiDisc = new Set(list.map((t) => t.disc_no || 1)).size > 1;
     const number = (t, i) => {
       if (numbers !== 'track' || !t.track_no) return i + 1;
       return multiDisc ? `${t.disc_no || 1}.${String(t.track_no).padStart(2, '0')}` : t.track_no;
     };
-    const rows = list.map((t, i) => {
-      const fav = favButton(t, onUnfavorite);
+    // Derselbe Song kann mehrfach in einer Playlist stehen, jeweils an einer eigenen Position.
+    const hearts = new Map();
+    const rows = list.map((t, local) => {
+      const i = offset + local;
+      if (t.unavailable) {
+        return h('tr', { class: 'unavailable', 'data-id': t.id, 'data-queue': i },
+          h('td', { class: 'num', text: i + 1 }),
+          h('td', { colspan: 3, text: 'Titel derzeit nicht verfügbar' }),
+          h('td', { class: 'ops' }, miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i))));
+      }
+      if (!hearts.has(t.id)) hearts.set(t.id, []);
+      const fav = favButton(t, onUnfavorite, hearts.get(t.id));
       const more = extraOps ? extraOps(t, i) : [];
       const ops = queue
-        ? [fav, ...more, miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i))]
+        ? [fav, miniButton('more', `Weitere Aktionen für ${t.title}`, () => trackMenu(t, [], fav, i)),
+           miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i), 'wide-op')]
         : [fav,
            miniButton('next-up', 'Als Nächstes abspielen', () => enqueue([t.id], true), 'wide-op'),
            miniButton('queue', 'Zur Warteschlange hinzufügen', () => enqueue([t.id]), 'wide-op'),
@@ -933,7 +1052,7 @@
       if (queue) row.dataset.queue = String(i);
       return row;
     });
-    return h('table', { class: 'tracks' },
+    return h('table', { class: album ? 'tracks with-album' : 'tracks' },
       h('thead', null, h('tr', null,
         h('th', { class: 'num' }, h('span', { class: 'sr', text: 'Nummer' }), '#'),
         h('th', { text: 'Titel' }),
@@ -1042,15 +1161,15 @@
     const facts = [plural(tracks.length, 'Titel', 'Titel')];
     if (tracks.length) facts.push(fmtLong(tracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0)));
     const rowOps = (t, i) => {
-      const up = miniButton('up', 'Nach oben', () => moveTo(t, t.position - 1), 'wide-op');
-      const down = miniButton('down', 'Nach unten', () => moveTo(t, t.position + 1), 'wide-op');
+      const up = miniButton('up', 'Nach oben', () => moveTo(t, tracks[i - 1].position), 'wide-op');
+      const down = miniButton('down', 'Nach unten', () => moveTo(t, tracks[i + 1].position), 'wide-op');
       up.disabled = i === 0;
       down.disabled = i === last;
       return [up, down, miniButton('remove', 'Aus der Playlist entfernen', () => removeOne(t), 'wide-op')];
     };
     const rowMenu = (t, i) => [
-      i > 0 ? ['up', 'Nach oben', () => moveTo(t, t.position - 1)] : null,
-      i < last ? ['down', 'Nach unten', () => moveTo(t, t.position + 1)] : null,
+      i > 0 ? ['up', 'Nach oben', () => moveTo(t, tracks[i - 1].position)] : null,
+      i < last ? ['down', 'Nach unten', () => moveTo(t, tracks[i + 1].position)] : null,
       ['remove', 'Aus der Playlist entfernen', () => removeOne(t)],
     ].filter(Boolean);
     return [
@@ -1208,23 +1327,36 @@
   }
 
   const PAGE = 100;
+  function pageLinks(name, page, pages) {
+    if (pages <= 1) return null;
+    return h('nav', { class: 'pager', 'aria-label': 'Seiten' },
+      page > 1 ? h('a', { class: 'button small', href: `#/${name}/${page - 1}`, text: 'Zurück' }) : null,
+      h('span', { text: `Seite ${page} von ${pages}` }),
+      page < pages ? h('a', { class: 'button small', href: `#/${name}/${page + 1}`, text: 'Weiter' }) : null);
+  }
+
   async function viewTracks(arg) {
     const page = Math.max(1, parseInt(arg, 10) || 1);
     const data = await api(`/api/tracks?limit=${PAGE}&offset=${(page - 1) * PAGE}`);
     remember(data.items);
     if (!data.total) return [head('Titel'), empty('Noch keine Titel in der Bibliothek.')];
-    const pages = Math.max(1, Math.ceil(data.total / PAGE));
+    const pages = Math.ceil(data.total / PAGE);
+    if (page > pages) return viewTracks(String(pages));
     const ids = data.items.map((t) => t.id);
-    const pager = pages > 1 ? h('nav', { class: 'pager', 'aria-label': 'Seiten' },
-      page > 1 ? h('a', { class: 'button small', href: `#/titel/${page - 1}`, text: 'Zurück' }) : null,
-      h('span', { text: `Seite ${page} von ${pages}` }),
-      page < pages ? h('a', { class: 'button small', href: `#/titel/${page + 1}`, text: 'Weiter' }) : null) : null;
+    const all = (mixed) => button(mixed ? 'Alle mischen' : 'Alle abspielen', async (event) => {
+      const btn = event.currentTarget;
+      await busy(btn, async () => {
+        const list = pages > 1 ? (await api('/api/tracks/ids')).track_ids : ids;
+        if (!btn.isConnected || !list.length) return;
+        if (mixed) await shufflePlay(list);
+        else await playQueue(list);
+      })();
+    }, { primary: !mixed, iconName: mixed ? 'shuffle' : 'play' });
     return [
-      head('Titel', plural(data.total, 'Titel', 'Titel'),
-        button('Seite abspielen', () => playQueue(ids, 0), { primary: true, iconName: 'play' }),
-        button('Zufällig', () => shufflePlay(ids), { iconName: 'shuffle' })),
+      head('Titel', plural(data.total, 'Titel', 'Titel'), all(false), all(true),
+        pages > 1 ? button('Seite abspielen', () => playQueue(ids, 0), { iconName: 'play' }) : null),
       trackTable(data.items, { play: (i) => playQueue(ids, i), numbers: 'index' }),
-      pager,
+      pageLinks('titel', page, pages),
     ];
   }
 
@@ -1252,25 +1384,30 @@
     return parts;
   }
 
-  async function viewQueue() {
+  let queuePage = 1;
+  const playingPage = () => Math.floor(Math.max(0, P.index) / PAGE) + 1;
+
+  async function viewQueue(arg) {
     const where = isServer() ? 'Server-Lautsprecher' : 'dieser Browser';
     if (!P.queue.length) return [head('Warteschlange', `Wiedergabe über ${where}`), empty('Die Warteschlange ist leer. Wähle einen Ordner oder Titel.')];
-    const gone = await ensureTracks(P.queue);
-    if (gone.size && !isServer()) {
-      const current = P.queue[P.index];
-      P.queue = P.queue.filter((id) => !gone.has(id));
-      P.index = Math.max(0, P.queue.indexOf(current));
-      P.order = null;
-      save();
-    }
-    const list = P.queue.map((id) => cache.get(id)).filter(Boolean);
-    const total = list.reduce((sum, t) => sum + (t.duration_ms || 0), 0);
+    const pages = Math.ceil(P.queue.length / PAGE);
+    const page = Math.max(1, Math.min(pages, parseInt(arg, 10) || playingPage()));
+    queuePage = page;
+    const offset = (page - 1) * PAGE;
+    const ids = P.queue.slice(offset, offset + PAGE);
+    await ensureTracks(ids);
+    const list = ids.map((id) => cache.get(id) || { id, unavailable: true });
+    const length = fmtLong(list.reduce((sum, t) => sum + (t.duration_ms || 0), 0));
+    const durationHint = pages > 1 ? `diese Seite ${length}` : length;
     return [
-      head('Warteschlange', `${plural(list.length, 'Titel', 'Titel')}, ${fmtLong(total)}. Wiedergabe über ${where}.`,
+      head('Warteschlange', `${P.queue.length} Titel, ${durationHint}. Wiedergabe über ${where}.`,
         ...modeButtons(),
+        pages > 1 ? h('a', { class: 'button', href: '#/warteschlange', 'data-current-page': true,
+          text: 'Zum aktuellen Titel', hidden: page === playingPage() }) : null,
         button('Zur Playlist', () => pickPlaylist(P.queue.slice()), { iconName: 'plus' }),
         button(isServer() ? 'Stoppen' : 'Leeren', clearQueue, { danger: true })),
-      trackTable(list, { play: playAt, queue: true }),
+      pageLinks('warteschlange', page, pages),
+      trackTable(list, { play: playAt, queue: true, offset }),
     ];
   }
 
@@ -1381,6 +1518,19 @@
       h('label', { class: 'check', for: 'norm-server' }, normServer, h('span', { text: 'Server-Lautsprecher' })),
       h('label', { class: 'check', for: 'norm-browser' }, normBrowser, h('span', { text: 'Dieser Browser' })),
       h('p', { class: 'note', text: 'Alle Titel klingen etwa gleich laut (Ziel −14 LUFS). Vorhandene ReplayGain-Tags werden genutzt, sonst misst der Server im Hintergrund. Die Android-App hat einen eigenen Schalter in ihren Einstellungen.' }));
+
+    const quality = h('select', { id: 'browser-bitrate', 'aria-describedby': 'bitrate-hint' },
+      BITRATES.map((rate) => h('option', { value: rate, selected: browserBitrate === rate,
+        text: rate ? `${rate} kbit/s · etwa ${Math.round(rate * 0.45)} MB pro Stunde` : 'Originalqualität' })));
+    quality.addEventListener('change', () => {
+      browserBitrate = Number(quality.value);
+      try { localStorage.setItem(BITRATE_KEY, String(browserBitrate)); } catch { /* privater Modus */ }
+      toast('Die neue Qualität gilt ab dem nächsten Titel.');
+    });
+    const qualityPanel = h('div', { class: 'panel' },
+      h('h2', { text: 'Datensparmodus' }),
+      h('label', { for: 'browser-bitrate', text: 'Musikqualität in diesem Browser' }), quality,
+      h('p', { class: 'note', id: 'bitrate-hint', text: 'Für unterwegs kannst du Musik als MP3 streamen. Die Einstellung gilt ab dem nächsten Titel und nur in diesem Browser. Die Originaldateien bleiben unverändert.' }));
 
     /* iPhone & Subsonic */
     const subsonicPanel = h('div', { class: 'panel' });
@@ -1514,7 +1664,7 @@
     return [
       head('Verwaltung', 'Bibliothek, Wiedergabe und Zugänge deines ORA-Music-Servers.',
         button('Abmelden', logoutSelf)),
-      h('div', { class: 'panels' }, libraryPanel, speakerPanel, loudnessPanel, subsonicPanel, serverPanel, appPanel, pwForm, sessionsPanel),
+      h('div', { class: 'panels' }, libraryPanel, speakerPanel, loudnessPanel, qualityPanel, subsonicPanel, serverPanel, appPanel, pwForm, sessionsPanel),
     ];
   }
 
@@ -1844,6 +1994,15 @@
     suche: viewSearch, warteschlange: viewQueue, downloads: viewDownloads, verwaltung: viewAdmin,
     favoriten: viewFavorites, playlists: viewPlaylists, playlist: viewPlaylist,
   };
+  const moreNav = $('#nav-more');
+  moreNav.addEventListener('click', () => {
+    const links = [...document.querySelectorAll('.nav .more-page a')].map((link) => {
+      const item = h('a', { class: 'menu-item', href: link.hash, onclick: closeDialog,
+        'aria-current': link.getAttribute('aria-current') }, $('svg', link).cloneNode(true), link.textContent);
+      return h('li', null, item);
+    });
+    openDialog('Mehr', [h('ul', { class: 'menu' }, links)]);
+  });
   let routeToken = 0;
   let currentRoute = '';
 
@@ -1856,7 +2015,7 @@
   }
 
   /* Bibliothek live nachladen, sobald der Server neue, geänderte oder gelöschte Musik erkannt hat */
-  const LIBRARY_VIEWS = new Set(['ordner', 'alben', 'album', 'interpreten', 'interpret', 'titel', 'favoriten', 'playlists', 'playlist']);
+  const LIBRARY_VIEWS = new Set(['ordner', 'alben', 'album', 'interpreten', 'interpret', 'titel', 'favoriten', 'playlists', 'playlist', 'warteschlange', 'suche']);
   let libraryChanged;
   async function watchLibrary() {
     if ($('#shell').hidden || document.hidden) return;
@@ -1864,7 +2023,9 @@
     try { st = await api('/api/library/status'); } catch { return; }
     const changed = libraryChanged !== undefined && st.changed_at !== libraryChanged;
     libraryChanged = st.changed_at;
-    if (!changed || !LIBRARY_VIEWS.has(currentRoute)) return;
+    if (!changed) return;
+    for (const id of cache.keys()) stale.add(id);
+    if (!LIBRARY_VIEWS.has(currentRoute)) return;
     /* Nicht neu aufbauen, während jemand in der Ansicht tippt oder filtert */
     if ([...view.querySelectorAll('input, select')].some((el) => el === document.activeElement || (el.type !== 'checkbox' && el.value))) return;
     route({ quiet: true });
@@ -1883,7 +2044,8 @@
       }
       else link.removeAttribute('aria-current');
     }
-    if (name !== 'suche') $('#search').value = '';
+    moreNav.classList.toggle('active', Boolean($('.nav .more-page [aria-current="page"]')));
+    if (!quiet && name !== 'suche') $('#search').value = '';
     const token = ++routeToken;
     const scroll = [window.scrollX, window.scrollY, view.scrollTop];
     if (!quiet) view.replaceChildren(h('p', { class: 'loading', text: 'Lade …' }));
@@ -1892,6 +2054,8 @@
       if (token !== routeToken) return;
       view.replaceChildren();
       append(view, [content]);
+      if (name === 'warteschlange') queueSignature = `${P.target}|${P.queue.join()}`;
+      renderPlayer();
       markPlaying();
       if (quiet) {
         view.scrollTop = scroll[2];
@@ -1913,7 +2077,10 @@
   let queueSignature = '';
   function queueChanged() {
     const signature = `${P.target}|${P.queue.join()}`;
-    if (signature !== queueSignature) {
+    const currentPage = $('[data-current-page]', view);
+    if (currentPage) currentPage.hidden = playingPage() === queuePage;
+    const follow = currentRoute === 'warteschlange' && !parseHash().arg && queuePage !== playingPage();
+    if (signature !== queueSignature || follow) {
       queueSignature = signature;
       if (currentRoute === 'warteschlange' && !$('#shell').hidden) { route(); return; }
     }
@@ -1938,6 +2105,10 @@
     clearInterval(pollTimer);
     clearInterval(viewTimer);
     pollTimer = viewTimer = null;
+    clearTimeout(searchTimer);
+    ++loadSeq;
+    ++routeToken;
+    closeDialog();
     audio.pause();
     $('#shell').hidden = true;
     $('#login').hidden = false;
@@ -1964,13 +2135,19 @@
       applyVolume();
       if (P.target === 'browser' && P.queue.length) {
         try {
-          const gone = await ensureTracks([P.queue[P.index]]);
-          if (gone.size) { P.order = orderRemove(P.order, P.index); P.queue.splice(P.index, 1); P.index = Math.min(P.index, P.queue.length - 1); P.position = 0; }
+          await ensureTracks([P.queue[P.index]]);
         } catch { /* später erneut */ }
         applyVolume();
       }
       setupPlayer();
-      window.addEventListener('hashchange', () => route({ focus: true }));
+      window.addEventListener('hashchange', () => {
+        clearTimeout(searchTimer);
+        route({ focus: true });
+      });
+      $('.skip').addEventListener('click', (event) => {
+        event.preventDefault();
+        view.focus();
+      });
       watchLibrary(); /* Ausgangsstand sofort merken, damit keine Änderung verloren geht */
       setInterval(watchLibrary, 3000);
     }
@@ -1979,10 +2156,14 @@
     await route();
   }
 
+  const compactTarget = matchMedia('(max-width: 760px)');
+  compactTarget.addEventListener('change', updateTargetOption);
   function updateTargetOption() {
     const option = targetSelect.querySelector('option[value=server]');
     option.disabled = !P.serverAvailable;
-    option.textContent = P.serverAvailable ? 'Server-Lautsprecher' : 'Server-Lautsprecher (nicht verfügbar)';
+    targetSelect.querySelector('option[value=browser]').textContent = compactTarget.matches ? 'Browser' : 'Dieser Browser';
+    const name = compactTarget.matches ? 'Server' : 'Server-Lautsprecher';
+    option.textContent = P.serverAvailable ? name : name + ' (nicht verfügbar)';
     if (!P.serverAvailable && P.target === 'server') {
       P.target = 'browser';
       targetSelect.value = 'browser';
@@ -2023,17 +2204,29 @@
     event.preventDefault();
     clearTimeout(searchTimer);
     const q = $('#search').value.trim();
-    if (q) location.hash = '#/suche/' + encodeURIComponent(q);
+    if (!q) return;
+    const target = '#/suche/' + encodeURIComponent(q);
+    if (location.hash === target) view.focus();
+    else location.hash = target;
   });
   $('#search').addEventListener('input', () => {
     clearTimeout(searchTimer);
     const q = $('#search').value.trim();
-    if (q.length < 2) return;
+    if (!q) {
+      if (currentRoute === 'suche') {
+        history.replaceState(null, '', '#/suche');
+        route();
+      }
+      return;
+    }
     searchTimer = setTimeout(() => {
       const target = '#/suche/' + encodeURIComponent(q);
       if (location.hash === target) return;
-      if (currentRoute === 'suche') { history.replaceState(null, '', target); route(); } else location.hash = target;
-    }, 350);
+      // Tippen lässt den Fokus im Suchfeld. Enter wechselt bewusst zu den Ergebnissen.
+      if (currentRoute === 'suche') history.replaceState(null, '', target);
+      else history.pushState(null, '', target);
+      route();
+    }, q.length === 1 ? 600 : 350);
   });
 
   /* Start */

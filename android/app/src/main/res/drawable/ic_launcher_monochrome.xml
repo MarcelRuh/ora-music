@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ORA-Marke als einfarbige Silhouette fuer thematische App-Icons (Android 13+), gleiche Lage wie ic_launcher_foreground -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="432"
+    android:viewportHeight="432">
+    <!-- Sechseck mit Luecke links -->
+    <path
+        android:strokeWidth="9"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M107.5,247 V275.5 L216.5,336 L322.5,275.5 V157 L216.5,96 L107.5,157 V230" />
+    <!-- Buegel des Kopfhoerers -->
+    <path
+        android:strokeWidth="13"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M143,207 C147,163 178,139 217,139 C256,139 287,163 291,207" />
+    <!-- Linke Muschel -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M146,205 C131,206 123,220 124,238 C125,256 135,271 151,272 Z" />
+    <!-- Linkes Polster -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M152,206 C163,206 169,221 171,239 C172,257 168,271 158,273 Z" />
+    <!-- Rechte Muschel -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M288,205 C303,206 311,220 310,238 C309,256 299,271 283,272 Z" />
+    <!-- Rechtes Polster -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M282,206 C271,206 265,221 263,239 C262,257 266,271 276,273 Z" />
+    <!-- Equalizer -->
+    <path
+        android:strokeWidth="9"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M174,202 V222 M188,195 V221 M203,182 V217 M217,170 V203 M233,184 V199 M247,192 V195" />
+    <!-- Note: Kopf -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M169,284 C166,272 178,261 193,260 C208,259 218,266 218,277 C218,290 204,300 190,300 C179,300 171,294 169,284 Z" />
+    <!-- Note: Hals, Balken und Faehnchen -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M208,279 L215,221 C216,214 219,211 226,209 L266,197 L260,243 C258,262 249,276 231,283 C242,272 247,260 248,246 L251,222 L225,229 L218,281 Z" />
+</vector>

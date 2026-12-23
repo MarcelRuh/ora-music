@@ -2,6 +2,7 @@ package app.oramusic.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,8 @@ data class Session(val serverUrl: String, val username: String, val token: Strin
  */
 class SessionStore(context: Context) {
     /** null = Keystore nicht nutzbar; dann nur im Speicher (nie Klartext auf Disk). */
+    // Bestehende verschlüsselte Sitzungen bis zur expliziten Datenmigration weiter lesen.
+    @Suppress("DEPRECATION")
     private val prefs: SharedPreferences? = try {
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         EncryptedSharedPreferences.create(
@@ -43,9 +46,7 @@ class SessionStore(context: Context) {
     private fun put(vararg kv: Pair<String, String?>) {
         val p = prefs
         if (p != null) {
-            val e = p.edit()
-            kv.forEach { (k, v) -> if (v == null) e.remove(k) else e.putString(k, v) }
-            e.apply()
+            p.edit { kv.forEach { (k, v) -> if (v == null) remove(k) else putString(k, v) } }
         } else synchronized(memory) {
             kv.forEach { (k, v) -> if (v == null) memory.remove(k) else memory[k] = v }
         }

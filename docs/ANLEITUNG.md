@@ -4,12 +4,12 @@ Kurzfassung in der [README](../README.md). Hier stehen die Details.
 
 ## 1. Image bauen und bereitstellen
 
-Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.3.0`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
+Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.4.0`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
 
 Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
 ```sh
-sudo docker build -t ora-music-server:1.3.0 ./server     # oder: sudo docker compose build
+sudo docker build -t ora-music-server:1.4.0 ./server     # oder: sudo docker compose build
 ```
 
 Für eine neue Version das Tag erhöhen (`1.2.1`) und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
@@ -18,9 +18,9 @@ Für eine neue Version das Tag erhöhen (`1.2.1`) und `ORA_IMAGE_TAG` in `.env` 
 
 ```sh
 # auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
-sudo docker save ora-music-server:1.3.0 | gzip > ora-music-server-1.3.0.tar.gz
+sudo docker save ora-music-server:1.4.0 | gzip > ora-music-server-1.4.0.tar.gz
 # auf dem Ziel
-sudo docker load -i ora-music-server-1.3.0.tar.gz
+sudo docker load -i ora-music-server-1.4.0.tar.gz
 ```
 
 Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
@@ -124,7 +124,7 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 ## 6. Android-App und Android Auto
 
 **Installation**
-- `ORA-Music-1.3.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
+- `ORA-Music-1.4.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
 - **Einmaliger Wechsel von der Debug-App (bis 1.1.0):** Die alte App hieß intern `app.oramusic.debug`, die neue `app.oramusic`. Android behandelt sie als zwei Apps, deshalb:
   1. Neue APK installieren (die alte bleibt vorerst daneben).
   2. Die neue App öffnen und neu anmelden. Favoriten und Playlists liegen auf dem Server und sind sofort da.
@@ -134,7 +134,10 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 
 **Anmeldung**
 - Server-Adresse, Benutzername und Passwort eingeben.
-- Bei `http://` außerhalb privater Netze warnt die App. Unterwegs immer die HTTPS-Domain verwenden.
+- Seit 1.4.0 verlangt die App für öffentliche Adressen HTTPS. HTTP ist nur direkt im vertrauenswürdigen Heimnetz erlaubt, etwa mit einer privaten IP oder einem `.local`-Namen, der auf eine private Adresse zeigt. Bei einem Proxy oder einer öffentlichen Adresse die HTTPS-Adresse direkt eingeben. Die App folgt keinem Wechsel zwischen HTTP und HTTPS.
+- Lokale Namen wie `nas.fritz.box`, `server.home` und `zima.internal` funktionieren bei direkter Verbindung zu privaten Adressen. Löst ein Heimnetzname auf eine private IPv4-Adresse und eine öffentliche IPv6-Adresse auf, nutzt die App die private Adresse.
+- Bei einer gespeicherten öffentlichen HTTP-Adresse oder einer Tailscale-Adresse im Bereich `100.64.0.0/10` brauchst du ab 1.4.0 eine funktionierende HTTPS-Adresse. Prüfe sie vor dem Wechsel. **Abmelden entfernt lokale Downloads.** Bei einem Adresswechsel müssen die gewünschten Titel erneut heruntergeladen werden.
+- Wenn du ab Android 17 einen Server im Heimnetz verwendest, tippe auf **„Zugriff auf Server im Heimnetz erlauben“** und bestätige den Android-Dialog. Nach einem Update findest du die Schaltfläche bei Verbindungsproblemen auch in der Bibliothek. Falls Android nicht erneut fragt, öffne die App-Berechtigungen für ORA Music und erlaube den Zugriff auf das lokale Netzwerk. Zum Offline-Hören brauchst du diese Freigabe nicht.
 
 **Ordner**
 - Die App startet im Tab **Ordner**: die Musik so, wie sie im Musikordner liegt. Alben (nach Tags) gibt es im Tab *Alben*.
@@ -165,7 +168,8 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 **Offline-Modus (Musik aufs Handy laden)**
 - In den **Favoriten**, einer **Playlist**, einem **Album** oder einem **Ordner** auf **„Herunterladen“** tippen. Bei einem Ordner kommen nach einer Rückfrage auch alle Unterordner mit.
 - Heruntergeladene Titel spielen danach **immer von der lokalen Kopie** – in der App, auf dem Sperrbildschirm und in Android Auto. Kein Ruckeln bei Funklöchern, keine mobilen Daten. Titel, die nicht heruntergeladen sind, kommen wie bisher vom Server.
-- Heruntergeladene Listen bleiben aktuell: Kommen neue Titel in eine Playlist, die Favoriten oder einen Ordner, lädt die App sie beim nächsten Abgleich nach; entfernte Titel werden auch vom Handy gelöscht.
+- Beim Abgleich lädt die App neue Titel nach. Entfernst du einen Titel aus einer Liste, löscht die App die lokale Kopie erst, wenn der Server den Titel noch kennt und keine andere gespeicherte Liste ihn braucht. Bei einer leeren Bibliothek, einem Scan oder einer fehlenden Verbindung bleiben die Downloads erhalten.
+- Unter **„Ohne Liste“** findest du lokale Kopien ohne eindeutige Zuordnung, etwa wenn ein Teilordner nicht erreichbar war. Du kannst sie abspielen, erneut prüfen und nach Rückfrage einzeln oder zusammen vom Handy entfernen. Die Originaldateien auf dem Server bleiben erhalten.
 - Übersicht im Tab **Listen → „Heruntergeladen“**: Fortschritt je Liste, belegter Speicher, Abspielen, Entfernen (mit Rückfrage, auf dem Server bleibt alles erhalten), „Erneut versuchen“ bei Fehlern.
 - **„Nur im WLAN laden“** ist standardmäßig an (spart mobiles Datenvolumen). Solange Downloads warten, zeigt Android eine Benachrichtigung („Wartet auf WLAN“ bzw. „Speicher fast voll“). Die Downloads laufen im Hintergrund weiter, auch bei geschlossener App.
 - **Ohne Netz** zeigt die App die heruntergeladene Musik und den Hinweis „Kein Netz – du siehst deine heruntergeladene Musik“. Abspielbar sind dann nur heruntergeladene Titel.
@@ -187,6 +191,8 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 
 **Selbst bauen**
 
+Für 1.4.0 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
+
 ```sh
 cd android
 ANDROID_HOME=$HOME/android-sdk ./gradlew assembleRelease testReleaseUnitTest --no-daemon
@@ -207,9 +213,13 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - **Dieser Browser** – der Titel wird in den Browser gestreamt (Vorspulen, Lautstärke, Warteschlange). Nach dem Neuladen geht es an derselben Stelle weiter.
    - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
    - **Zufall** und **Wiederholen** (aus → alle Titel → aktueller Titel) in der Player-Leiste und in der Warteschlange. Sie gelten für beide Ziele: im Browser und beim Server-Lautsprecher.
-   - **Favoriten:** Herz bei jedem Titel; die Liste steht unter *Favoriten* (auf dem Handy unter *Playlists* ganz oben).
+   - Mit dem Herz markierst du deine **Favoriten**. Im mobilen Browser findest du sie unter *Mehr → Favoriten*, in der Android-App unter *Listen*.
    - **Playlists:** Titel über das Plus-Symbol (auf dem Handy über „…“) oder die ganze Warteschlange über **„Zur Playlist“** hinzufügen. In der Playlist umbenennen, löschen, Titel nach oben/unten schieben oder entfernen.
-   - Tastatur: Leertaste = Play/Pause.
+   - Über **Verwaltung → Datensparmodus** wählst du für diesen Browser Originalqualität oder MP3 mit 96, 128 oder 192 kbit/s. Die Änderung gilt ab dem nächsten Titel. Der Browser merkt sich die Auswahl unabhängig von Android-App und Server-Lautsprecher.
+   - Auf schmalen Handybildschirmen führt **Player** zur Warteschlange. Unter **Mehr** findest du Alben, Interpreten, Favoriten, Downloads und Verwaltung.
+   - Unter **Titel** gelten „Alle abspielen“ und „Alle mischen“ für die gesamte Bibliothek. Mit „Seite abspielen“ hörst du nur die angezeigte Seite.
+   - Die **Warteschlange** zeigt bis zu 100 Einträge pro Seite. „Zum aktuellen Titel“ führt zur laufenden Seite zurück. Über „…“ verschiebst du einen Titel oder lässt ihn als Nächstes spielen. Fehlt ein Lied beim Einlesen der Warteschlange, behalten Browser und Server-Lautsprecher den Platz und überspringen es beim Abspielen.
+   - Mit **/** springst du ins Suchfeld. Du kannst Wörter aus Titel, Interpret und Album kombinieren. „Beyonce“ findet auch „Beyoncé“. Ein ausdrücklich eingegebenes „ä“ bleibt von „a“ unterscheidbar. Mit **Enter** wechselst du zu den Treffern. Die **Leertaste** startet und pausiert außerhalb von Eingabefeldern und Bedienelementen.
 4. **Ordneransicht:** Startseite des Web-Players. Die Pfadleiste („Musik › Remix1 › …“) führt zurück nach oben, Unterordner erscheinen als Kacheln (mit dem Cover des ersten Titels, sonst mit Ordnersymbol), darunter die Titel. **Ordner abspielen** spielt alle Titel direkt in diesem Ordner; ein angeklickter Titel startet den Ordner ab dieser Stelle.
 5. **Downloads:** YouTube-Videos und Playlists direkt in einen Ordner laden – siehe Abschnitt 9.
 6. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
@@ -288,5 +298,5 @@ Eine eigene iPhone-App gibt es nicht. ORA spricht stattdessen das **Subsonic-Pro
 
 **Technik und Einstellungen**
 - `ORA_LOUDNESS` (Standard `on`) misst die Lautheit neuer Titel im Hintergrund mit ffmpeg (niedrige Priorität), `ORA_LOUDNESS_TARGET` (Standard `-14`) ist der Zielpegel in LUFS. Vorhandene ReplayGain-Tags werden ohne Messung übernommen. Eine große Bibliothek ist nach dem ersten Start nach und nach gemessen; der Stand steht in der Verwaltung.
-- `ORA_TRANSCODE_JOBS` (Standard `4`) begrenzt gleichzeitige MP3-Umwandlungen (Datensparmodus der App und Subsonic-Bitrate). Weitere Anfragen beantwortet der Server dann mit 503 (ausgelastet).
+- `ORA_TRANSCODE_JOBS` (Standard `4`) begrenzt gleichzeitige MP3-Umwandlungen (Datensparmodus in App und Browser sowie Subsonic-Bitrate). Weitere Anfragen beantwortet der Server dann mit 503 (ausgelastet).
 

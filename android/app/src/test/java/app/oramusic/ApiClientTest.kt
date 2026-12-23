@@ -2,13 +2,28 @@ package app.oramusic
 
 import app.oramusic.data.ApiClient
 import app.oramusic.data.ApiException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ProtocolException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
+import okhttp3.Dns
+import okhttp3.Request
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -25,19 +40,51 @@ class ApiClientTest {
         api = ApiClient({ base }, { token })
     }
 
-    @After fun tearDown() = server.shutdown()
+    @After fun tearDown() = server.close()
 
     private fun json(code: Int, body: String) =
-        MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
+        MockResponse.Builder().code(code).setHeader("Content-Type", "application/json").body(body).build()
 
     @Test fun loginSendsCredentialsWithoutBearer() = runTest {
         server.enqueue(json(200, """{"token":"abc","username":"marcel"}"""))
         val r = api.login(server.url("/").toString().trimEnd('/'), "marcel", "geheim", "Pixel")
         assertEquals("abc", r.token)
         val req = server.takeRequest()
-        assertEquals("/api/auth/login", req.path)
-        assertNull(req.getHeader("Authorization"))
-        assertTrue(req.body.readUtf8().contains("\"device_name\":\"Pixel\""))
+        assertEquals("/api/auth/login", req.target)
+        assertNull(req.headers["Authorization"])
+        assertTrue(req.body!!.utf8().contains("\"device_name\":\"Pixel\""))
+    }
+
+    @Test fun noLoginOnPublicHttp() = runTest {
+        try {
+            api.login("http://server.invalid", "user", "secret", "Phone")
+            fail("HTTP-Anfrage an öffentliche Adresse erlaubt")
+        } catch (e: ApiException) {
+            assertEquals(ApiException.HTTPS_REQUIRED, e.code)
+            assertTrue(e.isNetwork)
+        }
+        assertFalse(api.http.followSslRedirects)
+    }
+
+    @Test fun noHttpCredentialsViaProxy() {
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(server.hostName, server.port))
+        val client = api.http.newBuilder().proxy(proxy).build()
+        server.enqueue(MockResponse())
+        val request = Request.Builder().url("http://music.local/").header("Authorization", "Bearer test").build()
+        assertThrows(ProtocolException::class.java) { client.newCall(request).execute().close() }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun redirectChecksHostnameAgainEvenWhenDnsReturnsLoopback() {
+        val client = api.http.newBuilder().dns(object : Dns {
+            override fun lookup(hostname: String) = listOf(InetAddress.getByName("127.0.0.1"))
+        }).build()
+        val target = server.url("/other").newBuilder().host("public.invalid").build()
+        server.enqueue(MockResponse.Builder().code(302).setHeader("Location", target).build())
+        server.enqueue(MockResponse())
+        val request = Request.Builder().url(server.url("/")).build()
+        assertThrows(ProtocolException::class.java) { client.newCall(request).execute().close() }
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun authenticatedCallsUseBearer() = runTest {
@@ -45,7 +92,24 @@ class ApiClientTest {
         server.enqueue(json(200, """{"items":[{"id":"a_1","title":"Album","track_count":2}]}"""))
         val albums = api.albums()
         assertEquals("Album", albums.single().title)
-        assertEquals("Bearer tok123", server.takeRequest().getHeader("Authorization"))
+        assertEquals("Bearer tok123", server.takeRequest().headers["Authorization"])
+    }
+
+    @Test fun serverQueueCanBeReusedUntilVersionChanges() = runTest {
+        token = "tok123"
+        server.enqueue(json(200, """{"queue":["a","a","b"],"queue_version":"v1"}"""))
+        server.enqueue(json(200, """{"index":1,"queue_version":"v1"}"""))
+        server.enqueue(json(200, """{"queue":[],"queue_version":"v2"}"""))
+        server.enqueue(json(200, """{"queue":["legacy"]}"""))
+        val first = api.player()
+        val second = api.player(first)
+        val third = api.player(second)
+        assertEquals("/api/player", server.takeRequest().target)
+        assertEquals("/api/player?known_queue=v1", server.takeRequest().target)
+        assertEquals(listOf("a", "a", "b"), second.queue)
+        assertEquals(1, second.index)
+        assertTrue(third.queue.isEmpty())
+        assertEquals(listOf("legacy"), api.player(third).queue)
     }
 
     @Test fun errorCodeAndGermanDetailAreMapped() = runTest {
@@ -69,6 +133,77 @@ class ApiClientTest {
         assertTrue(ApiException(401, "BAD_CREDENTIALS", "x").isUnauthorized)
     }
 
+    /** Antworten eines Reverse-Proxys (ohne ORA-Fehlercode) heissen "nicht erreichbar", nicht "abgemeldet"/"geloescht". */
+    @Test fun proxyAnswersCountAsUnreachable() = runTest {
+        token = "t"
+        for (status in listOf(401, 403, 404, 502, 503, 504, 530)) {
+            server.enqueue(MockResponse.Builder().code(status).body("<html>Bad Gateway</html>").build())
+            try { api.playlist("p_1"); fail("erwartet ApiException") } catch (e: ApiException) {
+                assertTrue("$status", e.isNetwork)
+                assertFalse("$status", e.isUnauthorized)
+                assertFalse("$status", e.isGone)
+            }
+        }
+    }
+
+    @Test fun ownServerErrorsAreNotUnreachable() = runTest {
+        token = "t"
+        for (code in listOf("SPEAKER_UNAVAILABLE", "TRANSCODE_BUSY", "MUSIC_DIR_UNREADABLE")) {
+            server.enqueue(json(503, """{"detail":"x","code":"$code"}"""))
+            try { api.player(); fail("erwartet ApiException") } catch (e: ApiException) { assertFalse(code, e.isNetwork) }
+        }
+        server.enqueue(MockResponse.Builder().code(500).body("Internal Server Error").build())
+        try { api.player(); fail("erwartet ApiException") } catch (e: ApiException) { assertFalse(e.isNetwork) }
+    }
+
+    @Test fun onlyOwnNotFoundMeansGone() {
+        assertTrue(ApiException(404, "NOT_FOUND", "x").isGone)
+        assertFalse(ApiException(422, "INVALID_REQUEST", "x").isGone)
+        assertFalse(ApiException(422, "INVALID_PATH", "x").isGone)
+        assertFalse(ApiException(404, "HTTP_404", "x").isGone)
+        assertFalse(ApiException(404, "HTTP_ERROR", "x").isGone)
+        assertFalse(ApiException(503, "MUSIC_DIR_UNREADABLE", "x").isGone)
+    }
+
+    /** WLAN-Anmeldeseite oder abgeschnittene Antwort mit Status 200: sauberer Fehler statt Absturz. */
+    @Test fun unreadableAnswerIsAnApiException() = runTest {
+        token = "t"
+        for (body in listOf("<html>Anmelden</html>", "{\"items\":[{\"id\"", "", "[]")) {
+            server.enqueue(MockResponse.Builder().code(200).body(body).build())
+            try { api.album("a_1"); fail("erwartet ApiException: $body") } catch (e: ApiException) {
+                assertEquals(ApiException.BAD_RESPONSE, e.code)
+                assertTrue(e.isNetwork)
+            }
+        }
+    }
+
+    @Test fun incompleteResponsesDoNotLookLikeEmptyPins() = runTest {
+        token = "t"
+        for (body in listOf("", "{}", """{"error":"unavailable"}""")) {
+            server.enqueue(json(200, body))
+            try { api.favorites(); fail("Favoriten") } catch (e: ApiException) { assertTrue(e.isNetwork) }
+            server.enqueue(json(200, body))
+            try { api.folder(); fail("Ordner") } catch (e: ApiException) { assertTrue(e.isNetwork) }
+        }
+        server.enqueue(json(200, """{"items":[]}"""))
+        assertTrue(api.favorites().isEmpty())
+    }
+
+    @Test fun emptyScanningAndUnreadableLibrariesProtectOfflineFiles() = runTest {
+        token = "t"
+        for (fields in listOf(
+            """{"total_tracks":0,"music_dir_readable":true,"scanning":false}""",
+            """{"total_tracks":4,"music_dir_readable":false,"scanning":false}""",
+            """{"total_tracks":4,"music_dir_readable":true,"scanning":true}""",
+        )) {
+            server.enqueue(json(200, fields))
+            assertFalse(api.libraryStatus().allowsOfflineRemoval)
+            assertEquals("/api/library/status", server.takeRequest().target)
+        }
+        server.enqueue(json(200, """{"total_tracks":4,"music_dir_readable":true,"scanning":false}"""))
+        assertTrue(api.libraryStatus().allowsOfflineRemoval)
+    }
+
     @Test fun searchDecodesArtistsAsList() = runTest {
         token = "t"
         server.enqueue(json(200, """{"albums":[],"tracks":[],"artists":[{"name":"Band","album_count":1,"track_count":3}]}"""))
@@ -78,7 +213,7 @@ class ApiClientTest {
     }
 
     @Test fun networkErrorIsMarked() = runTest {
-        server.shutdown()
+        server.close()
         try { api.albums(); fail() } catch (e: ApiException) { assertTrue(e.isNetwork) }
     }
 
@@ -92,10 +227,10 @@ class ApiClientTest {
         server.takeRequest()
         server.enqueue(json(200, """{"ok":true}"""))
         api.setFavorite("t_1", true)
-        server.takeRequest().let { assertEquals("PUT", it.method); assertEquals("/api/favorites/t_1", it.path) }
+        server.takeRequest().let { assertEquals("PUT", it.method); assertEquals("/api/favorites/t_1", it.target) }
         server.enqueue(json(200, """{"ok":true}"""))
         api.setFavorite("t_1", false)
-        server.takeRequest().let { assertEquals("DELETE", it.method); assertEquals("/api/favorites/t_1", it.path) }
+        server.takeRequest().let { assertEquals("DELETE", it.method); assertEquals("/api/favorites/t_1", it.target) }
     }
 
     @Test fun playlistDetailKeepsPositions() = runTest {
@@ -105,6 +240,8 @@ class ApiClientTest {
         assertEquals("Zweite", d.playlist.name)
         assertEquals(2, d.playlist.trackCount)
         assertEquals(listOf(0, 1), d.tracks.map { it.position })
+        val withGap = d.copy(tracks = listOf(d.tracks[0], d.tracks[1].copy(position = 3)))
+        assertEquals(3, withGap.positionAt(1))
         assertTrue(d.tracks[1].favorite)
     }
 
@@ -113,21 +250,21 @@ class ApiClientTest {
         server.enqueue(json(200, """{"id":"p_1","name":"Neu","track_count":1}"""))
         assertEquals("p_1", api.createPlaylist("Neu", listOf("t_a")).id)
         server.takeRequest().let {
-            assertEquals("/api/playlists", it.path)
-            assertTrue(it.body.readUtf8().contains("\"track_ids\":[\"t_a\"]"))
+            assertEquals("/api/playlists", it.target)
+            assertTrue(it.body!!.utf8().contains("\"track_ids\":[\"t_a\"]"))
         }
         server.enqueue(json(200, """{"ok":true}"""))
         api.movePlaylistTrack("p_1", 2, 0)
         server.takeRequest().let {
-            assertEquals("/api/playlists/p_1/move", it.path)
-            assertEquals("""{"from_position":2,"to_position":0}""", it.body.readUtf8())
+            assertEquals("/api/playlists/p_1/move", it.target)
+            assertEquals("""{"from_position":2,"to_position":0}""", it.body!!.utf8())
         }
         server.enqueue(json(200, """{"ok":true}"""))
         api.removeFromPlaylist("p_1", 3)
-        server.takeRequest().let { assertEquals("DELETE", it.method); assertEquals("/api/playlists/p_1/tracks/3", it.path) }
+        server.takeRequest().let { assertEquals("DELETE", it.method); assertEquals("/api/playlists/p_1/tracks/3", it.target) }
         server.enqueue(json(200, """{"ok":true}"""))
         api.renamePlaylist("p_1", "Anders")
-        server.takeRequest().let { assertEquals("PATCH", it.method); assertEquals("""{"name":"Anders"}""", it.body.readUtf8()) }
+        server.takeRequest().let { assertEquals("PATCH", it.method); assertEquals("""{"name":"Anders"}""", it.body!!.utf8()) }
     }
 
     @Test fun modeSendsOnlyGivenFieldsAndDecodesState() = runTest {
@@ -136,6 +273,124 @@ class ApiClientTest {
         val st = api.serverMode(shuffle = true)
         assertTrue(st.shuffle)
         assertEquals("all", st.repeat)
-        assertEquals("""{"shuffle":true}""", server.takeRequest().body.readUtf8())
+        assertEquals("""{"shuffle":true}""", server.takeRequest().body!!.utf8())
+    }
+
+    /** Gültige Titel-ID: "t_" und 64 Hexzeichen. */
+    private fun id(n: Int) = "t_" + n.toString(16).padStart(64, '0')
+    private val a = id(10)
+    private val b = id(11)
+    private val gone = id(12)
+    private val broken = id(13)
+
+    private fun items(vararg ids: String) = ids.joinToString(",", """{"items":[""", "]}") { """{"id":"$it","title":"T$it"}""" }
+
+    @Test fun lookupUsesOneRequestAndKeepsOrderAndDuplicates() = runTest {
+        token = "t"
+        server.enqueue(json(200, items(b, a)))
+        val found = api.lookupTracks(listOf(b, a, b, "../x", "", "t_kurz", gone))
+        assertEquals(listOf(b, a, b), found.inOrder(listOf(b, a, gone, b)).map { it.id })
+        assertEquals(setOf(a, b, gone), found.checked)
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/tracks/resolve", req.target)
+        assertEquals("Bearer t", req.headers["Authorization"])
+        assertEquals("""{"track_ids":["$b","$a","$gone"]}""", req.body!!.utf8())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun lookupSplitsLargeListsAndSkipsEmptyOnes() = runTest {
+        assertTrue(api.lookupTracks(listOf("", "a/b")).checked.isEmpty())
+        assertEquals(0, server.requestCount)
+        repeat(3) { server.enqueue(json(200, items())) }
+        assertEquals(1001, api.lookupTracks((1..1001).map { id(it) }).checked.size)
+        assertEquals(listOf(500, 500, 1), List(3) { server.takeRequest().body!!.utf8().split(",").size })
+    }
+
+    @Test fun oldServerIsAskedTitleByTitle() = runTest {
+        for (status in listOf(404, 405)) {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = when (request.target) {
+                    "/api/tracks/$a" -> json(200, """{"id":"$a","title":"Da"}""")
+                    "/api/tracks/$gone" -> json(404, """{"detail":"Titel nicht gefunden","code":"NOT_FOUND"}""")
+                    "/api/tracks/$broken" -> json(500, "{}")
+                    else -> json(status, "{}")
+                }
+            }
+            val found = api.lookupTracks(listOf(a, gone, broken))
+            assertEquals(setOf(a), found.tracks.keys)
+            // Ein Serverfehler ist keine Auskunft
+            assertEquals(setOf(a, gone), found.checked)
+        }
+    }
+
+    @Test fun oldServerIsNotFloodedWithSingleRequests() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                if (request.method == "POST") json(405, "{}") else json(404, """{"code":"NOT_FOUND"}""")
+        }
+        assertEquals(300, api.lookupTracks((1..700).map { id(it) }).checked.size)
+        assertEquals(301, server.requestCount)
+    }
+
+    @Test fun lookupFailsLoudlyInsteadOfReportingMissingTitles() = runTest {
+        for (status in listOf(401, 500, 503)) {
+            server.enqueue(json(status, "{}"))
+            try { api.lookupTracks(listOf(a)); fail("erwartet ApiException") } catch (e: ApiException) {
+                assertEquals(status, e.status)
+            }
+        }
+        server.close()
+        try { api.lookupTracks(listOf(a)); fail("erwartet ApiException") } catch (e: ApiException) { assertTrue(e.isNetwork) }
+    }
+
+    @Test fun cancelledRequestReturnsAtOnce() = runBlocking {
+        server.enqueue(json(200, "{}").newBuilder().headersDelay(4, TimeUnit.SECONDS).build())
+        val started = System.nanoTime()
+        val job = launch(Dispatchers.Default) { api.search("abc") }
+        server.takeRequest(5, TimeUnit.SECONDS)
+        job.cancelAndJoin()
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 3_000)
+    }
+
+    // --- Bibliothek neu einlesen ---
+
+    private fun status(scanning: Boolean) =
+        json(200, """{"total_tracks":5,"music_dir_readable":true,"scanning":$scanning,"changed_at":"2026-12-23T10:00:00Z"}""")
+
+    @Test fun rescanReportsWhatChanged() = runTest {
+        server.enqueue(json(200, """{"added":3,"updated":1,"removed":2}"""))
+        assertEquals("Bibliothek aktualisiert: 3 neu, 1 geändert, 2 entfernt.", api.rescan()!!.summary())
+        server.enqueue(json(200, """{"added":0,"updated":0,"removed":0}"""))
+        assertEquals("Keine Änderungen in der Bibliothek.", api.rescan()!!.summary())
+    }
+
+    // runBlocking: runTest wuerde die Wartezeit ueberspringen, waehrend die Anfrage noch laeuft
+    @Test fun longRescanWaitsForTheServerInsteadOfFailing(): Unit = runBlocking {
+        for (first in listOf(MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build(), json(504, "<html>"))) {
+            val before = server.requestCount
+            server.enqueue(first)
+            server.enqueue(status(true)); server.enqueue(status(true)); server.enqueue(status(false))
+            assertNull(api.rescan(pollMs = 1))
+            assertEquals(4, server.requestCount - before)
+        }
+        server.enqueue(status(false))
+        assertEquals("2026-12-23T10:00:00Z", api.libraryStatus().changedAt)
+    }
+
+    @Test fun endlessRescanIsNotReportedAsFinished(): Unit = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = if (request.method == "POST") json(504, "") else status(true)
+        }
+        try { api.rescan(pollMs = 5, maxWaitMs = 100); fail("erwartet ApiException") } catch (e: ApiException) {
+            assertEquals("SCAN_RUNNING", e.code)
+        }
+    }
+
+    @Test fun refusedRescanIsReported(): Unit = runBlocking {
+        for (code in listOf(403, 500)) {
+            server.enqueue(json(code, "{}"))
+            try { api.rescan(); fail("erwartet ApiException") } catch (e: ApiException) { assertEquals(code, e.status) }
+        }
     }
 }

@@ -97,6 +97,31 @@ def test_download_flow(client, env, auth, monkeypatch):
     assert client.get("/api/downloads", headers=auth).json()["jobs"] == []
 
 
+def test_download_reports_scan_failure(client, env, auth, monkeypatch):
+    fake_ytdlp(monkeypatch, env[0], ["ERROR: Ein anderer Titel fehlt"])
+    monkeypatch.setattr(client.app.state.downloads, "rescan", lambda: None)
+    jid = client.post("/api/downloads", headers=auth, json={"url": f"https://youtu.be/{VIDEO}"}).json()["id"]
+    job = wait_for(client, auth, jid)
+    assert job["files"] == 1 and job["status"] == "done"
+    assert "Bibliothek" in job["error"] and "übersprungen" in job["error"]
+
+
+def test_cancel_before_process_start(client, auth, monkeypatch):
+    downloads = client.app.state.downloads
+    execute = downloads.execute
+    monkeypatch.setattr(dl, "available", lambda: True)
+
+    def cancel_first(job):
+        downloads.cancel(job["id"])
+        return execute(job)
+
+    monkeypatch.setattr(downloads, "execute", cancel_first)
+    jid = client.post("/api/downloads", headers=auth, json={"url": f"https://youtu.be/{VIDEO}"}).json()["id"]
+    job = wait_for(client, auth, jid, timeout=5)
+    assert job["status"] == "canceled" and job["finished_at"]
+    assert downloads.proc is None
+
+
 def test_download_failure_and_cancel(client, env, auth, monkeypatch):
     fake_ytdlp(monkeypatch, env[0], ["ERROR: [youtube] abc: Private video"], exit_code=1, sleep=0)
     monkeypatch.setattr(dl.Downloads, "command", lambda self, job, temp: [

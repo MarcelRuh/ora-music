@@ -21,7 +21,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from .core import Problem, digest, now
+from .core import Problem, contains_words, digest, now
 from .library import MIME, TRACKS
 from .loudness import REFERENCE
 from .playlists import SUMMARY, TRACK_ID, clean_name
@@ -539,20 +539,20 @@ class Subsonic:
         return {"songsByGenre": {"song": []}}
 
     def search(self, params):
-        words = [w for w in (first(params, "query") or "").replace('"', " ").replace("*", " ").casefold().split()]
+        terms = (first(params, "query") or "").replace('"', " ").replace("*", " ").casefold()
         counts = {}
         for kind in ("artist", "album", "song"):
             counts[kind] = (number(params, kind + "Count", 20, 0, 2000), number(params, kind + "Offset", 0, 0))
 
         def where(columns):
-            if not words:
+            if not terms.strip():
                 return "", []
-            text = " || ' ' || ".join(f"fold({c})" for c in columns)
-            return " WHERE " + " AND ".join(f"instr({text}, ?) > 0" for _ in words), list(words)
+            text = " || ' ' || ".join(columns)
+            return f" WHERE contains_words({text}, ?)", [terms]
 
         artists = []
         if counts["artist"][0]:
-            artists = [a for a in self.artist_list() if all(w in (a["name"] or "").casefold() for w in words)]
+            artists = [a for a in self.artist_list() if contains_words(a["name"], terms)]
             artists = artists[counts["artist"][1]:counts["artist"][1] + counts["artist"][0]]
         albums = []
         if counts["album"][0]:
@@ -659,25 +659,12 @@ class Subsonic:
         return self.playlist(pid)
 
     def do_updatePlaylist(self, params, request):
-        lists = self.state.playlists
         pid = required(params, "playlistId")
-        if (name := first(params, "name")) is not None and name.strip():
-            lists.rename(pid, name)
-        remove = params.get("songIndexToRemove", [])
-        if remove:
-            visible = [t["position"] for t in lists.get(pid)["tracks"]]
-            positions = set()
-            for value in remove:
-                try:
-                    positions.add(visible[int(value)])
-                except (ValueError, IndexError):
-                    raise SubsonicError(70, "Diese Position gibt es in der Playlist nicht.") from None
-            for position in sorted(positions, reverse=True):
-                lists.remove(pid, position)
-        if add := params.get("songIdToAdd", []):
-            lists.add(pid, add)
-        if not (name or remove or add):
-            lists.get(pid)
+        try:
+            remove = {int(value) for value in params.get("songIndexToRemove", [])}
+        except ValueError:
+            raise SubsonicError(70, "Diese Position gibt es in der Playlist nicht.") from None
+        self.state.playlists.update_visible(pid, first(params, "name"), remove, params.get("songIdToAdd", []))
         return {}
 
     def do_deletePlaylist(self, params, request):
@@ -714,10 +701,19 @@ class Subsonic:
             return {}
         songs = {s["id"]: s for s in self.songs(" WHERE t.id IN (SELECT value FROM json_each(?))",
                                                 (json.dumps(saved["ids"]),), "")}
-        return {"playQueue": {"current": saved.get("current"), "position": saved.get("position", 0),
+        entries = [songs[i] for i in saved["ids"] if i in songs]
+        if not entries:
+            return {}
+        # Ein fehlender Titel kann beim nächsten Scan wieder auftauchen. Gespeicherten Stand behalten.
+        current, position = saved.get("current"), saved.get("position", 0)
+        if current not in songs:
+            ids = saved["ids"]
+            index = ids.index(current) if current in ids else 0
+            current = next((tid for tid in ids[index:] if tid in songs), entries[0]["id"])
+            position = 0
+        return {"playQueue": {"current": current, "position": position, "entry": entries,
                               "username": self.store.admin, "changed": saved.get("changed"),
-                              "changedBy": saved.get("changedBy", ""),
-                              "entry": [songs[i] for i in saved["ids"] if i in songs]}}
+                              "changedBy": saved.get("changedBy", "")}}
 
     def do_savePlayQueue(self, params, request):
         ids = [i for i in params.get("id", []) if TRACK_ID.fullmatch(i)][:5000]

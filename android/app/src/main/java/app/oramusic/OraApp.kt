@@ -50,7 +50,7 @@ class OraApp : Application() {
                 val sameServer = base != null && base.host == req.url.host && base.port == req.url.port &&
                     base.scheme == req.url.scheme
                 if (sameServer && req.header("Authorization") == null) {
-                    chain.proceed(req.newBuilder().header("Authorization", "Bearer ${s!!.token}").build())
+                    chain.proceed(req.newBuilder().header("Authorization", "Bearer ${s.token}").build())
                 } else {
                     chain.proceed(req)
                 }

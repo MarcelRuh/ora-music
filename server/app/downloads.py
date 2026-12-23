@@ -206,7 +206,7 @@ class Downloads:
         return {k: v for k, v in job.items()}
 
     def trim(self):
-        finished = [k for k, j in self.jobs.items() if j["status"] not in ("queued", "running")]
+        finished = [k for k, j in self.jobs.items() if j["status"] not in ("queued", "running", "canceling")]
         for key in finished[:-KEEP_FINISHED] if len(finished) > KEEP_FINISHED else []:
             del self.jobs[key]
 
@@ -289,6 +289,9 @@ class Downloads:
                 self.update(job, status="failed", error=str(exc)[:300] or "Unbekannter Fehler")
             finally:
                 with self.lock:
+                    # Abbruch nach Freigabe des Jobs, aber noch vor dem Prozessstart.
+                    if job["status"] == "canceling" or (self.closed and job["status"] == "running"):
+                        job["status"] = "canceled"
                     job["finished_at"] = now()
                     self.proc = None
                 if not scanned:
@@ -303,64 +306,34 @@ class Downloads:
         bindir = os.path.dirname(sys.executable)
         env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
                    PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
-        errors, last_scan = [], time.monotonic()
-        item_done = 0.0
         try:
             with self.lock:
-                if job["status"] != "running":
+                if self.closed or job["status"] != "running":
                     return
                 self.proc = subprocess.Popen(self.command(job, temp), stdin=subprocess.DEVNULL,
                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                                              cwd=temp, text=True, encoding="utf-8", errors="replace", bufsize=1,
                                              umask=DOWNLOAD_UMASK)
                 proc = self.proc
-            for line in proc.stdout:
-                line = line.rstrip("\n")
-                if line.startswith("ORAP "):
-                    done, total, estimate = (number(x) for x in (line.split() + ["", "", ""])[1:4])
-                    size = total or estimate
-                    if done is not None and size:
-                        item_done = min(done / size, 1.0)
-                        self.progress(job, item_done)
-                elif line.startswith("ORAI "):
-                    head, _, rest = line[5:].partition("|")
-                    ptitle, _, title = rest.partition("|")
-                    index, _, count = head.partition("/")
-                    index, count = int(number(index) or 0), int(number(count) or 0)
-                    item_done = 0.0
-                    values = {"title": title or None, "item": index or 1}
-                    if job["playlist"]:
-                        values["playlist_title"] = ptitle or None
-                        values["items"] = count or job["items"]
-                    self.update(job, **values)
-                    self.progress(job, 0.0)
-                elif line.startswith("ORAF "):
-                    path = line[5:]
-                    try:
-                        rel = os.path.relpath(path, self.store.music)
-                    except ValueError:
-                        rel = os.path.basename(path)
-                    with self.lock:
-                        job["files"] += 1
-                        job["last_file"] = rel
-                    if job["playlist"] and time.monotonic() - last_scan > 30:
-                        last_scan = time.monotonic()
-                        threading.Thread(target=self.quiet_rescan, daemon=True).start()
-                elif "has already been downloaded" in line or "already been recorded" in line:
-                    with self.lock:
-                        job["skipped"] += 1
-                elif line.startswith("ERROR:"):
-                    errors.append(line[6:].strip())
-            code = proc.wait()
+            # Popen schließt die Ausgabe auch bei Abbruch und wartet auf den Prozess.
+            with proc:
+                try:
+                    errors = self.read_progress(job, proc.stdout)
+                except Exception:
+                    proc.kill()
+                    raise
+            code = proc.returncode
         finally:
             shutil.rmtree(temp, ignore_errors=True)
         # Erst die Bibliothek aktualisieren, dann den Auftrag abschliessen: Wer
         # "fertig" sieht, findet die neuen Titel sofort in der Bibliothek.
         scanned = bool(job["files"])
+        scan_failed = False
         if scanned:
             try:
-                self.rescan()
+                scan_failed = self.rescan() is None
             except Exception:  # noqa: BLE001
+                scan_failed = True
                 log.exception("Scan nach Download fehlgeschlagen")
         with self.lock:
             if job["status"] == "canceling":
@@ -373,7 +346,52 @@ class Downloads:
             else:
                 job["status"] = "failed"
                 job["error"] = short(errors[-1]) if errors else f"yt-dlp beendet mit Code {code}."
+            if scan_failed:
+                notice = "Dateien gespeichert. Bitte die Bibliothek in der Verwaltung erneut einlesen."
+                job["error"] = " ".join(filter(None, (job.get("error"), notice)))
         return scanned
+
+    def read_progress(self, job, output):
+        errors, last_scan = [], time.monotonic()
+        item_done = 0.0
+        for line in output:
+            line = line.rstrip("\n")
+            if line.startswith("ORAP "):
+                done, total, estimate = (number(x) for x in (line.split() + ["", "", ""])[1:4])
+                size = total or estimate
+                if done is not None and size:
+                    item_done = min(done / size, 1.0)
+                    self.progress(job, item_done)
+            elif line.startswith("ORAI "):
+                head, _, rest = line[5:].partition("|")
+                ptitle, _, title = rest.partition("|")
+                index, _, count = head.partition("/")
+                index, count = int(number(index) or 0), int(number(count) or 0)
+                item_done = 0.0
+                values = {"title": title or None, "item": index or 1}
+                if job["playlist"]:
+                    values["playlist_title"] = ptitle or None
+                    values["items"] = count or job["items"]
+                self.update(job, **values)
+                self.progress(job, 0.0)
+            elif line.startswith("ORAF "):
+                path = line[5:]
+                try:
+                    rel = os.path.relpath(path, self.store.music)
+                except ValueError:
+                    rel = os.path.basename(path)
+                with self.lock:
+                    job["files"] += 1
+                    job["last_file"] = rel
+                if job["playlist"] and time.monotonic() - last_scan > 30:
+                    last_scan = time.monotonic()
+                    threading.Thread(target=self.quiet_rescan, daemon=True).start()
+            elif "has already been downloaded" in line or "already been recorded" in line:
+                with self.lock:
+                    job["skipped"] += 1
+            elif line.startswith("ERROR:"):
+                errors.append(line[6:].strip())
+        return errors
 
     def progress(self, job, fraction):
         with self.lock:

@@ -1,4 +1,4 @@
-# ORA Music – Abnahme (Stand 13.12.2026)
+# ORA Music – Abnahme (Stand 23.12.2026)
 
 Testumgebung: Projektserver Debian 13 ohne Soundkarte, ohne öffentliche Domain, ohne Handy.
 
@@ -227,3 +227,17 @@ unzip -p app/build/outputs/apk/release/app-release.apk 'classes*.dex' | strings 
 APK: `ORA-Music-1.3.0.apk` (= `app-release.apk`, Paket `app.oramusic`, versionCode 4), 16.249.220 Bytes, SHA-256 `e9cc84e91ccacf5ce55fb7180895b08390245a55ef45255055e546e12fe40806`.
 Vorher: `ORA-Music-1.2.0.apk` (versionCode 3), 16.232.836 Bytes, SHA-256 `18b300c2a4e729752cef40b35d9df752e543576a5ea500a90d905072e3d07602`.
 Davor: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-256 `73011d364c8546cde5b46bbe1c2acd786e34016cd64272cc57fa29ddddc43b76`.
+
+## Version 1.4.0 vom 23.12.2026
+
+- ✅ Server und Webplayer bestanden 116 Tests einschließlich 17 Chromium-Tests mit `pytest -W error`. JavaScript-Syntax, Pyflakes und Compose-Konfiguration geprüft.
+- ✅ Android bestand in Debug und Release jeweils 102 Unit-Tests. Beide Varianten ließen sich bauen. Lint meldete in beiden Varianten keine Fehler oder Warnungen.
+- Die Android-App erlaubt HTTP nur direkt im Heimnetz. Die dafür notwendige Android-Netzwerkkonfiguration und der für Android Auto exportierte Mediendienst haben jeweils eine lokale Lint-Ausnahme. Die App prüft die HTTP-Zieladresse und den Zugriff auf den Mediendienst zur Laufzeit. Für die bereits bereinigte AndroidX-Grafikbibliothek entfällt ein zweites Entfernen der Debug-Symbole. Alle vier ABI-Varianten wurden in der APK mit `readelf` geprüft. Für bestehende verschlüsselte Sitzungen bleibt der bisherige, als veraltet markierte Speicher vorerst erhalten.
+- ✅ Paket `app.oramusic`, Versionscode 5, gleicher Signaturschlüssel wie 1.3.0. `apksigner`, `aapt2` und `zipalign` geprüft. Die signierte `ORA-Music-1.4.0.apk` hat 18566030 Bytes und SHA-256 `5a36ad9c5d4cf86835691eaf87fe5353b7b2d4190bae24832cf719287c666bf2`.
+- ✅ Lokaler Container mit FLAC-Testdatei und `scripts/server-smoketest.sh`. Anmeldung, Bibliothek, mehrfach eingereihte Titel, Teilabruf des Streams und Abmeldung erfolgreich. Der Server lehnte den APK-Abruf ohne Anmeldung ab und lieferte nach Anmeldung die verifizierte APK in der erwarteten Größe aus.
+
+### Noch am Gerät zu prüfen
+
+1. Von 1.3.0 über das Update-Banner aktualisieren. Anmeldung, gespeicherte Downloads, Wiedergabeposition und Favoriten nach dem Update kontrollieren.
+2. Unter Android 17 den Heimnetzzugriff zunächst ablehnen und einen Download offline abspielen. Zugriff dann über die Schaltfläche freigeben, die Bibliothek öffnen und direkt im Heimnetz streamen. Auch mit der öffentlichen HTTPS-Adresse testen.
+3. Auf einem Gerät mit Android 8 sowie in Android Auto Bibliothek, Sprachsuche, Spulen und Wiederaufnahme mit und ohne Netz prüfen.

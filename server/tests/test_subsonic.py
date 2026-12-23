@@ -91,11 +91,48 @@ def test_transcode_with_range(env, client, auth):
     r = client.get(f"/api/tracks/{tid}/stream?bitrate=96", headers={**auth, "Range": "bytes=6000-"})
     assert r.status_code == 206 and r.headers["content-range"] == "bytes 6000-11999/12000"
     assert len(r.content) == 6000
+    r = client.get(f"/api/tracks/{tid}/stream?bitrate=96", headers={**auth, "Range": "bytes=-1"})
+    assert r.status_code == 206 and r.headers["content-range"] == "bytes 11999-11999/12000"
+    assert len(r.content) == 1
     r = client.head(f"/api/tracks/{tid}/stream?bitrate=96", headers=auth)
     assert r.status_code in (200, 206) and r.headers["content-length"] == "12000"
     original = client.get(f"/api/tracks/{tid}/stream", headers=auth)
     assert original.status_code == 200 and original.headers["content-type"] == "audio/flac"
     assert client.get(f"/api/tracks/{tid}/stream?bitrate=999", headers=auth).status_code == 422
+
+
+def test_transcode_rejects_unreadable_audio_and_releases_slot(env, client, auth, monkeypatch):
+    import threading
+    from app import streaming
+
+    monkeypatch.setattr(streaming, "JOBS", threading.BoundedSemaphore(1))
+    path = audio_file(env[0] / "x.flac", {"title": "X"})
+    client.post("/api/library/rescan", headers=auth)
+    url = f"/api/tracks/{tracks(client, auth)['X']['id']}/stream?bitrate=96"
+    original = path.read_bytes()
+    path.write_bytes(b"")
+    response = client.get(url, headers=auth)
+    assert response.status_code == 422 and response.json()["code"] == "TRANSCODE_FAILED"
+    path.write_bytes(original)
+    assert client.get(url, headers=auth).headers["x-ora-transcoded"] == "mp3;96"
+
+
+def test_transcode_start_timeout_releases_slot(env, client, auth, monkeypatch):
+    import threading
+    from unittest.mock import Mock
+    from app import streaming
+
+    audio_file(env[0] / "x.flac", {"title": "X"})
+    client.post("/api/library/rescan", headers=auth)
+    url = f"/api/tracks/{tracks(client, auth)['X']['id']}/stream?bitrate=96"
+    monkeypatch.setattr(streaming, "JOBS", threading.BoundedSemaphore(1))
+    with monkeypatch.context() as patch:
+        selector = Mock()
+        selector.poll.return_value.poll.return_value = []
+        patch.setattr(streaming, "select", selector)
+        response = client.get(url, headers=auth)
+        assert response.status_code == 503 and response.json()["code"] == "TRANSCODE_TIMEOUT"
+    assert client.get(url, headers=auth).status_code == 200
 
 
 def test_small_mp3_is_not_transcoded(env, client, auth):
@@ -107,6 +144,12 @@ def test_small_mp3_is_not_transcoded(env, client, auth):
     assert r.status_code == 200 and "x-ora-transcoded" not in r.headers
     r = client.get(f"/api/tracks/{tid}/stream?bitrate=128", headers=auth)
     assert r.headers["x-ora-transcoded"] == "mp3;128"
+
+    # Die gemeldete MP3-Dauer kann durch das letzte Frame knapp über zwei Sekunden liegen.
+    cfg = enable(client, auth)
+    tail = client.get("/rest/stream", params=params(cfg, id=tid, maxBitRate=128, timeOffset=2))
+    assert tail.status_code == 200 and tail.headers["content-type"] == "audio/mpeg"
+    assert len(tail.content) == int(tail.headers["content-length"]) < 1600
 
 
 # -- Subsonic ---------------------------------------------------------------------------------
@@ -120,7 +163,7 @@ def test_subsonic_settings_and_auth(env, client, auth):
     assert client.get("/api/subsonic").status_code == 401
     cfg = enable(client, auth)
     ok = call(client, cfg, "ping.view")
-    assert ok["status"] == "ok" and ok["openSubsonic"] is True and ok["serverVersion"] == "1.3.0"
+    assert ok["status"] == "ok" and ok["openSubsonic"] is True and ok["serverVersion"] == "1.4.0"
     # Klartext- und enc:-Passwort, XML-Ausgabe
     r = client.get("/rest/ping", params=dict(u="admin", p=cfg["password"], c="t", v="1.13.0"))
     root = ET.fromstring(r.content)
@@ -195,6 +238,8 @@ def test_subsonic_browse(env, client, auth):
     # Suche
     found = call(client, cfg, "search3", query="zwei")["searchResult3"]
     assert {a["name"] for a in found["album"]} == {"Zwei"} and {s["title"] for s in found["song"]} == {"Zweiter", "Dritter"}
+    mixed = call(client, cfg, "search3", query="dritt ARZTE")["searchResult3"]
+    assert [s["title"] for s in mixed["song"]] == ["Dritter"]
     everything = call(client, cfg, "search3", query='""', songCount=10)["searchResult3"]
     assert len(everything["song"]) == 3 and len(everything["artist"]) == 2
     assert len(call(client, cfg, "getRandomSongs", size=2)["randomSongs"]["song"]) == 2
@@ -254,6 +299,68 @@ def test_subsonic_star_playlists_scrobble(env, client, auth):
     queue = call(client, cfg, "getPlayQueue")["playQueue"]
     assert [e["id"] for e in queue["entry"]] == [ids[2], ids[0]] and queue["position"] == 1500
     assert queue["current"] == ids[0]
+
+
+def test_playlist_update_is_atomic(env, client, auth):
+    audio_file(env[0] / "a.flac", {"title": "A"})
+    client.post("/api/library/rescan", headers=auth)
+    cfg = enable(client, auth)
+    tid = tracks(client, auth)["A"]["id"]
+    pl = call(client, cfg, "createPlaylist", name="Auto", songId=[tid, tid])["playlist"]
+    for change in (dict(songIndexToRemove=0, songIdToAdd="t_" + "0" * 64),
+                   dict(songIndexToRemove=-1), dict(songIndexToRemove=[0, 3])):
+        response = call(client, cfg, "updatePlaylist", playlistId=pl["id"], name="Reise", **change)
+        assert response["error"]["code"] == 70
+        assert call(client, cfg, "getPlaylist", id=pl["id"])["playlist"] == pl
+
+
+def test_playlist_removes_visible_indices_once(env, client, auth):
+    for title in "ABC":
+        audio_file(env[0] / f"{title}.flac", {"title": title})
+    client.post("/api/library/rescan", headers=auth)
+    cfg = enable(client, auth)
+    items = tracks(client, auth)
+    a, b, c = [items[t]["id"] for t in "ABC"]
+    pid = call(client, cfg, "createPlaylist", name="Auto", songId=[a, b, c, a])["playlist"]["id"]
+    # B ist zeitweise nicht im Musikordner. Die App sieht nur A, C, A.
+    path = env[0] / "B.flac"
+    hidden = path.rename(path.with_suffix(".bak"))
+    client.post("/api/library/rescan", headers=auth)
+    result = call(client, cfg, "updatePlaylist", playlistId=pid, name="Fahrt",
+                  songIndexToRemove=[2, 0, 2], songIdToAdd=a)
+    assert result["status"] == "ok"
+    hidden.rename(path)
+    client.post("/api/library/rescan", headers=auth)
+    playlist = call(client, cfg, "getPlaylist", id=pid)["playlist"]
+    assert playlist["name"] == "Fahrt"
+    assert [entry["id"] for entry in playlist["entry"]] == [b, c, a]
+
+
+def test_queue_resumes_when_current_track_is_missing(env, client, auth):
+    for title in "ABC":
+        audio_file(env[0] / f"{title}.flac", {"title": title})
+    client.post("/api/library/rescan", headers=auth)
+    cfg = enable(client, auth)
+    items = tracks(client, auth)
+    a, b, c = [items[t]["id"] for t in "ABC"]
+    call(client, cfg, "savePlayQueue", id=[a, b, c, a], current=b, position=500)
+    path = env[0] / "B.flac"
+    hidden = path.rename(path.with_suffix(".bak"))
+    client.post("/api/library/rescan", headers=auth)
+    queue = call(client, cfg, "getPlayQueue")["playQueue"]
+    assert [entry["id"] for entry in queue["entry"]] == [a, c, a]
+    assert queue["current"] == c and queue["position"] == 0
+    (env[0] / "C.flac").rename(env[0] / "C.bak")
+    client.post("/api/library/rescan", headers=auth)
+    queue = call(client, cfg, "getPlayQueue")["playQueue"]
+    assert queue["current"] == a and queue["position"] == 0
+    (env[0] / "A.flac").rename(env[0] / "A.bak")
+    client.post("/api/library/rescan", headers=auth)
+    assert "playQueue" not in call(client, cfg, "getPlayQueue")
+    hidden.rename(path)
+    client.post("/api/library/rescan", headers=auth)
+    queue = call(client, cfg, "getPlayQueue")["playQueue"]
+    assert queue["current"] == b and queue["position"] == 500
 
 
 def test_subsonic_stream(env, client, auth):

@@ -1,13 +1,21 @@
 package app.oramusic.playback
 
+import android.Manifest
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.media.audiofx.LoudnessEnhancer
-import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.provider.MediaStore
+import androidx.core.content.edit
+import androidx.core.content.pm.PackageInfoCompat
+import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -17,6 +25,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -42,11 +51,10 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -74,6 +82,12 @@ class PlaybackService : MediaLibraryService() {
      * laufender Stream nie mitten im Titel das Format wechselt (z. B. beim Wechsel WLAN -> Mobil).
      */
     private val streamChoice = ConcurrentHashMap<String, Int>()
+
+    /** Merkt waehrend der Wiedergabe regelmaessig die Position. */
+    private var positionJob: Job? = null
+
+    /** Bis dahin gilt der Server als nicht erreichbar (elapsedRealtime). */
+    private var serverDownUntil = 0L
 
     /** Hebt leise Titel an (Lautstaerke angleichen); leiser geht ueber player.volume. */
     private var enhancer: LoudnessEnhancer? = null
@@ -122,13 +136,17 @@ class PlaybackService : MediaLibraryService() {
                 applyGain()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying) saveResume()
+                positionJob?.cancel()
+                if (isPlaying) positionJob = scope.launch { keepPosition() } else saveResume()
             }
             // Zufall/Wiederholen geaendert (App, Auto oder Benachrichtigung): Knoepfe aktualisieren
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = refreshModeButtons()
             override fun onRepeatModeChanged(repeatMode: Int) = refreshModeButtons()
-            // Ohne Netz: nicht heruntergeladene Titel ueberspringen
-            override fun onPlayerError(error: PlaybackException) = skipToDownloaded(error)
+            override fun onPlayerError(error: PlaybackException) {
+                // Umgewandelter Stream abgelehnt: einmal mit dem Original weiter.
+                // Ohne Netz: nicht heruntergeladene Titel ueberspringen.
+                if (!retryWithOriginal(error)) skipToDownloaded(error)
+            }
         })
 
         val open = PendingIntent.getActivity(
@@ -147,7 +165,10 @@ class PlaybackService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         saveResume()
         // App weggewischt: laufende Wiedergabe behalten, sonst Dienst beenden
-        if (!player.playWhenReady || player.mediaItemCount == 0) stopSelf()
+        // (auch am Ende der Warteschlange und nach einem Fehler laeuft nichts mehr)
+        val running = player.playWhenReady && player.mediaItemCount > 0 &&
+            player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE
+        if (!running) stopSelf()
     }
 
     override fun onDestroy() {
@@ -191,17 +212,41 @@ class PlaybackService : MediaLibraryService() {
 
     private fun saveResume() {
         if (!::player.isInitialized) return
-        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
-        if (ids.isEmpty() || ids.any { !BrowseIds.isValidTrackId(it) }) return
-        val cur = player.currentMediaItemIndex.coerceIn(0, ids.size - 1)
         // Fenster von hoechstens MAX_RESUME Titeln um den aktuellen Titel
-        val from = (cur - 50).coerceAtLeast(0)
-        val window = ids.subList(from, minOf(ids.size, from + MAX_RESUME))
-        resumePrefs.edit()
-            .putString("ids", window.joinToString(","))
-            .putInt("index", cur - from)
-            .putLong("position", player.currentPosition.coerceAtLeast(0))
-            .apply()
+        val cur = player.currentMediaItemIndex
+        val window = QueueLogic.resumeWindow(player.mediaItemCount, cur, MAX_RESUME)
+        val ids = window.map { player.getMediaItemAt(it).mediaId }
+        if (ids.isEmpty() || ids.any { !BrowseIds.isValidTrackId(it) }) return
+        resumePrefs.edit {
+            putString("ids", ids.joinToString(","))
+            putInt("index", (cur - window.first).coerceIn(0, ids.size - 1))
+            putLong("position", player.currentPosition.coerceAtLeast(0))
+        }
+    }
+
+    /**
+     * Waehrend der Wiedergabe die Position regelmaessig merken: Beendet Android den Prozess,
+     * geht ein langer Titel (Mix, Hoerbuch) sonst wieder von vorn los.
+     */
+    private suspend fun keepPosition() {
+        while (true) {
+            delay(POSITION_SAVE_MS)
+            resumePrefs.edit { putLong("position", player.currentPosition.coerceAtLeast(0)) }
+        }
+    }
+
+    /**
+     * Datensparmodus: Kann der Server gerade nicht umwandeln (503, ausgelastet oder ffmpeg fehlt),
+     * denselben Titel an derselben Stelle als Original spielen statt stehenzubleiben.
+     */
+    private fun retryWithOriginal(error: PlaybackException): Boolean {
+        val id = player.currentMediaItem?.mediaId ?: return false
+        val status = generateSequence<Throwable>(error) { it.cause }.take(8)
+            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        if (!PlaybackTuning.retryOriginal(streamChoice[id], status)) return false
+        streamChoice[id] = 0
+        player.prepare()
+        return true
     }
 
     /**
@@ -232,13 +277,13 @@ class PlaybackService : MediaLibraryService() {
         if (PlaybackTuning.hasBitrate(spec.uri.query)) return spec
         val kbps = streamChoice.computeIfAbsent(id) { chooseKbps(it) }
         if (kbps <= 0) return spec
-        return spec.withUri(Uri.parse(PlaybackTuning.withBitrate(spec.uri.toString(), kbps)))
+        return spec.withUri(PlaybackTuning.withBitrate(spec.uri.toString(), kbps).toUri())
     }
 
     private fun chooseKbps(id: String): Int {
         val prefs = app.playbackPrefs
         val metered = getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false
-        return PlaybackTuning.streamKbps(prefs.dataSaver.value, metered, app.offline.isDownloaded(id), prefs.kbps.value) ?: 0
+        return PlaybackTuning.streamKbps(prefs.dataSaver.value, metered, app.offline.isStored(id), prefs.kbps.value) ?: 0
     }
 
     /** Nur die Entscheidungen fuer den laufenden und den naechsten Titel behalten. */
@@ -294,17 +339,38 @@ class PlaybackService : MediaLibraryService() {
      * Gibt es keine (null), bleibt es beim Fehler wie bisher.
      */
     private suspend fun <T : Any> orOffline(fallback: () -> T?, block: suspend () -> T): T {
-        if (networkDown()) {
+        // Server eben erst nicht erreicht (z. B. unterwegs ohne VPN): nicht bei jeder Ebene in Auto
+        // wieder auf die Zeitueberschreitung warten.
+        if (networkDown() || SystemClock.elapsedRealtime() < serverDownUntil) {
             app.offline.awaitLoaded()
             fallback()?.let { return it }
         }
         return try {
-            block()
+            block().also { serverDownUntil = 0L }
         } catch (e: ApiException) {
             if (!e.isNetwork) throw e
+            serverDownUntil = SystemClock.elapsedRealtime() + SERVER_DOWN_MS
             app.offline.awaitLoaded()
             fallback() ?: throw e
         }
+    }
+
+    /** Titelsuche auf dem Server, ohne Netz in der heruntergeladenen Musik. */
+    private suspend fun searchTracks(query: String): List<Track> = orOffline({
+        app.offline.downloadedTracks().takeIf { it.isNotEmpty() }?.filter { QueueLogic.matches(it, query) }
+    }) { api.search(query).tracks }
+
+    /** Warteschlange fuer eine Sprachsuche ("Spiel ..."); leer, wenn nichts passt. */
+    private suspend fun searchQueue(query: String, extras: Bundle?): List<Track> {
+        val artist = extras?.getString(MediaStore.EXTRA_MEDIA_ARTIST)
+        val terms = QueueLogic.searchTerms(
+            query, extras?.getString(MediaStore.EXTRA_MEDIA_TITLE), extras?.getString(MediaStore.EXTRA_MEDIA_ALBUM), artist,
+        )
+        for (term in terms) {
+            val found = offlineQueue(searchTracks(term))
+            if (found.isNotEmpty()) return QueueLogic.preferArtist(found, artist)
+        }
+        return emptyList()
     }
 
     /** Ohne Netz nur heruntergeladene Titel einreihen (leer = alle behalten, Fehler kommt vom Player). */
@@ -318,32 +384,65 @@ class PlaybackService : MediaLibraryService() {
         toMediaItem(b).buildUpon().setUri(ServerUrl.resolve(b, "/api/tracks/$id/stream")).build()
 
     private fun errorCode(e: ApiException): Int =
-        if (e.isUnauthorized) LibraryResult.RESULT_ERROR_SESSION_AUTHENTICATION_EXPIRED else LibraryResult.RESULT_ERROR_IO
+        if (e.isUnauthorized) SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED else SessionError.ERROR_IO
+
+    private val controllerPolicy by lazy {
+        ControllerPolicy(
+            ownUid = Process.myUid(),
+            ownPackage = packageName,
+            packagesOf = { uid -> runCatching { packageManager.getPackagesForUid(uid) }.getOrNull()?.toSet().orEmpty() },
+            controlsMedia = { uid ->
+                // Prozess-ID unbekannt (-1): die Berechtigung haengt allein an der UID
+                checkPermission(Manifest.permission.MEDIA_CONTENT_CONTROL, -1, uid) == PackageManager.PERMISSION_GRANTED
+            },
+            isGenuineCarApp = ::isGenuineCarApp,
+        )
+    }
+
+    /** Vorinstalliert (Android Auto ab Android 10, Automotive) oder von Google signiert (Android Auto aus dem Play Store). */
+    private fun isGenuineCarApp(name: String, uid: Int): Boolean {
+        val info = runCatching { packageManager.getApplicationInfo(name, 0) }.getOrNull() ?: return false
+        if (uid >= 0 && info.uid != uid) return false
+        if (info.flags and ApplicationInfo.FLAG_SYSTEM != 0) return true
+        if (name != ControllerPolicy.ANDROID_AUTO) return false
+        // AndroidX prüft auch unter Android 8 die Signatur anhand des Paketnamens.
+        return runCatching {
+            val trusted = ControllerPolicy.androidAutoCertificates()
+            val sha256 = java.security.MessageDigest.getInstance("SHA-256")
+            PackageInfoCompat.getSignatures(packageManager, name).any { signature ->
+                val digest = sha256.digest(signature.toByteArray())
+                trusted.any { it.contentEquals(digest) }
+            }
+        }.getOrDefault(false)
+    }
 
     private inner class LibraryCallback : MediaLibrarySession.Callback {
 
         /**
-         * Zuletzt angezeigte Titelliste (Album oder Ordner). Waehlt Android Auto daraus einen Titel,
-         * kommt genau diese Liste in die Warteschlange – so laeuft ein Ordner wie "Remix1" komplett.
+         * Zuletzt angezeigte Titellisten (Ordner, Album, Playlist, Suche ...). Waehlt Android Auto
+         * daraus einen Titel, kommt genau diese Liste in die Warteschlange – so laeuft ein Ordner
+         * wie "Remix1" komplett. Mehrere, weil Auto beim Zurueckgehen nicht erneut nachfragt.
          */
-        @Volatile private var lastBrowsed: List<Track> = emptyList()
+        private val browsed = BrowsedLists()
+        private val lastSearch = LastSearch(now = SystemClock::elapsedRealtime)
 
         /** Nur die eigene App, System-UI/Benachrichtigung und Android Auto duerfen verbinden. */
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            val allowed = controller.packageName == packageName ||
-                controller.isTrusted ||
-                session.isMediaNotificationController(controller) ||
-                session.isAutoCompanionController(controller) ||
-                session.isAutomotiveController(controller)
+            val allowed = controllerPolicy.allows(
+                packageName = controller.packageName,
+                uid = controller.uid,
+                trusted = controller.isTrusted,
+                car = session.isAutoCompanionController(controller) || session.isAutomotiveController(controller),
+            )
             if (!allowed) return MediaSession.ConnectionResult.reject()
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(shuffleCommand)
                 .add(repeatCommand)
                 .build()
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                 .setAvailableSessionCommands(commands)
                 .setMediaButtonPreferences(modeButtons())
                 .build()
@@ -406,7 +505,7 @@ class PlaybackService : MediaLibraryService() {
                     // Ohne Netz: die heruntergeladenen Titel
                     val local: () -> List<MediaItem>? = {
                         app.offline.downloadedTracks().takeIf { it.isNotEmpty() }?.let { t ->
-                            lastBrowsed = t
+                            browsed.remember(parentId, t)
                             pageOf(t.map { it.toSafeMediaItem(b) }, page, pageSize)
                         }
                     }
@@ -435,26 +534,26 @@ class PlaybackService : MediaLibraryService() {
                             downloads + lists.map { it.toMediaItem(b) }
                     }
                     parentId == BrowseIds.DOWNLOADS -> app.offline.also { it.awaitLoaded() }.downloadedTracks()
-                        .also { if (it.isNotEmpty()) lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                        .also { browsed.remember(parentId, it) }.map { it.toSafeMediaItem(b) }
                     parentId == BrowseIds.FAVORITES -> orOffline({ app.offline.favorites()?.let { app.offline.playable(it) } }) { api.favorites() }
-                        .also { if (it.isNotEmpty()) lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                        .also { browsed.remember(parentId, it) }.map { it.toSafeMediaItem(b) }
                     BrowseIds.isPlaylist(parentId) -> {
                         val id = BrowseIds.playlistId(parentId)
-                            ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                            ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                         orOffline({ app.offline.playlist(id)?.let { app.offline.playable(it.tracks) } }) { api.playlist(id).tracks }
-                            .also { if (it.isNotEmpty()) lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                            .also { browsed.remember(parentId, it) }.map { it.toSafeMediaItem(b) }
                     }
                     BrowseIds.isAlbum(parentId) -> orOffline({ app.offline.album(parentId)?.let { app.offline.playable(it.tracks) } }) {
                         api.album(parentId).tracks
-                    }.also { lastBrowsed = it }.map { it.toSafeMediaItem(b) }
+                    }.also { browsed.remember(parentId, it) }.map { it.toSafeMediaItem(b) }
                     BrowseIds.isFolder(parentId) -> {
                         val path = BrowseIds.folderPath(parentId)
-                            ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                            ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                         val f = orOffline({
                             (if (path.isEmpty()) app.offline.rootFolder() else app.offline.folder(path))
                                 ?.let { it.copy(tracks = app.offline.playable(it.tracks)) }
                         }) { api.folder(path) }
-                        if (f.tracks.isNotEmpty()) lastBrowsed = f.tracks
+                        browsed.remember(parentId, f.tracks)
                         f.folders.map { it.toMediaItem(b) } + f.tracks.map { it.toSafeMediaItem(b) }
                     }
                     else -> emptyList()
@@ -469,14 +568,15 @@ class PlaybackService : MediaLibraryService() {
         private suspend fun allTracksPage(b: String, page: Int, pageSize: Int): List<MediaItem> {
             val size = pageSize.coerceIn(1, MAX_ALL)
             var offset = page.toLong() * pageSize.toLong()
-            val out = ArrayList<MediaItem>()
+            val out = ArrayList<Track>()
             while (out.size < size) {
                 val chunk = api.tracks(limit = minOf(500, size - out.size), offset = offset).items
                 if (chunk.isEmpty()) break
-                chunk.mapTo(out) { it.toSafeMediaItem(b) }
+                out += chunk
                 offset += chunk.size
             }
-            return out
+            browsed.remember(BrowseIds.TRACKS, out, append = page > 0)
+            return out.map { it.toSafeMediaItem(b) }
         }
 
         private fun pageOf(items: List<MediaItem>, page: Int, pageSize: Int): List<MediaItem> {
@@ -490,7 +590,7 @@ class PlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> = scope.future {
-            val b = base ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_AUTHENTICATION_EXPIRED)
+            val b = base ?: return@future LibraryResult.ofError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED)
             try {
                 when {
                     BrowseIds.isValidTrackId(mediaId) ->
@@ -508,17 +608,17 @@ class PlaybackService : MediaLibraryService() {
                     )
                     BrowseIds.isPlaylist(mediaId) -> {
                         val id = BrowseIds.playlistId(mediaId)
-                            ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                            ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                         LibraryResult.ofItem(orOffline({ app.offline.playlist(id)?.playlist }) { api.playlist(id).playlist }.toMediaItem(b), null)
                     }
                     BrowseIds.isFolder(mediaId) -> {
                         val path = BrowseIds.folderPath(mediaId)
-                            ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                            ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                         val f = orOffline({ if (path.isEmpty()) app.offline.rootFolder() else app.offline.folder(path) }) { api.folder(path) }
                         val title = if (path.isEmpty()) "Ordner" else f.name
                         LibraryResult.ofItem(folderItem(mediaId, title, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listStyle = true), null)
                     }
-                    else -> LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                    else -> LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                 }
             } catch (e: ApiException) {
                 LibraryResult.ofError(errorCode(e))
@@ -532,10 +632,10 @@ class PlaybackService : MediaLibraryService() {
             query: String,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> = scope.future {
-            if (base == null) return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_AUTHENTICATION_EXPIRED)
+            val b = base ?: return@future LibraryResult.ofError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED)
             try {
-                val count = api.search(query).tracks.size
-                session.notifySearchResultChanged(browser, query, count, params)
+                val found = searchTracks(query).also { lastSearch.put(b, query, it) }
+                session.notifySearchResultChanged(browser, query, found.size, params)
                 LibraryResult.ofVoid()
             } catch (e: ApiException) {
                 LibraryResult.ofError(errorCode(e))
@@ -550,9 +650,11 @@ class PlaybackService : MediaLibraryService() {
             pageSize: Int,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
-            val b = base ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_AUTHENTICATION_EXPIRED)
+            val b = base ?: return@future LibraryResult.ofError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED)
             try {
-                val items = api.search(query).tracks.map { it.toSafeMediaItem(b) }
+                val found = lastSearch.get(b, query) ?: searchTracks(query).also { lastSearch.put(b, query, it) }
+                browsed.remember("search", found)
+                val items = found.map { it.toSafeMediaItem(b) }
                 LibraryResult.ofItemList(pageOf(items, page, pageSize), params)
             } catch (e: ApiException) {
                 LibraryResult.ofError(errorCode(e))
@@ -583,8 +685,8 @@ class PlaybackService : MediaLibraryService() {
             val single = mediaItems.singleOrNull()
             // Einzelner Titel ohne URI (Auto/Sperrbildschirm): ganzes Album einreihen
             if (b != null && single != null && single.localConfiguration == null && BrowseIds.isValidTrackId(single.mediaId)) {
-                // Titel aus dem zuletzt geoeffneten Ordner/Album: diese Liste einreihen
-                val list = offlineQueue(lastBrowsed)
+                // Titel aus einer zuletzt geoeffneten Liste: diese Liste einreihen
+                val list = offlineQueue(browsed.find(single.mediaId).orEmpty())
                 val pos = list.indexOfFirst { it.id == single.mediaId }
                 if (pos >= 0) {
                     return@future MediaSession.MediaItemsWithStartPosition(
@@ -607,9 +709,18 @@ class PlaybackService : MediaLibraryService() {
                 val tracks = try {
                     offlineQueue(orOffline({ app.offline.album(single.mediaId)?.tracks }) { api.album(single.mediaId).tracks })
                 } catch (_: ApiException) { emptyList() }
+                if (tracks.isEmpty()) throw UnsupportedOperationException("Album nicht verfügbar")
                 return@future MediaSession.MediaItemsWithStartPosition(tracks.map { it.toSafeMediaItem(b) }, 0, C.TIME_UNSET)
             }
+            // "Spiel Musik" ohne Suchbegriff: da weitermachen, wo zuletzt gehoert wurde
+            if (b != null && single != null && isVoiceSearch(single) && single.requestMetadata.searchQuery.isNullOrBlank()) {
+                return@future restoreQueue(b) ?: anyQueue(b)
+            }
             val resolved = resolve(mediaItems)
+            // Nichts gefunden: Fehler melden – die laufende Warteschlange bleibt dann erhalten
+            if (resolved.isEmpty() && mediaItems.isNotEmpty()) {
+                throw UnsupportedOperationException("Kein abspielbarer Titel gefunden")
+            }
             val idx = if (resolved.isEmpty()) C.INDEX_UNSET else startIndex.coerceIn(0, resolved.size - 1)
             MediaSession.MediaItemsWithStartPosition(resolved, idx, startPositionMs)
         }
@@ -617,18 +728,48 @@ class PlaybackService : MediaLibraryService() {
         /**
          * Nur gueltige Titel-IDs annehmen und die Stream-URI immer selbst bauen.
          * Fehlen Metadaten (nur ID geliefert), werden sie vom Server nachgeladen.
+         * Sprachsuche (Google Assistant/Android Auto) liefert statt einer ID einen Suchbegriff.
          */
         private suspend fun resolve(items: List<MediaItem>): List<MediaItem> {
             val b = base ?: return emptyList()
-            return items.mapNotNull { item ->
-                val id = item.mediaId
-                if (!BrowseIds.isValidTrackId(id)) return@mapNotNull null
-                val uri = ServerUrl.resolve(b, "/api/tracks/$id/stream")
-                if (item.mediaMetadata.title.isNullOrBlank()) {
-                    try { orOffline({ app.offline.track(id) }) { api.track(id) }.toSafeMediaItem(b) } catch (_: ApiException) { null }
-                } else {
-                    item.buildUpon().setUri(uri).build()
-                }
+            // Mehrere Titel nur mit ID: Angaben gesammelt holen statt für jeden einzeln
+            val bare = items.filter { it.mediaMetadata.title.isNullOrBlank() && BrowseIds.isValidTrackId(it.mediaId) }
+                .map { it.mediaId }.distinct()
+            val details = if (bare.size > 1) tracksById(bare).tracks else emptyMap()
+            return items.flatMap { item ->
+                val query = item.requestMetadata.searchQuery
+                if (isVoiceSearch(item) && !query.isNullOrBlank()) {
+                    try {
+                        searchQueue(query, item.requestMetadata.extras).map { it.toSafeMediaItem(b) }
+                    } catch (_: ApiException) { emptyList() }
+                } else listOfNotNull(details[item.mediaId]?.toSafeMediaItem(b) ?: resolveOne(b, item, retry = bare.size <= 1))
+            }
+        }
+
+        /** Angaben zu Titeln: heruntergeladene vom Handy, die übrigen gesammelt vom Server. */
+        private suspend fun tracksById(ids: List<String>): FoundTracks {
+            app.offline.awaitLoaded()
+            val local = ids.mapNotNull { app.offline.track(it) }.associateBy { it.id }
+            val rest = ids.filter { it !in local }
+            if (rest.isEmpty() || networkDown()) return FoundTracks(local, networkDown())
+            return try {
+                FoundTracks(local + api.lookupTracks(rest).tracks, false)
+            } catch (e: ApiException) {
+                FoundTracks(local, e.isNetwork)
+            }
+        }
+
+        private fun isVoiceSearch(item: MediaItem): Boolean =
+            item.localConfiguration == null && item.requestMetadata.searchQuery != null && !BrowseIds.isValidTrackId(item.mediaId)
+
+        private suspend fun resolveOne(b: String, item: MediaItem, retry: Boolean): MediaItem? {
+            val id = item.mediaId
+            if (!BrowseIds.isValidTrackId(id)) return null
+            val uri = ServerUrl.resolve(b, "/api/tracks/$id/stream")
+            return if (item.mediaMetadata.title.isNullOrBlank()) {
+                if (!retry) null else try { orOffline({ app.offline.track(id) }) { api.track(id) }.toSafeMediaItem(b) } catch (_: ApiException) { null }
+            } else {
+                item.buildUpon().setUri(uri).build()
             }
         }
 
@@ -636,33 +777,51 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
             val b = base ?: throw UnsupportedOperationException("Nicht angemeldet")
+            restoreQueue(b) ?: throw UnsupportedOperationException("Keine letzte Wiedergabe")
+        }
+
+        /** Letzte Warteschlange samt Position; null, wenn es keine gibt oder nichts davon mehr da ist. */
+        private suspend fun restoreQueue(b: String): MediaSession.MediaItemsWithStartPosition? {
             val ids = resumePrefs.getString("ids", null)?.split(',')?.filter { BrowseIds.isValidTrackId(it) }.orEmpty()
-            if (ids.isEmpty()) throw UnsupportedOperationException("Keine letzte Wiedergabe")
+            if (ids.isEmpty()) return null
             val savedIndex = resumePrefs.getInt("index", 0).coerceIn(0, ids.size - 1)
-            val loaded: List<Track?> = coroutineScope {
-                ids.chunked(8).flatMap { chunk ->
-                    chunk.map { id -> async { try { orOffline({ app.offline.track(id) }) { api.track(id) } } catch (_: ApiException) { null } } }.awaitAll()
-                }
-            }
+            val position = resumePrefs.getLong("position", 0)
+            val found = tracksById(ids)
+            val loaded = ids.map { found.tracks[it] }
+            // Ohne Server nur einreihen, was wirklich auf dem Handy liegt
+            val usable = if (found.unreachable && loaded.any { it != null && app.offline.isDownloaded(it.id) }) {
+                loaded.map { t -> t?.takeIf { app.offline.isDownloaded(it.id) } }
+            } else loaded
             val items = ArrayList<MediaItem>()
             var index = 0
-            loaded.forEachIndexed { i, t ->
+            usable.forEachIndexed { i, t ->
                 // Fehlt der gespeicherte Titel inzwischen, mit dem naechsten vorhandenen weitermachen
                 if (i == savedIndex) index = items.size
                 if (t != null) items += t.toSafeMediaItem(b)
             }
-            if (items.isEmpty()) throw UnsupportedOperationException("Titel nicht mehr verfuegbar")
+            if (items.isEmpty()) return null
             index = index.coerceIn(0, items.size - 1)
-            val startPos = if (loaded.getOrNull(savedIndex) != null) resumePrefs.getLong("position", 0) else 0L
-            MediaSession.MediaItemsWithStartPosition(items, index, startPos)
+            return MediaSession.MediaItemsWithStartPosition(items, index, if (usable[savedIndex] != null) position else 0L)
+        }
+
+        /** Noch nie etwas gehoert: einfach vorn in der Bibliothek anfangen. */
+        private suspend fun anyQueue(b: String): MediaSession.MediaItemsWithStartPosition {
+            val tracks = try {
+                orOffline({ app.offline.downloadedTracks().takeIf { it.isNotEmpty() } }) { api.tracks(limit = MAX_RESUME, offset = 0).items }
+            } catch (_: ApiException) { emptyList() }
+            if (tracks.isEmpty()) throw UnsupportedOperationException("Keine Musik gefunden")
+            return MediaSession.MediaItemsWithStartPosition(tracks.map { it.toSafeMediaItem(b) }, 0, 0L)
         }
     }
 
     private companion object {
         const val MAX_ALL = 2000
         const val MAX_RESUME = 300
+        const val POSITION_SAVE_MS = 30_000L
+        const val SERVER_DOWN_MS = 30_000L
         const val CMD_SHUFFLE = "app.oramusic.SHUFFLE"
         const val CMD_REPEAT = "app.oramusic.REPEAT"
         val NETWORK_ERRORS = setOf(
@@ -670,5 +829,52 @@ class PlaybackService : MediaLibraryService() {
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
         )
+    }
+}
+
+/** Angaben zu Titeln und ob der Server dabei nicht erreichbar war. */
+private class FoundTracks(val tracks: Map<String, Track>, val unreachable: Boolean)
+
+/**
+ * Wer darf die Wiedergabe steuern? Der Dienst muss exportiert sein (Android Auto, System), also
+ * kann ihn jede App ansprechen. Den Paketnamen nennt ein Media3-Controller selbst, er ist
+ * faelschbar; verlaesslich ist nur die UID. Reine Logik ohne Android-Abhaengigkeit (Unit-Tests).
+ */
+internal class ControllerPolicy(
+    private val ownUid: Int,
+    private val ownPackage: String,
+    /** Pakete einer UID; leer, wenn unbekannt oder nicht sichtbar. */
+    private val packagesOf: (uid: Int) -> Set<String>,
+    /** Haelt die UID MEDIA_CONTENT_CONTROL (nur System-Apps, z. B. System-UI und Bluetooth)? */
+    private val controlsMedia: (uid: Int) -> Boolean,
+    private val isGenuineCarApp: (packageName: String, uid: Int) -> Boolean,
+) {
+    /**
+     * @param trusted Media3 haelt den Controller fuer vertrauenswuerdig (auch: Benachrichtigungszugriff).
+     * @param car Controller nennt sich Android Auto oder Android Automotive.
+     */
+    fun allows(packageName: String, uid: Int, trusted: Boolean, car: Boolean): Boolean {
+        if (uid == ownUid) return true
+        if (uid >= 0) {
+            if (controlsMedia(uid)) return true
+            if (packageName !in packagesOf(uid)) return false
+        } else if (packageName == ownPackage) {
+            // Android 8 meldet fuer System-Controller keine UID, der Name kommt dort vom System
+            return true
+        }
+        return trusted || (car && isGenuineCarApp(packageName, uid))
+    }
+
+    companion object {
+        const val ANDROID_AUTO = "com.google.android.projection.gearhead"
+
+        /** SHA-256 der Google-Signaturen von Android Auto (Quelle: UAMP, allowed_media_browser_callers.xml). */
+        private val ANDROID_AUTO_SHA256 = listOf(
+            "fdb00c43dbde8b51cb312aa81d3b5fa17713adb94b28f598d77f8eb89daceedf",
+            "1ca8dcc0bed3cbd872d2cb791200c0292ca9975768a82d676b8b424fb65b5295",
+        )
+
+        fun androidAutoCertificates(): List<ByteArray> =
+            ANDROID_AUTO_SHA256.map { hex -> hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray() }
     }
 }

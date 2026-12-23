@@ -66,6 +66,9 @@ def test_queue_and_crash_restart(client, auth, env, monkeypatch):
         return r.json()
     assert action("play", track_ids=ids)["track"]["id"] == ids[0]
     assert fake.loaded == [str(env[0] / "A.mp3")]
+    bad = client.post("/api/player/play", headers=auth, json={"track_ids": ids + ["t_" + "0"*64]})
+    assert bad.status_code == 404
+    assert client.get("/api/player", headers=auth).json()["queue"] == ids
     assert action("next")["index"] == 1
     assert action("seek", position_ms=4200)["position_ms"] == 4200
     assert action("previous")["index"] == 1
@@ -87,6 +90,53 @@ def test_queue_and_crash_restart(client, auth, env, monkeypatch):
     with TestClient(create_app()) as after:
         state = after.get("/api/player", headers=auth).json()
         assert (state["state"], state["queue"], state["index"], state["volume"]) == ("stopped", ids, 1, 43)
+
+
+def test_missing_songs_and_queue_version(client, auth, env, monkeypatch):
+    player = client.app.state.player
+    fake = FakeMpv()
+    player.mpv.close()
+    monkeypatch.setattr(player, "mpv", fake)
+    monkeypatch.setattr(player, "reason", lambda: None)
+    for name in "ABC":
+        audio_file(env[0] / f"{name}.flac", {"title": name})
+    client.post("/api/library/rescan", headers=auth)
+    a, b, c = [t["id"] for t in client.get("/api/tracks", headers=auth).json()["items"]]
+    missing = ["t_" + f"{i:064x}" for i in range(510)]
+    ids = [a, *missing, b, c, a]
+
+    def action(name, **body):
+        response = client.post("/api/player/" + name, headers=auth, json=body or None)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    state = action("play", track_ids=ids, allow_missing=True)
+    version = state["queue_version"]
+    assert state["queue"] == ids
+    poll = client.get("/api/player", headers=auth, params={"known_queue": version}).json()
+    assert "queue" not in poll and poll["index"] == 0 and poll["queue_version"] == version
+    # Physisch nicht mehr vorhanden, aber noch im Katalog.
+    (env[0] / "B.flac").unlink()
+    state = action("next")
+    assert state["track"]["id"] == c and state["queue_version"] == version
+    assert action("previous")["index"] == 0
+    fake.props["idle-active"] = True
+    assert client.get("/api/player", headers=auth).json()["track"]["id"] == c
+    assert action("next")["index"] == len(ids) - 1
+    state = action("mode", repeat="all")
+    assert action("next")["index"] == 0
+    assert action("previous")["index"] == len(ids) - 1
+    state = action("play", track_ids=[b, a], allow_missing=True, position_ms=123)
+    assert state["index"] == 1 and state["position_ms"] == 0
+    poll = client.get("/api/player", headers=auth, params={"known_queue": version}).json()
+    assert poll["queue"] == [b, a] and poll["queue_version"] != version
+    for bad, status in ((missing, 404), ([a, "falsch"], 422)):
+        res = client.post("/api/player/play", headers=auth, json={"track_ids": bad, "allow_missing": True})
+        assert res.status_code == status
+        assert client.get("/api/player", headers=auth).json()["queue"] == [b, a]
+    # Auch bei „Alle wiederholen“ keine Endlosschleife, wenn alles verschwunden ist.
+    (env[0] / "A.flac").unlink()
+    assert action("next")["state"] == "stopped"
 
 
 def test_real_mpv_with_null_output(client, auth, env, monkeypatch):

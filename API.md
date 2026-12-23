@@ -64,9 +64,11 @@ IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Al
 | GET | `/api/albums/{album_id}` | `{"album":Album,"tracks":[Track…]}` sortiert Disc, Tracknr., Titel |
 | GET | `/api/artists` | `{"items":[{"name","album_count","track_count"}]}` |
 | GET | `/api/tracks?limit=&offset=&artist=` | `{"items":[Track…],"total":n}` (Default limit 500; `artist` filtert exakt auf einen Interpreten) |
+| GET | `/api/tracks/ids` | `{"track_ids":["t_…",…]}` mit allen IDs in der Reihenfolge von `/api/tracks` für die Wiedergabe der ganzen Bibliothek |
+| POST | `/api/tracks/resolve` | `{"track_ids":["t_…",…]}` mit 1–500 gültigen Titel-IDs → `{"items":[Track…]}` in Anfragereihenfolge, einschließlich Duplikaten. Unbekannte IDs werden ausgelassen. |
 | GET | `/api/tracks/{id}` | Track |
 | GET | `/api/folders?path=` | Ordneransicht der lokalen Dateien: `{"path","name","parent","folders":[{"path","name","track_count","cover_url"}],"tracks":[Track…]}`. `path` ist relativ zum Musikordner mit `/` (leer = Musikordner selbst), `parent` ist `null` an der Wurzel. Unterordner alphabetisch, Titel nach Dateiname; `track_count` zählt alle Titel darunter. Unbekannter Ordner → 404, ungültiger Pfad (`..`, absolut, Steuerzeichen) → 422 |
-| GET | `/api/search?q=` | `{"tracks":[…max 100],"albums":[…max 50],"artists":[…max 50]}` (case-insensitiv, Teilstring in Titel/Interpret/Album) |
+| GET | `/api/search?q=` | `{"tracks":[…max 100],"albums":[…max 50],"artists":[…max 50]}` (alle Suchwörter in beliebiger Reihenfolge über Titel, Interpret und Album verteilt, auch als Teilwörter, unabhängig von Großschreibung. Akzente können weggelassen werden. Explizite Umlaute bleiben unterscheidbar. Exakte Titel und Titelanfänge zuerst.) |
 | GET | `/api/tracks/{id}/stream` | Datei, korrekter `Content-Type` (audio/mpeg, audio/flac …), `Accept-Ranges: bytes`, **HTTP Range → 206** mit `Content-Range`; ungültiger Range → 416 |
 | GET | `/api/tracks/{id}/stream?bitrate=128` | **Datensparmodus:** MP3 mit fester Bitrate (64/96/128/160/192/256/320, Zwischenwerte werden abgerundet). `Content-Length` = Dauer × Bitrate, Range-Anfragen werden auf eine Zeitposition umgerechnet (spulbar), Header `X-Ora-Transcoded: mp3;128`. Ist die Datei schon ein MP3 mit höchstens dieser Bitrate, kommt das Original. Mehr als `ORA_TRANSCODE_JOBS` (Default 4) gleichzeitige Umwandlungen → 503 |
 | GET | `/api/covers/{album_id}?sig=` | Bild (jpeg/png), `Cache-Control: private, max-age=86400`; `sig` = HMAC-SHA256(secret, album_id) hex, erste 32 Zeichen. Alternativ Bearer. Fehlt beides → 401 |
@@ -115,17 +117,21 @@ ALSA-Wiedergabegerät existiert (`/dev/snd/pcmC*D*p`). Sonst `available:false` +
 PlayerState:
 ```json
 {"available":true,"reason":null,"state":"playing|paused|stopped","track":Track|null,
- "position_ms":12345,"duration_ms":215000,"volume":70,"queue":["t_…"],"index":0,
+ "position_ms":12345,"duration_ms":215000,"volume":70,"queue":["t_…"],"queue_version":"…","index":0,
  "shuffle":false,"repeat":"off|all|one","updated_at":"ISO"}
 ```
 | Methode | Pfad | Body | Antwort |
 |---|---|---|---|
-| GET | `/api/player` | – | PlayerState (immer 200, auch wenn nicht verfügbar) |
-| POST | `/api/player/play` | `{"track_ids":[…],"start_index":0,"position_ms":0,"keep_order":false}` | PlayerState (`keep_order:true` = Liste ist schon in Abspielreihenfolge, wird bei Zufall nicht neu gemischt) |
+| GET | `/api/player?known_queue=…` | – | PlayerState (immer 200). Bei passender optionaler `queue_version` entfällt das Feld `queue`. |
+| POST | `/api/player/play` | `{"track_ids":[…],"start_index":0,"position_ms":0,"keep_order":false,"allow_missing":false}` | PlayerState (`keep_order:true` = Liste ist schon in Abspielreihenfolge, wird bei Zufall nicht neu gemischt) |
 | POST | `/api/player/pause` · `/resume` · `/toggle` · `/next` · `/previous` · `/stop` | – | PlayerState |
 | POST | `/api/player/seek` | `{"position_ms":n}` | PlayerState |
 | POST | `/api/player/volume` | `{"volume":0..100}` | PlayerState |
 | POST | `/api/player/mode` | `{"shuffle":bool?,"repeat":"off"\|"all"\|"one"?}` | PlayerState (geht auch ohne Lautsprecher) |
+Für regelmäßige Statusabfragen kann der Client die zuletzt empfangene `queue_version` als `known_queue` senden. Fehlt dann `queue`, bleibt die gespeicherte Liste gültig. Ein leeres Array ersetzt die alte Liste. Ohne Parameter kommt immer die vollständige Warteschlange.
+
+Mit `allow_missing:true` bleiben gültige Titel-IDs auch bei vorübergehend fehlenden Dateien in der Liste. Die Wiedergabe sucht ab der Startposition den nächsten verfügbaren Titel und setzt bei einem Wechsel die Position auf null. Ohne spielbaren Titel bleibt die alte Liste erhalten (404). Standardmäßig wird beim Start die gesamte Liste geprüft. Bei späteren Titelwechseln überspringt der Server verschwundene Dateien in beiden Richtungen.
+
 Nicht verfügbar → 503 `SPEAKER_UNAVAILABLE`. Ende der Queue → `stopped` (bei `repeat:"all"` weiter mit dem ersten Titel,
 bei `"one"` wird der Titel wiederholt; `next` geht auch dann zum nächsten). `previous` bei Position > 3 s = an Titelanfang.
 Zufall: `queue` steht in Abspielreihenfolge (aktueller Titel zuerst, Rest gemischt); beim Ausschalten wird die
@@ -152,7 +158,7 @@ Umgebung: `ORA_DOWNLOAD_UMASK` (Default `022`), `ORA_MUSIC_CHOWN` (Default `fals
 ## Android-App (Updates über den Server)
 | Methode | Pfad | Antwort |
 |---|---|---|
-| GET | `/api/app/latest` | `{"version_code":4,"version_name":"1.3.0","size":16249220,"sha256":"…"}` |
+| GET | `/api/app/latest` | `{"version_code":5,"version_name":"1.4.0","size":18566030,"sha256":"…"}` |
 | GET | `/api/app/apk` | APK (`application/vnd.android.package-archive`, Dateiname `ORA-Music-<version>.apk`, `Cache-Control: no-store`) |
 
 Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 401. Die App vergleicht `version_code` mit ihrer eigenen Version und prüft nach dem Laden Größe und `sha256`.

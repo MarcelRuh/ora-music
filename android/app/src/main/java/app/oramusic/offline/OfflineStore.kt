@@ -1,7 +1,11 @@
 package app.oramusic.offline
 
+import app.oramusic.bestEffort
 import android.content.Context
-import android.net.Uri
+import android.util.AtomicFile
+import androidx.core.content.edit
+import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.NoOpCacheEvictor
@@ -21,15 +25,17 @@ import app.oramusic.data.FolderDetail
 import app.oramusic.data.Playlist
 import app.oramusic.data.PlaylistDetail
 import app.oramusic.data.ServerUrl
+import app.oramusic.data.Session
 import app.oramusic.data.Track
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +53,8 @@ data class Pin(
     val subtitle: String? = null,
     @SerialName("cover_url") val coverUrl: String? = null,
     @SerialName("track_ids") val trackIds: List<String> = emptyList(),
+    /** Der Server findet Album oder Ordner gerade nicht. Die Titel bleiben auf dem Geraet. */
+    val missing: Boolean = false,
 )
 
 /** Gespeicherter Stand eines Ordners, damit gemerkte Ordner auch ohne Netz durchsucht werden koennen. */
@@ -66,6 +74,9 @@ data class OfflineIndex(
     val pins: Map<String, Pin> = emptyMap(),
     val tracks: Map<String, Track> = emptyMap(),
     val folders: Map<String, FolderSnap> = emptyMap(),
+    // Downloads ohne Liste: Merkliste war unlesbar oder der Server kennt die Titel nicht mehr.
+    // Sie bleiben, bis eine Liste sie wieder enthält oder der Nutzer sie löscht.
+    val unassigned: Set<String> = emptySet(),
 )
 
 /** Gesamtstand fuer die Anzeige. waiting = nicht erfuellte Bedingungen (Requirements-Flags), 0 = laeuft. */
@@ -78,6 +89,7 @@ data class OfflineStatus(
     val syncing: Boolean = false,
 ) {
     val waitingText: String?
+        @androidx.annotation.OptIn(UnstableApi::class)
         get() = when {
             waiting and Requirements.NETWORK_UNMETERED != 0 -> "Wartet auf WLAN"
             waiting and Requirements.NETWORK != 0 -> "Wartet auf Netz"
@@ -103,7 +115,7 @@ class OfflineStore(private val app: OraApp) {
     private val ctx: Context = app.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = ctx.getSharedPreferences("offline", Context.MODE_PRIVATE)
-    private val indexFile = File(ctx.filesDir, "offline_index.json")
+    private val indexFile = AtomicFile(File(ctx.filesDir, "offline_index.json"))
     private val dbProvider = StandaloneDatabaseProvider(ctx)
 
     val cache = SimpleCache(File(ctx.filesDir, "offline"), NoOpCacheEvictor(), dbProvider)
@@ -128,6 +140,7 @@ class OfflineStore(private val app: OraApp) {
     private val indexLock = Mutex()
     private val syncRequests = Channel<Unit>(Channel.CONFLATED)
     private var syncing = false
+    private var publishPending = false
 
     // Zustand je Titel (Download.STATE_*), nur auf Main veraendert
     private val states = HashMap<String, Int>()
@@ -142,14 +155,14 @@ class OfflineStore(private val app: OraApp) {
                 val id = download.request.id
                 states[id] = download.state
                 if (!statesLoaded) touchedBeforeLoad += id
-                publish()
+                publishSoon()
             }
 
             override fun onDownloadRemoved(m: DownloadManager, download: Download) {
                 val id = download.request.id
                 states.remove(id)
                 if (!statesLoaded) touchedBeforeLoad += id
-                publish()
+                publishSoon()
             }
 
             override fun onWaitingForRequirementsChanged(m: DownloadManager, waiting: Boolean) = publish()
@@ -157,13 +170,18 @@ class OfflineStore(private val app: OraApp) {
             override fun onRequirementsStateChanged(m: DownloadManager, r: Requirements, notMet: Int) = publish()
         })
         scope.launch {
-            _index.value = withContext(Dispatchers.IO) { readIndex() }
-            loaded.complete(Unit)
+            val owner = app.sessions.session.value
+            val stored = withContext(Dispatchers.IO) { readIndex() }
             val fromDb = withContext(Dispatchers.IO) { readDownloadStates() }
             for ((id, st) in fromDb) if (id !in touchedBeforeLoad) states[id] = st
             touchedBeforeLoad.clear()
+            _index.value = OfflineSync.restore(stored, states.keys, owner?.serverUrl, owner?.username)
             statesLoaded = true
             publish()
+            // Erst jetzt ist bekannt, welche Titel lokal vorliegen
+            loaded.complete(Unit)
+            // Ein neuer DownloadManager pausiert; ohne diesen Aufruf bliebe Unfertiges nach einem Neustart liegen.
+            manager.resumeDownloads()
         }
         scope.launch { for (u in syncRequests) runSync() }
     }
@@ -174,6 +192,11 @@ class OfflineStore(private val app: OraApp) {
 
     fun isPinned(key: String): Boolean = key in _index.value.pins
     fun isDownloaded(id: String): Boolean = id in _downloaded.value
+
+    /** Wie [isDownloaded], aber schon vor dem Laden des Stands verlaesslich (liest die Datenbank, nicht auf Main). */
+    fun isStored(id: String): Boolean = isDownloaded(id) ||
+        runCatching { manager.downloadIndex.getDownload(id)?.state == Download.STATE_COMPLETED }.getOrDefault(false)
+
     fun track(id: String): Track? = _index.value.tracks[id]
 
     fun progress(key: String, done: Set<String> = _downloaded.value): PinProgress {
@@ -281,7 +304,7 @@ class OfflineStore(private val app: OraApp) {
     // ---------- Aendern ----------
 
     fun setWifiOnly(on: Boolean) {
-        prefs.edit().putBoolean(KEY_WIFI_ONLY, on).apply()
+        prefs.edit { putBoolean(KEY_WIFI_ONLY, on) }
         _wifiOnly.value = on
         manager.requirements = requirementsFor(on)
         publish()
@@ -321,9 +344,36 @@ class OfflineStore(private val app: OraApp) {
             indexLock.withLock {
                 val cur = _index.value
                 if (key !in cur.pins) return@withLock
-                save(prune(cur.copy(pins = LinkedHashMap(cur.pins).apply { remove(key) })))
+                save(OfflineSync.prune(cur.copy(pins = LinkedHashMap(cur.pins).apply { remove(key) })))
             }
             requestSync()
+        }
+    }
+
+    /** Titel ohne Liste löschen, nur auf ausdrücklichen Wunsch. Titel aus Listen werden dabei nie entfernt. */
+    fun removeOrphans(ids: Set<String>) {
+        scope.launch {
+            loaded.await()
+            indexLock.withLock {
+                val cur = _index.value
+                val gone = cur.unassigned.intersect(ids)
+                if (gone.isEmpty()) return@withLock
+                save(OfflineSync.discard(cur, gone))
+                // Sofort löschen, auch ohne Verbindung zum Server
+                gone.forEach { manager.removeDownload(it) }
+            }
+        }
+    }
+
+    /** Titel ohne Liste mit Angaben und belegtem Speicher. */
+    suspend fun orphans(): List<OrphanTrack> {
+        loaded.await()
+        val idx = _index.value
+        val done = _downloaded.value
+        return withContext(Dispatchers.IO) {
+            OfflineSync.orphans(idx, done) { id ->
+                runCatching { cache.getCachedBytes(OfflineKeys.cacheKey(id), 0, C.LENGTH_UNSET.toLong()) }.getOrDefault(0L)
+            }
         }
     }
 
@@ -364,39 +414,50 @@ class OfflineStore(private val app: OraApp) {
 
     // ---------- Abgleich ----------
 
-    private class Resolved(val pin: Pin?, val tracks: List<Track> = emptyList(), val folders: List<FolderSnap> = emptyList())
-
     private suspend fun runSync() {
         loaded.await()
-        if (app.sessions.session.value == null) return
+        val session = app.sessions.session.value ?: return
         val snapshot = _index.value.pins
         if (snapshot.isNotEmpty()) {
             syncing = true
             publish()
             try {
-                val fresh = HashMap<String, Resolved>()
-                for ((key, old) in snapshot) {
-                    try {
-                        fresh[key] = resolve(key, old)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: ApiException) {
-                        when {
-                            e.isUnauthorized -> return // Sitzung abgelaufen: nichts aendern
-                            e.isNetwork -> break // kein Netz: alte Daten behalten
-                            e.status == 404 || e.status == 422 -> fresh[key] = Resolved(null) // geloescht
-                        }
-                    } catch (e: Exception) {
-                        // unerwartete Antwort: alte Daten dieser Liste behalten
-                    }
+                val fresh = OfflineSync.refresh(snapshot, ::resolve, { app.api.lookupTracks(it).tracks.keys }) {
+                    app.api.libraryStatus().allowsOfflineRemoval
                 }
-                if (fresh.isNotEmpty()) indexLock.withLock { save(merge(_index.value, fresh)) }
+                if (fresh.isNotEmpty()) indexLock.withLock {
+                    if (app.sessions.session.value != session) return
+                    val current = _index.value
+                    val applicable = fresh.filterKeys { current.pins[it] === snapshot[it] }
+                    if (applicable.isNotEmpty()) save(OfflineSync.merge(current, applicable, states.keys))
+                }
+            } catch (_: ApiException) {
+                return // Sitzung abgelaufen, vorherige Zuordnungen behalten
             } finally {
                 syncing = false
                 publish()
             }
         }
+        if (app.sessions.session.value != session) return
         reconcile()
+        describeOrphans(session)
+    }
+
+    /** Nach einer beschädigten Merkliste fehlen Titel und Interpret: vom Server nachladen, sonst bleibt es bei der ID. */
+    private suspend fun describeOrphans(session: Session) {
+        val unknown = _index.value.let { idx -> idx.unassigned.filter { it !in idx.tracks } }
+        if (unknown.isEmpty()) return
+        val found = try {
+            app.api.lookupTracks(unknown).tracks
+        } catch (_: ApiException) {
+            return
+        }
+        if (found.isEmpty()) return
+        indexLock.withLock {
+            if (app.sessions.session.value != session) return
+            val cur = _index.value
+            save(OfflineSync.prune(cur.copy(tracks = found.mapValues { it.value.copy(position = null) } + cur.tracks)))
+        }
     }
 
     private suspend fun resolve(key: String, old: Pin): Resolved {
@@ -430,7 +491,7 @@ class OfflineStore(private val app: OraApp) {
             val d = try {
                 app.api.folder(path)
             } catch (e: ApiException) {
-                if (!first && (e.status == 404 || e.status == 422)) continue else throw e
+                if (!first && e.isGone) continue else throw e
             }
             first = false
             val t = d.tracks.filter { OfflineKeys.isTrackId(it.id) }
@@ -439,74 +500,49 @@ class OfflineStore(private val app: OraApp) {
             tracks += t
             d.folders.asReversed().forEach { stack.addFirst(it.path) }
         }
+        val complete = stack.isEmpty()
+        val ids = OfflineSync.folderIds(old.trackIds, tracks.map { it.id }, complete)
         val title = snaps.firstOrNull()?.name?.ifBlank { null } ?: old.title
-        return Resolved(Pin(title, "Ordner", old.coverUrl, tracks.map { it.id }.distinct()), tracks, snaps)
-    }
-
-    /** Ergebnis des Abgleichs in den aktuellen Stand uebernehmen (inzwischen entfernte Listen bleiben weg). */
-    private fun merge(cur: OfflineIndex, fresh: Map<String, Resolved>): OfflineIndex {
-        val pins = LinkedHashMap<String, Pin>()
-        val tracks = HashMap(cur.tracks)
-        val folders = HashMap(cur.folders)
-        for ((key, pin) in cur.pins) {
-            val r = fresh[key]
-            when {
-                r == null -> pins[key] = pin
-                r.pin == null -> Unit
-                else -> {
-                    pins[key] = r.pin
-                    r.tracks.forEach { tracks[it.id] = it.copy(position = null) }
-                    OfflineKeys.folderPath(key)?.let { root ->
-                        folders.keys.removeAll { OfflineKeys.isInFolder(it, root) }
-                        r.folders.forEach { folders[it.path] = it }
-                    }
-                }
-            }
-        }
-        return prune(cur.copy(pins = pins, tracks = tracks, folders = folders))
-    }
-
-    /** Titel und Ordner entfernen, die keine Merkliste mehr braucht. */
-    private fun prune(idx: OfflineIndex): OfflineIndex {
-        val needed = OfflineKeys.needed(idx.pins.values.map { it.trackIds })
-        val roots = idx.pins.keys.mapNotNull { OfflineKeys.folderPath(it) }
-        return idx.copy(
-            tracks = idx.tracks.filterKeys { it in needed },
-            folders = idx.folders.filterKeys { p -> roots.any { OfflineKeys.isInFolder(p, it) } },
-        )
+        return Resolved(Pin(title, "Ordner", old.coverUrl, ids), tracks, snaps, complete)
     }
 
     /** Downloads an die Merklisten anpassen: fehlende hinzufuegen, ueberzaehlige entfernen. */
     private suspend fun reconcile() {
-        val needed = OfflineKeys.needed(_index.value.pins.values.map { it.trackIds })
         val existing = HashMap(withContext(Dispatchers.IO) { readDownloadStates() })
+        val needed = OfflineKeys.needed(_index.value.pins.values.map { it.trackIds })
         existing.putAll(states)
-        val base = app.sessions.session.value?.serverUrl
-        if (needed.isEmpty() && existing.isNotEmpty()) {
+        val plan = OfflineSync.plan(needed, existing, _index.value.unassigned)
+        if (plan.removeAll) {
             removeAll()
             return
         }
-        if (base != null) {
-            for (id in needed) {
-                val st = existing[id]
-                if (st == null || st == Download.STATE_FAILED || st == Download.STATE_REMOVING) add(id, base)
+        // Direkt an den DownloadManager und den Dienst nur einmal starten (nicht einmal je Titel)
+        plan.remove.forEach { manager.removeDownload(it) }
+        val added = app.sessions.session.value?.serverUrl?.let { base -> plan.add.count { add(it, base) } } ?: 0
+        if (added > 0 || plan.resume) startService(foreground = added > 0)
+    }
+
+    private fun add(id: String, base: String): Boolean {
+        val url = ServerUrl.resolve(base, "/api/tracks/$id/stream") ?: return false
+        manager.addDownload(
+            DownloadRequest.Builder(id, url.toUri()).setCustomCacheKey(OfflineKeys.cacheKey(id)).build(),
+        )
+        return true
+    }
+
+    /**
+     * Dienst starten, damit Downloads auch bei geschlossener App weiterlaufen. Neue Downloads zeigen sofort
+     * die Benachrichtigung, fortgesetzte erst, wenn wirklich geladen wird (z. B. nicht beim Warten auf WLAN).
+     * Ist der Start gerade nicht erlaubt (App im Hintergrund), laden sie ohne Dienst, solange die App laeuft.
+     */
+    private fun startService(foreground: Boolean) {
+        bestEffort {
+            if (foreground) {
+                DownloadService.startForeground(ctx, OfflineDownloadService::class.java)
+            } else {
+                DownloadService.start(ctx, OfflineDownloadService::class.java)
             }
         }
-        for (id in existing.keys) if (id !in needed) remove(id)
-    }
-
-    private fun add(id: String, base: String) {
-        val url = ServerUrl.resolve(base, "/api/tracks/$id/stream") ?: return
-        val req = DownloadRequest.Builder(id, Uri.parse(url)).setCustomCacheKey(OfflineKeys.cacheKey(id)).build()
-        // Im Vordergrund starten (Fehler wird hier sofort gemeldet, z. B. wenn die App im Hintergrund ist);
-        // dann laedt der DownloadManager eben ohne Dienst, solange die App laeuft.
-        runCatching { DownloadService.sendAddDownload(ctx, OfflineDownloadService::class.java, req, true) }
-            .onFailure { manager.addDownload(req) }
-    }
-
-    private fun remove(id: String) {
-        runCatching { DownloadService.sendRemoveDownload(ctx, OfflineDownloadService::class.java, id, false) }
-            .onFailure { manager.removeDownload(id) }
     }
 
     private fun removeAll() {
@@ -515,6 +551,17 @@ class OfflineStore(private val app: OraApp) {
     }
 
     // ---------- Zustand ----------
+
+    /** Viele Download-Meldungen kurz hintereinander zu einer Aktualisierung zusammenfassen. */
+    private fun publishSoon() {
+        if (publishPending) return
+        publishPending = true
+        scope.launch {
+            delay(PUBLISH_DELAY_MS)
+            publishPending = false
+            publish()
+        }
+    }
 
     private fun publish() {
         val done = HashSet<String>()
@@ -536,29 +583,36 @@ class OfflineStore(private val app: OraApp) {
     }
 
     private suspend fun save(idx: OfflineIndex) {
-        _index.value = idx
-        withContext(Dispatchers.IO) { writeIndex(idx) }
+        val updated = OfflineSync.assign(idx)
+        _index.value = updated
+        withContext(Dispatchers.IO) { writeIndex(updated) }
         publish()
     }
 
-    private fun readIndex(): OfflineIndex = runCatching {
-        if (indexFile.exists()) app.api.json.decodeFromString(OfflineIndex.serializer(), indexFile.readText()) else OfflineIndex()
-    }.getOrDefault(OfflineIndex())
+    /** AtomicFile zuerst selbst eine Sicherung wiederherstellen lassen. */
+    private fun readIndex(): OfflineIndex? = runCatching {
+        app.api.json.decodeFromString(OfflineIndex.serializer(), indexFile.readFully().decodeToString())
+    }.getOrNull()
 
+    /** Atomar schreiben (mit fsync): Ein Absturz mittendrin laesst den alten Stand stehen. */
     private fun writeIndex(idx: OfflineIndex) {
-        runCatching {
-            val tmp = File(indexFile.parentFile, indexFile.name + ".tmp")
-            tmp.writeText(app.api.json.encodeToString(OfflineIndex.serializer(), idx))
-            if (!tmp.renameTo(indexFile)) {
-                indexFile.delete()
-                tmp.renameTo(indexFile)
+        val bytes = app.api.json.encodeToString(OfflineIndex.serializer(), idx).encodeToByteArray()
+        try {
+            val out = indexFile.startWrite()
+            try {
+                out.write(bytes)
+                indexFile.finishWrite(out)
+            } catch (e: IOException) {
+                indexFile.failWrite(out)
             }
+        } catch (e: IOException) {
+            // Speicher voll o. ae.: der letzte gespeicherte Stand bleibt gueltig
         }
     }
 
     private fun readDownloadStates(): Map<String, Int> {
         val out = HashMap<String, Int>()
-        runCatching {
+        bestEffort {
             manager.downloadIndex.getDownloads().use { c ->
                 while (c.moveToNext()) out[c.download.request.id] = c.download.state
             }
@@ -572,6 +626,7 @@ class OfflineStore(private val app: OraApp) {
 
     companion object {
         private const val KEY_WIFI_ONLY = "wifi_only"
+        private const val PUBLISH_DELAY_MS = 100L
         private const val MAX_FOLDERS = 2_000
         private const val MAX_TRACKS = 20_000
     }

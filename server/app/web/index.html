@@ -69,27 +69,30 @@
       <p class="nav-group" id="nav-lib">Bibliothek</p>
       <ul aria-labelledby="nav-lib">
         <li><a href="#/ordner" data-nav="ordner"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>Ordner</span></a></li>
-        <li><a href="#/alben" data-nav="alben album"><svg aria-hidden="true"><use href="#i-album"/></svg><span>Alben</span></a></li>
-        <li><a href="#/interpreten" data-nav="interpreten interpret" aria-label="Interpreten"><svg aria-hidden="true"><use href="#i-artist"/></svg><span data-short="Künstler">Interpreten</span></a></li>
+        <li class="more-page"><a href="#/alben" data-nav="alben album"><svg aria-hidden="true"><use href="#i-album"/></svg><span>Alben</span></a></li>
+        <li class="more-page"><a href="#/interpreten" data-nav="interpreten interpret" aria-label="Interpreten"><svg aria-hidden="true"><use href="#i-artist"/></svg><span data-short="Künstler">Interpreten</span></a></li>
         <li><a href="#/titel" data-nav="titel"><svg aria-hidden="true"><use href="#i-note"/></svg><span>Titel</span></a></li>
       </ul>
       <p class="nav-group" id="nav-listen">Hören</p>
       <ul aria-labelledby="nav-listen">
-        <li><a href="#/warteschlange" data-nav="warteschlange" aria-label="Warteschlange"><svg aria-hidden="true"><use href="#i-queue"/></svg><span data-short="Liste">Warteschlange</span></a></li>
-        <li class="wide-only"><a href="#/favoriten" data-nav="favoriten"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>Favoriten</span></a></li>
+        <li><a href="#/warteschlange" data-nav="warteschlange" aria-label="Warteschlange im Player"><svg aria-hidden="true"><use href="#i-queue"/></svg><span data-short="Player">Warteschlange</span></a></li>
+        <li class="wide-only more-page"><a href="#/favoriten" data-nav="favoriten"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>Favoriten</span></a></li>
         <li><a href="#/playlists" data-nav="playlists playlist"><svg aria-hidden="true"><use href="#i-playlist"/></svg><span>Playlists</span></a></li>
-        <li><a href="#/downloads" data-nav="downloads"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Downloads</span></a></li>
+        <li class="more-page"><a href="#/downloads" data-nav="downloads"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Downloads</span></a></li>
       </ul>
       <ul class="nav-end">
-        <li><a href="#/verwaltung" data-nav="verwaltung" aria-label="Verwaltung"><svg aria-hidden="true"><use href="#i-settings"/></svg><span data-short="Admin">Verwaltung</span></a></li>
+        <li class="more-page"><a href="#/verwaltung" data-nav="verwaltung" aria-label="Verwaltung"><svg aria-hidden="true"><use href="#i-settings"/></svg><span data-short="Admin">Verwaltung</span></a></li>
       </ul>
+      <button id="nav-more" type="button" aria-haspopup="dialog" aria-controls="dialog">
+        <svg aria-hidden="true"><use href="#i-more"/></svg>Mehr
+      </button>
     </nav>
   </aside>
   <header class="top">
     <form id="search-form" class="search" role="search">
       <label class="sr" for="search">Bibliothek durchsuchen</label>
       <svg class="search-icon" aria-hidden="true"><use href="#i-search"/></svg>
-      <input id="search" type="search" placeholder="Titel, Interpret oder Album suchen" autocomplete="off" spellcheck="false">
+      <input id="search" type="search" aria-keyshortcuts="/" title="Bibliothek durchsuchen (Taste /)" placeholder="Musik durchsuchen" autocomplete="off" spellcheck="false">
     </form>
   </header>
   <main id="view" class="view" tabindex="-1"></main>

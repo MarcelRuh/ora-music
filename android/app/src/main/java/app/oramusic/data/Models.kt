@@ -1,5 +1,6 @@
 package app.oramusic.data
 
+import kotlinx.serialization.Required
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -60,10 +61,36 @@ data class Album(
 )
 
 @Serializable
-data class Items<T>(val items: List<T> = emptyList(), val total: Int? = null)
+data class LibraryStatus(
+    @SerialName("total_tracks") val totalTracks: Int,
+    @SerialName("music_dir_readable") val readable: Boolean,
+    val scanning: Boolean,
+    /** Letzte Änderung der Bibliothek; fehlt bei älteren Servern. */
+    @SerialName("changed_at") val changedAt: String? = null,
+) {
+    // Ein leeres Verzeichnis kann auch ein vorübergehend fehlendes Netzlaufwerk sein.
+    val allowsOfflineRemoval: Boolean get() = readable && !scanning && totalTracks > 0
+}
+
+/** Ergebnis von "Bibliothek neu einlesen". */
+@Serializable
+data class RescanResult(val added: Int = 0, val updated: Int = 0, val removed: Int = 0) {
+    fun summary(): String {
+        val parts = listOfNotNull(
+            "$added neu".takeIf { added > 0 },
+            "$updated geändert".takeIf { updated > 0 },
+            "$removed entfernt".takeIf { removed > 0 },
+        )
+        return if (parts.isEmpty()) "Keine Änderungen in der Bibliothek." else "Bibliothek aktualisiert: ${parts.joinToString(", ")}."
+    }
+}
+
+// Fehlende Felder dürfen beim Offline-Abgleich nicht als leere Listen gelten.
+@Serializable
+data class Items<T>(@Required val items: List<T> = emptyList(), val total: Int? = null)
 
 @Serializable
-data class AlbumDetail(val album: Album, val tracks: List<Track> = emptyList())
+data class AlbumDetail(val album: Album, @Required val tracks: List<Track> = emptyList())
 
 /** Ordner der lokalen Bibliothek (abgeleitet aus den Dateipfaden relativ zum Musikordner). */
 @Serializable
@@ -79,8 +106,8 @@ data class FolderDetail(
     val path: String = "",
     val name: String = "",
     val parent: String? = null,
-    val folders: List<Folder> = emptyList(),
-    val tracks: List<Track> = emptyList(),
+    @Required val folders: List<Folder> = emptyList(),
+    @Required val tracks: List<Track> = emptyList(),
 )
 
 @Serializable
@@ -107,6 +134,7 @@ data class PlayerState(
     @SerialName("duration_ms") val durationMs: Long? = null,
     val volume: Int? = null,
     val queue: List<String> = emptyList(),
+    @SerialName("queue_version") val queueVersion: String? = null,
     val index: Int? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
     val shuffle: Boolean = false,
@@ -123,6 +151,7 @@ data class PlayRequest(
     @SerialName("position_ms") val positionMs: Long = 0,
     /** true = Reihenfolge exakt uebernehmen, auch wenn Zufall aktiv ist. */
     @SerialName("keep_order") val keepOrder: Boolean = false,
+    @SerialName("allow_missing") val allowMissing: Boolean = true,
 )
 
 /** Zufall/Wiederholen des Server-Players; null-Felder werden nicht gesendet. */
@@ -139,7 +168,9 @@ data class Playlist(
 )
 
 @Serializable
-data class PlaylistDetail(val playlist: Playlist, val tracks: List<Track> = emptyList())
+data class PlaylistDetail(val playlist: Playlist, @Required val tracks: List<Track> = emptyList()) {
+    fun positionAt(index: Int): Int = tracks[index].position ?: index
+}
 
 @Serializable
 data class PlaylistCreate(val name: String, @SerialName("track_ids") val trackIds: List<String> = emptyList())

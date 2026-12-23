@@ -1,5 +1,5 @@
 FROM python:3.12.12-slim-bookworm
-LABEL org.opencontainers.image.title="ora-music" org.opencontainers.image.version="1.3.0"
+LABEL org.opencontainers.image.title="ora-music" org.opencontainers.image.version="1.4.0"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends mpv libasound2 alsa-utils ffmpeg \
     && rm -rf /var/lib/apt/lists/* \

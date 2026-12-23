@@ -6,9 +6,11 @@ import subprocess
 import tempfile
 import threading
 import time
+from itertools import islice
 from pathlib import Path
+from uuid import uuid4
 
-from .core import Problem, now
+from .core import Problem, missing, now
 
 
 def unavailable(detail):
@@ -113,6 +115,16 @@ class Player:
         self.thread = threading.Thread(target=self.monitor, daemon=True)
         self.thread.start()
 
+    @property
+    def queue(self):
+        return self._queue
+
+    @queue.setter
+    def queue(self, ids):
+        # Die Liste wird immer ersetzt. Auch nach einem Neustart alte Clientstände erkennen.
+        self._queue = tuple(ids)
+        self.queue_version = uuid4().hex
+
     def reason(self):
         if os.getenv("ORA_SERVER_SPEAKER", "auto") == "off":
             return "Server-Lautsprecher sind deaktiviert."
@@ -173,14 +185,31 @@ class Player:
         self.shuffle = value
         self.save()
 
+    def load_available(self, start, step=1, position=0, paused=False):
+        """Höchstens eine Runde, ohne Platzhalter oder doppelte Titel aus der Liste zu entfernen."""
+        size = len(self.queue)
+        count = size if self.repeat == "all" else (size - start if step > 0 else start + 1)
+        positions = ((start + i * step) % size for i in range(count))
+        # Der Normalfall braucht nur load(). Lücken in großen Listen gesammelt überspringen.
+        seen = set()
+        while batch := list(islice(positions, 500 if seen else 1)):
+            paths = self.library.queue_paths(self.queue[i] for i in batch) if seen else None
+            for index in batch:
+                tid = self.queue[index]
+                if tid in seen or (paths is not None and tid not in paths):
+                    continue
+                seen.add(tid)
+                try:
+                    self.load(index, position if index == start else 0, paused)
+                    return True
+                except Problem as exc:
+                    if exc.status != 404:
+                        raise
+        return False
+
     def advance(self, auto=False):
-        if auto and self.repeat == "one":
-            self.load(self.index)
-        elif self.index + 1 < len(self.queue):
-            self.load(self.index + 1)
-        elif self.repeat == "all" and self.queue:
-            self.load(0)
-        else:
+        start = self.index if auto and self.repeat == "one" else self.index + 1
+        if not self.load_available(start):
             if self.mpv.alive():
                 self.mpv.command("stop")
             self.reset()
@@ -189,7 +218,8 @@ class Player:
         if self.track is None:
             return
         if not self.mpv.alive():
-            self.load(self.index, self.position, self.state == "paused")
+            if not self.load_available(self.index, position=self.position, paused=self.state == "paused"):
+                self.reset()
         elif self.mpv.prop("idle-active"):
             self.advance(auto=True)
         else:
@@ -210,12 +240,15 @@ class Player:
                     self.mpv.shutdown()
                     self.reset()
 
-    def snapshot(self):
+    def snapshot(self, known_queue=None):
         reason = self.reason()
-        return dict(available=reason is None, reason=reason, state=self.state, track=self.track,
-                    position_ms=self.position, duration_ms=self.duration, volume=self.volume,
-                    queue=list(self.queue), index=self.index, shuffle=self.shuffle, repeat=self.repeat,
-                    updated_at=now())
+        state = dict(available=reason is None, reason=reason, state=self.state, track=self.track,
+                     position_ms=self.position, duration_ms=self.duration, volume=self.volume,
+                     queue_version=self.queue_version, index=self.index, shuffle=self.shuffle,
+                     repeat=self.repeat, updated_at=now())
+        if known_queue != self.queue_version:
+            state["queue"] = list(self.queue)
+        return state
 
     def change_volume(self, value):
         if self.mpv.alive():
@@ -242,15 +275,16 @@ class Player:
                     index = body["start_index"]
                     if not 0 <= index < len(ids):
                         raise Problem(422, "INVALID_QUEUE", "Wähle einen gültigen Starttitel.")
-                    for tid in set(ids):
-                        self.library.path(tid)
+                    if not body.get("allow_missing"):
+                        self.library.validate_queue(ids)
                     previous = self.queue, self.order
                     if self.shuffle and not body.get("keep_order"):
                         (self.queue, self.order), index = self.shuffled(ids, index), 0
                     else:
                         self.queue, self.order = ids, None
                     try:
-                        self.load(index, body["position_ms"])
+                        if not self.load_available(index, position=body["position_ms"]):
+                            raise missing()
                     except Exception:
                         self.queue, self.order = previous
                         raise
@@ -260,14 +294,14 @@ class Player:
                     self.mpv.command("stop")
                     self.reset()
                 elif action in ("toggle", "resume") and self.track is None and self.queue:
-                    self.load(self.index)
+                    if not self.load_available(self.index):
+                        raise missing()
                 elif action == "next" and self.queue:
                     self.advance()
                 elif action == "previous" and self.queue:
-                    if self.position > 3000 or (self.index == 0 and self.repeat != "all"):
-                        self.load(self.index)
-                    else:
-                        self.load((self.index - 1) % len(self.queue))
+                    restart = self.position > 3000 or (self.index == 0 and self.repeat != "all")
+                    if not self.load_available(self.index if restart else self.index - 1, step=-1):
+                        raise missing()
                 elif self.track and action == "seek":
                     self.mpv.command("seek", body["position_ms"] / 1000, "absolute+exact")
                     self.position = body["position_ms"]
@@ -280,7 +314,7 @@ class Player:
                 self.reset()
                 if action:
                     raise unavailable("Prüfe das ALSA-Gerät, die Zugriffsrechte und die Audiodatei.") from None
-            return self.snapshot()
+            return self.snapshot(body.get("known_queue"))
 
     def close(self):
         self.done.set()

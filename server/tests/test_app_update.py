@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -68,6 +69,24 @@ def test_new_release_is_picked_up(app_client, apk_dir, token):
     release(apk_dir, newer, version_code=4, version_name="1.3.0")
     info = app_client.get("/api/app/latest", headers=token).json()
     assert info["version_code"] == 4 and info["sha256"] == hashlib.sha256(newer).hexdigest()
+
+
+def test_empty_apk_is_not_offered(app_client, apk_dir, token):
+    release(apk_dir, data=b"")
+    assert app_client.get("/api/app/latest", headers=token).status_code == 404
+
+
+def test_replaced_apk_same_size_and_mtime_is_checked(app_client, apk_dir, token):
+    release(apk_dir)
+    assert app_client.get("/api/app/latest", headers=token).status_code == 200
+    apk = apk_dir / "ora-music.apk"
+    previous = apk.stat()
+    replacement = apk.with_suffix(".tmp")
+    replacement.write_bytes(APK[:-1] + b"!")
+    os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    replacement.replace(apk)
+    assert app_client.get("/api/app/latest", headers=token).status_code == 404
+    assert app_client.get("/api/app/apk", headers=token).status_code == 404
 
 
 def test_checksum_mismatch_is_not_offered(app_client, apk_dir, token):

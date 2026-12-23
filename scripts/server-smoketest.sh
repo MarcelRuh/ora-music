@@ -2,6 +2,7 @@
 set -eu
 : "${ORA_ADMIN_PASSWORD:?Setze das Testpasswort als Umgebungsvariable ORA_ADMIN_PASSWORD.}"
 exec python3 - <<'PY'
+import hashlib
 import json
 import os
 import sys
@@ -42,11 +43,27 @@ _, data = call("POST", "/api/auth/login", 200, dict(username=os.getenv("ORA_ADMI
                                                     device_name="Server-Smoke-Test"))
 token = json.loads(data)["token"]
 try:
+    if expected := os.getenv("ORA_EXPECT_APK_SHA256"):
+        call("GET", "/api/app/apk", 401, auth=False)
+        _, data = call("GET", "/api/app/latest", 200)
+        release = json.loads(data)
+        _, apk = call("GET", "/api/app/apk", 200)
+        if (len(apk) != release["size"] or release["sha256"] != expected
+                or hashlib.sha256(apk).hexdigest() != expected):
+            sys.exit("FEHLER: APK, Metadaten und erwartete Prüfsumme stimmen nicht überein.")
+        print(f"OK APK {release['version_name']} (Code {release['version_code']}), {len(apk)} Bytes")
     call("POST", "/api/library/rescan", 200)
     _, data = call("GET", "/api/tracks?limit=1", 200)
     tracks = json.loads(data)["items"]
     if not tracks:
         sys.exit("FEHLER: Lege eine MP3- oder FLAC-Testdatei im Musikordner ab.")
+    tid = tracks[0]["id"]
+    _, data = call("GET", "/api/tracks/ids", 200)
+    if tid not in json.loads(data)["track_ids"]:
+        sys.exit("FEHLER: Der erste Titel fehlt in der Liste aller IDs.")
+    _, data = call("POST", "/api/tracks/resolve", 200, dict(track_ids=[tid, tid]))
+    if [t["id"] for t in json.loads(data)["items"]] != [tid, tid]:
+        sys.exit("FEHLER: Doppelte Titel in der Warteschlange gehen verloren.")
     path = tracks[0]["stream_url"]
     call("GET", path, 401, auth=False)
     hdr, _ = call("HEAD", path, 200)

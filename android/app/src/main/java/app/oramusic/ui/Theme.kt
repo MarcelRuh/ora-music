@@ -29,9 +29,9 @@ object Ora {
     val Gradient3 = Brush.horizontalGradient(listOf(Pink, Purple, Blue))
 }
 
-private val OraColors = darkColorScheme(
+internal val OraColors = darkColorScheme(
     primary = Ora.Pink,
-    onPrimary = Color.White,
+    onPrimary = Ora.Bg,
     primaryContainer = Color(0xFF3A0B26),
     onPrimaryContainer = Color(0xFFFFD9E6),
     secondary = Ora.Purple,
@@ -53,7 +53,7 @@ private val OraColors = darkColorScheme(
     outline = Color(0x598338EC),
     outlineVariant = Ora.Border,
     error = Ora.Error,
-    onError = Color.White,
+    onError = Ora.Bg,
 )
 
 private val OraShapes = Shapes(

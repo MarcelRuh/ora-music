@@ -4,7 +4,7 @@ Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver – im **Ora-Design**. Die 
 
 | Teil | Ort |
 |---|---|
-| Server (FastAPI, SQLite, mpv) | `server/`, fertiges Image `ghcr.io/marcelruh/ora-music` (amd64/arm64, wöchentlich neu gebaut für ein aktuelles yt-dlp) oder lokal gebaut `ora-music-server:1.3.0` |
+| Server (FastAPI, SQLite, mpv) | `server/`, fertiges Image `ghcr.io/marcelruh/ora-music` (amd64/arm64, wöchentlich neu gebaut für ein aktuelles yt-dlp) oder lokal gebaut `ora-music-server:1.4.0` |
 | Android-App (Kotlin, Compose, Media3) | `android/`, signierte Release-APK `android/app/build/outputs/apk/release/app-release.apk` (Paket `app.oramusic`); die aktuelle APK steckt auch im Server-Image (Updates in der App, Download in der Verwaltung) |
 | Compose / ZimaOS | `compose.yaml`, `compose.audio.yaml`, `zimaos/ora-music.compose.yaml`, `.env.example` |
 | Logo / Icons | `branding/ora-music-logo.png`, Icons erzeugt mit `branding/make_icons.py` |
@@ -18,7 +18,7 @@ Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver – im **Ora-Design**. Die 
 cp .env.example .env            # Pfade, ORA_ADMIN_PASSWORD, ORA_TRUSTED_PROXIES anpassen
 sudo install -d -o 1000 -g 1000 /DATA/AppData/ora-music   # Datenordner = ORA_DATA_HOST_DIR
 sudo install -d -o 1000 -g 1000 /DATA/Media/Music             # Musikordner = ORA_MUSIC_HOST_DIR, für Downloads beschreibbar
-sudo docker build -t ora-music-server:1.3.0 ./server
+sudo docker build -t ora-music-server:1.4.0 ./server
 sudo docker compose up -d
 sudo docker compose ps          # Status "healthy"
 ```
@@ -29,11 +29,11 @@ Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITU
 
 ## 2. Anmeldung
 
-1. `ORA-Music-1.3.0.apk` auf das Handy kopieren und installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
-2. App öffnen und die **Server-Adresse** eintragen. Im Heimnetz `http://<LAN-IP>:8780`, unterwegs `https://<deine-domain>`.
+1. `ORA-Music-1.4.0.apk` auf das Handy kopieren und installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
+2. App öffnen und die **Server-Adresse** eintragen. Im vertrauenswürdigen Heimnetz direkt über `http://<LAN-IP>:8780`, bei öffentlichen Adressen und Proxys ab 1.4.0 ausschließlich über `https://<deine-domain>`. Ab Android 17 bei einem lokalen Server den Zugriff auf das Heimnetz erlauben.
 3. **Benutzername** und **Passwort** aus `.env` eingeben (`ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD`). Das Token wird verschlüsselt im Android-Keystore gespeichert.
 4. Android Auto nutzt dieselbe Anmeldung. Ohne Anmeldung zeigt das Auto nur den Hinweis „Bitte zuerst ORA Music auf dem Handy anmelden“.
-5. **Offline:** Favoriten, Playlists, Alben und Ordner lassen sich mit „Herunterladen“ aufs Handy laden. Sie spielen dann ohne Netz und ohne mobile Daten – in der App, auf dem Sperrbildschirm und in Android Auto. Standardmäßig wird nur im WLAN geladen.
+5. **Offline:** Favoriten, Playlists, Alben und Ordner lassen sich mit „Herunterladen“ aufs Handy laden. Sie spielen dann ohne Netz und ohne mobile Daten – in der App, auf dem Sperrbildschirm und in Android Auto. Standardmäßig wird nur im WLAN geladen. Solange die Serverbibliothek leer oder nicht lesbar ist oder gerade neu eingelesen wird, behält die App beim automatischen Abgleich die bisherigen Downloads. Fehlen einzelne Titel im Katalog, findest du die lokalen Kopien unter „Ohne Liste“. Dort kannst du sie erneut prüfen und von Hand entfernen.
 6. **Updates:** Hat der Server eine neuere App, erscheint in der App „Update verfügbar“; ein Tipp lädt und installiert sie. Von Hand: ⋮ → „Nach Updates suchen“.
 7. **Wiedergabe-Einstellungen** (⋮ → „Wiedergabe“): *Lautstärke angleichen* (Standard an, alle Titel etwa gleich laut) und *Datensparmodus* – *Mobil* (Standard: über mobile Daten als MP3 mit 96/128/192 kbit/s, im WLAN Originalqualität), *Immer* oder *Aus*. Heruntergeladene Titel spielen immer in voller Qualität.
 
@@ -42,14 +42,14 @@ Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITU
 1. Einen Ordner mit MP3-Dateien (z. B. `Remix1/`) in den Musikordner legen – neue, geänderte und gelöschte Songs werden nach wenigen Sekunden automatisch erkannt (Live-Erkennung), die offene Ansicht lädt sich selbst nach. `ORA_SCAN_INTERVAL` ist nur noch der Rückfall, z. B. für Netzwerk-Freigaben.
 2. Im Tab *Ordner* den Ordner öffnen, einen Titel antippen und als Ziel **„Dieses Gerät“** wählen: Die Wiedergabe läuft auf dem Handy, Vorspulen geht per Seek-Leiste.
 3. Als Ziel **„Server-Lautsprecher“** wählen: Der Server spielt, auch wenn die App geschlossen ist. Ohne freigegebene Soundkarte erscheint „nicht verfügbar“.
-4. Server-Schnelltest ohne Handy: `ORA_ADMIN_PASSWORD=… BASE_URL=http://127.0.0.1:8780 sh scripts/server-smoketest.sh`
+4. Server-Schnelltest ohne Handy: `ORA_ADMIN_PASSWORD=… BASE_URL=http://127.0.0.1:8780 sh scripts/server-smoketest.sh`. Optional prüft `ORA_EXPECT_APK_SHA256` zusätzlich den Zugriffsschutz, die Größe und den SHA-256-Wert der ausgelieferten APK.
 
 ## 4. Web-Oberfläche (Web-Player und Verwaltung)
 
 Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und mit `ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD` anmelden.
 
 - **Ordner (Startseite):** Die Musik so, wie sie auf der Platte liegt – Pfadleiste, Unterordner als Kacheln, Titel darunter. „Ordner abspielen“ spielt alle Titel des Ordners der Reihe nach; Titel ohne Tags erscheinen mit ihrem Dateinamen.
-- **Web-Player:** zusätzlich Alben, Interpreten, Titel, Suche und Warteschlange. Abspielen wahlweise **im Browser** oder auf den **Server-Lautsprechern** (Umschalter unten rechts). Leertaste = Play/Pause, Wiedergabe wird nach dem Neuladen fortgesetzt.
+- Im **Web-Player** kannst du ganze Ordner, Alben oder die gesamte Bibliothek abspielen und mischen. Die Taste `/` öffnet die Suche, die Leertaste pausiert und startet. Die Warteschlange lässt sich über „…“ umsortieren. Der Browser merkt sich die Position. In der Verwaltung kannst du die Streamingqualität für diesen Browser auf 96, 128 oder 192 kbit/s begrenzen. Unten rechts wechselst du zwischen Browser und Server-Lautsprechern.
 - **Favoriten, Playlists, Zufall/Wiederholen:** Herz bei jedem Titel, eigene Playlists (anlegen, umbenennen, sortieren), Zufall und Wiederholen (aus/alle/Titel) – im Web-Player, in der App und in Android Auto, gespeichert auf dem Server.
 - **Downloads:** YouTube-Videos und ganze Playlists als Audio direkt in einen Ordner laden (z. B. `Remix1/YouTube`), Playlists auf Wunsch in einem eigenen Unterordner. Formate: *Original* (beste Qualität, Opus/M4A ohne Umwandlung), *M4A* oder *MP3*. Titel, Interpret, Album, Tracknummer und Cover werden eingetragen, die Bibliothek wird danach automatisch neu eingelesen. Dafür muss der Musikordner beschreibbar sein (Anleitung, Abschnitt 9). **Lade nur Inhalte herunter, die du herunterladen darfst** (eigene Uploads, gemeinfreie oder passend lizenzierte Musik).
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, **Lautstärke-Ausgleich** (Stand der Messung, Schalter für Server-Lautsprecher und diesen Browser), **iPhone & Subsonic** (Zugang ein/aus, Adresse und eigenes Passwort), Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden, **Android-App** (Version auf dem Server und „APK herunterladen“ für die Erstinstallation).
@@ -65,6 +65,20 @@ Eine eigene iPhone-App gibt es nicht. Der Server spricht aber das verbreitete **
 3. Ordner, Alben, Favoriten und Playlists sind dieselben wie in App und Web-Player; CarPlay zeigt die Bibliothek im Auto. Datensparen stellt man in Amperfy über die Streaming-Bitrate ein, der Server wandelt dann in MP3 um.
 
 Details: Anleitung, Abschnitt 10.
+
+## Tests für Server und Web-Player
+
+Im Verzeichnis `server/` in einer eigenen Python-Umgebung ausführen. Für die Audiodateien wird FFmpeg benötigt. Die Browser-Tests starten einen lokalen Testserver mit einer temporären Musikbibliothek.
+
+```bash
+python -m pip install -r requirements-dev.txt
+# Optional für die Browser-Tests
+python -m pip install -r requirements-webtest.txt
+python -m playwright install --only-shell chromium
+python -m pytest -q
+```
+
+Ohne das Python-Paket Playwright überspringt pytest die Browser-Tests. Der GitHub-Workflow führt vor jedem Docker-Build die Server- und Chromium-Tests aus. Bei einem Fehler bleibt das zuletzt veröffentlichte Image erhalten.
 
 ## Sicherheit
 

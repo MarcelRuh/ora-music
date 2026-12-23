@@ -15,14 +15,17 @@ from .loudness import gain_db, replaygain
 MIME = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4",
         "ogg": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav"}
 COVER_NAMES = ("cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png")
-TRACKS = """SELECT t.*, a.artwork AS album_art,
+# Gleiche Coverwahl wie in der Albenansicht, auch beim Abruf einzelner Titel.
+ALBUM_COVER = "(SELECT MAX(c.artwork) FROM tracks c WHERE c.album_id=t.album_id AND c.artwork IS NOT NULL)"
+TRACKS = f"""SELECT t.*, {ALBUM_COVER} AS album_art,
              EXISTS(SELECT 1 FROM favorites f WHERE f.track_id=t.id) AS favorite,
              l.lufs AS loudness_lufs, l.peak AS loudness_peak
-             FROM tracks t JOIN albums a ON a.id=t.album_id
+             FROM tracks t
              LEFT JOIN loudness l ON l.id=t.id AND l.stamp=t.stamp"""
 ARTISTS = """SELECT artist AS name, COUNT(DISTINCT album_id) AS album_count,
              COUNT(*) AS track_count FROM tracks GROUP BY artist"""
-ORDER = " ORDER BY fold(t.artist), fold(t.album), t.disc_no, t.track_no, fold(t.title), t.id"
+TRACK_SORT = "fold(t.artist), fold(t.album), t.disc_no, t.track_no, fold(t.title), t.id"
+ORDER = " ORDER BY " + TRACK_SORT
 
 
 def number(value):
@@ -188,12 +191,14 @@ class Library:
             raise Problem(422, "INVALID_PATH", "Ungültiger Ordnerpfad.")
         prefix = path + "/" if path else ""
         n = len(prefix)
-        tracks = self.items(TRACKS + " WHERE substr(t.path,1,?)=? AND instr(substr(t.path,?),'/')=0"
-                            " ORDER BY fold(t.path), t.id", (n, prefix, n + 1))
+        # Im binären Pfadindex folgt "0" unmittelbar auf "/". Auch % und _ sind hier wörtlich.
+        scope = "t.path>=? AND t.path<? AND " if prefix else ""
+        args = (prefix, path + "0", n + 1) if prefix else (1,)
+        where = " WHERE " + scope + "instr(substr(t.path,?),'/')"
+        tracks = self.items(TRACKS + where + "=0 ORDER BY fold(t.path), t.id", args)
         with self.store.db() as db:
-            rows = db.execute("SELECT t.path, t.album_id, a.artwork FROM tracks t JOIN albums a ON a.id=t.album_id"
-                              " WHERE substr(t.path,1,?)=? AND instr(substr(t.path,?),'/')>0"
-                              " ORDER BY t.path", (n, prefix, n + 1)).fetchall()
+            rows = db.execute(f"SELECT t.path, t.album_id, {ALBUM_COVER} FROM tracks t"
+                              + where + ">0 ORDER BY t.path", args).fetchall()
         folders = {}
         for rel, album_id, artwork in rows:
             name = rel[n:].split("/", 1)[0]
@@ -207,6 +212,16 @@ class Library:
                 "folders": sorted(folders.values(), key=lambda f: (f["name"].casefold(), f["name"])),
                 "tracks": tracks}
 
+    def resolve(self, track_ids):
+        """Fehlende Titel auslassen, Positionen und Mehrfachnennungen erhalten."""
+        ids = tuple(dict.fromkeys(track_ids))
+        if not ids:
+            return []
+        marks = ",".join("?" for _ in ids)
+        rows = self.items(TRACKS + f" WHERE t.id IN ({marks})", ids)
+        found = {row["id"]: row for row in rows}
+        return [found[tid] for tid in track_ids if tid in found]
+
     def track(self, tid):
         rows = self.items(TRACKS + " WHERE t.id=?", (tid,))
         if not rows:
@@ -218,7 +233,28 @@ class Library:
             row = db.execute("SELECT path FROM tracks WHERE id=?", (tid,)).fetchone()
         if not row:
             raise missing()
-        path = self.store.music / row[0]
+        return self.checked_path(row[0])
+
+    def queue_paths(self, track_ids):
+        """Gespeicherte relative Pfade, noch ohne Dateiprüfung."""
+        ids = tuple(dict.fromkeys(track_ids))
+        paths = {}
+        with self.store.db() as db:
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                marks = ",".join("?" for _ in batch)
+                paths.update(db.execute(f"SELECT id, path FROM tracks WHERE id IN ({marks})", batch))
+        return paths
+
+    def validate_queue(self, track_ids):
+        paths = self.queue_paths(track_ids)
+        if len(paths) != len(set(track_ids)):
+            raise missing()
+        for relative in paths.values():
+            self.checked_path(relative)
+
+    def checked_path(self, relative):
+        path = self.store.music / relative
         if path.resolve() != path or not path.is_relative_to(self.store.music) or not path.is_file():
             raise missing()
         return path

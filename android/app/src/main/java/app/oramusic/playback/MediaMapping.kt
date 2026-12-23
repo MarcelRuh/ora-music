@@ -62,6 +62,79 @@ object QueueLogic {
 
     /** Streaming-Pfad eines Titels (Fallback, falls stream_url fehlt). */
     fun streamPath(t: Track): String = t.streamUrl ?: "/api/tracks/${t.id}/stream"
+
+    /** Ausschnitt der Warteschlange fuer "Wiedergabe fortsetzen": bis zu 50 Titel davor, zusammen hoechstens [max]. */
+    fun resumeWindow(count: Int, current: Int, max: Int): IntRange {
+        if (count <= 0 || max <= 0) return IntRange.EMPTY
+        val from = (current.coerceIn(0, count - 1) - 50).coerceAtLeast(0)
+        return from until minOf(count, from + max)
+    }
+
+    /** Suche in heruntergeladenen Titeln – findet dasselbe wie der Server (Titel, Interpret, Album). */
+    fun matches(t: Track, query: String): Boolean {
+        val q = query.trim()
+        return q.isNotEmpty() && listOf(t.title, t.artist, t.album).any { it?.contains(q, ignoreCase = true) == true }
+    }
+
+    /**
+     * Suchbegriffe einer Sprachsuche, der Reihe nach zu versuchen: erst der ganze Satz, dann die
+     * von Google erkannten Teile (der Server sucht "Titel von Interpret" nicht zerlegt).
+     */
+    fun searchTerms(query: String, title: String?, album: String?, artist: String?): List<String> =
+        listOf(query, title, album, artist)
+            .mapNotNull { it?.trim()?.take(MAX_QUERY)?.takeIf(String::isNotEmpty) }
+            .distinctBy { it.lowercase() }
+
+    /** Treffer des genannten Interpreten zuerst; ohne Interpret bleibt die Reihenfolge. */
+    fun preferArtist(tracks: List<Track>, artist: String?): List<Track> {
+        val a = artist?.trim().orEmpty()
+        if (a.isEmpty()) return tracks
+        return tracks.sortedByDescending { it.artist?.contains(a, ignoreCase = true) == true }
+    }
+
+    private const val MAX_QUERY = 200
+}
+
+/**
+ * Die zuletzt gezeigten Titellisten. Android Auto meldet beim Antippen nur die Titel-ID; hier
+ * findet sich die Liste dazu (neueste zuerst), auch wenn dazwischen andere geoeffnet wurden.
+ */
+class BrowsedLists(private val max: Int = 8) {
+    private val lists = LinkedHashMap<String, List<Track>>()
+
+    /** [append]: weitere Seite derselben Liste. Leere Listen verdraengen nichts. */
+    @Synchronized
+    fun remember(key: String, tracks: List<Track>, append: Boolean = false) {
+        if (tracks.isEmpty()) return
+        val old = lists.remove(key)
+        lists[key] = if (append && old != null) (old + tracks).distinctBy { it.id } else tracks
+        while (lists.size > max) lists.remove(lists.keys.first())
+    }
+
+    @Synchronized
+    fun find(trackId: String): List<Track>? = lists.values.lastOrNull { l -> l.any { it.id == trackId } }
+}
+
+/**
+ * Das letzte Suchergebnis. Android Auto meldet erst die Suche an und holt die Treffer danach seitenweise ab,
+ * ohne Zwischenspeicher liefe dieselbe Suche jedes Mal neu über den Server.
+ */
+class LastSearch(private val maxAgeMs: Long = 60_000L, private val now: () -> Long) {
+    private var key: Pair<String, String>? = null
+    private var at = 0L
+    private var tracks: List<Track> = emptyList()
+
+    @Synchronized
+    fun put(base: String, query: String, result: List<Track>) {
+        key = base to query
+        at = now()
+        tracks = result
+    }
+
+    /** null: nichts Passendes oder zu alt. */
+    @Synchronized
+    fun get(base: String, query: String): List<Track>? =
+        tracks.takeIf { key == base to query && now() - at in 0..maxAgeMs }
 }
 
 fun Track.toMediaItem(base: String): MediaItem {

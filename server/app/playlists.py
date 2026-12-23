@@ -145,6 +145,27 @@ class Playlists:
             self._store_entries(db, pid, self._entries(db, pid) + ids)
             return self._summary(db, pid)
 
+    def update_visible(self, pid, name, remove, add):
+        """Eine Änderung auf Basis der für den Client sichtbaren Titel atomar übernehmen."""
+        with self.lock, self.store.db() as db:
+            # Auch ein paralleler Bibliotheksscan darf die sichtbaren Positionen nicht verschieben.
+            db.execute("BEGIN IMMEDIATE")
+            self._require(db, pid)
+            if name and name.strip():
+                db.execute("UPDATE playlists SET name=?, updated_at=? WHERE id=?", (clean_name(name), now(), pid))
+            if not (remove or add):
+                return
+            entries = self._entries(db, pid)
+            if remove:
+                visible = [r[0] for r in db.execute(
+                    "SELECT e.position FROM playlist_tracks e JOIN tracks t ON t.id=e.track_id "
+                    "WHERE e.playlist_id=? ORDER BY e.position", (pid,))]
+                if any(i < 0 or i >= len(visible) for i in remove):
+                    raise Problem(404, "INVALID_POSITION", "Diese Position gibt es in der Playlist nicht.")
+                positions = {visible[i] for i in remove}
+                entries = [tid for i, tid in enumerate(entries) if i not in positions]
+            self._store_entries(db, pid, entries + self._known(db, add))
+
     def remove(self, pid, position):
         with self.lock, self.store.db() as db:
             self._require(db, pid)

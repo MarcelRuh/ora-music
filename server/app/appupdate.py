@@ -28,7 +28,7 @@ class AppRelease:
     def __init__(self, folder=None):
         self.folder = Path(folder) if folder else apk_dir()
         self.lock = Lock()
-        self.cache = None  # (Schlüssel aus Größe/Zeitstempel, Ergebnis)
+        self.cache = None  # (Dateiidentitäten und Änderungsstände, Ergebnis)
         self.warned = None
 
     @property
@@ -55,7 +55,10 @@ class AppRelease:
             meta_stat = meta_path.stat()
         except OSError:
             return None
-        key = (apk.st_size, apk.st_mtime_ns, meta_stat.st_size, meta_stat.st_mtime_ns)
+        if not apk.st_size:
+            return None
+        # Beim atomaren Austausch können Größe und Änderungsdatum unverändert bleiben.
+        key = tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in (apk, meta_stat))
         with self.lock:
             if self.cache and self.cache[0] == key:
                 return self.cache[1]

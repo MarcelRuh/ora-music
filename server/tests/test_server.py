@@ -1,6 +1,7 @@
 import base64
 import os
 import sqlite3
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -69,12 +70,59 @@ def test_cover(client, env, auth, embedded):
         (file.parent / "folder.png").write_bytes(png)
     client.post("/api/library/rescan", headers=auth)
     url = client.get("/api/albums", headers=auth).json()["items"][0]["cover_url"]
+    audio_file(file.parent / "02 Zweites.flac")
+    client.post("/api/library/rescan", headers=auth)
+    tracks = client.get("/api/folders", params={"path": "Album"}, headers=auth).json()["tracks"]
+    assert [t["cover_url"] for t in tracks] == [url, url]
     plain = url.split("?")[0]
     assert client.get(plain).status_code == client.get(plain + "?sig=wrong").status_code == 401
     assert client.get(plain, headers=auth).content == png
     result = client.get(url)
     assert result.content == png and result.headers["cache-control"] == "private, max-age=86400"
     assert (env[1] / "cover.key").stat().st_mode & 0o777 == 0o600
+
+
+def test_resolve_tracks(client, env, auth):
+    audio_file(env[0] / "a.flac")
+    audio_file(env[0] / "b.flac")
+    client.post("/api/library/rescan", headers=auth)
+    a, b = client.get("/api/tracks", headers=auth).json()["items"]
+    assert client.get("/api/tracks/ids").status_code == 401
+    assert client.get("/api/tracks/ids", headers=auth).json() == {"track_ids": [a["id"], b["id"]]}
+    path = "/api/tracks/resolve"
+    assert client.post(path, json={"track_ids": [a["id"]]}).status_code == 401
+
+    def request(ids):
+        return client.post(path, json={"track_ids": ids}, headers=auth)
+
+    assert request([b["id"], "t_" + "0"*64, a["id"], b["id"]]).json() == {"items": [b, a, b]}
+    assert request([a["id"]]*500).json()["items"] == [a]*500
+    for invalid in ([], ["t_1234"], [a["id"] + "x"], [a["id"]]*501):
+        assert request(invalid).status_code == 422
+
+
+def test_search_words_and_ranking(client, env, auth):
+    audio_file(env[0] / "a.flac", {"artist": "Beyoncé", "album": "Été", "title": "Straße"})
+    audio_file(env[0] / "b.flac", {"artist": "A", "title": "Auf der Straße"})
+    audio_file(env[0] / "c.flac", {"artist": "A", "title": "Straßenfest"})
+    client.post("/api/library/rescan", headers=auth)
+
+    def titles(query):
+        found = client.get("/api/search", params={"q": query}, headers=auth).json()
+        return [t["title"] for t in found["tracks"]]
+
+    assert titles("STRASSE") == ["Straße", "Straßenfest", "Auf der Straße"]
+    assert titles("ete  stra beyonce") == ["Straße"]
+    assert titles("%_") == []
+
+
+def test_folder_index_keeps_prefix_literal(client, env, auth):
+    for name in ("Ä%_", "Ä%_0", "ä%_", "Äxy", "Ä%_/Unterordner"):
+        audio_file(env[0] / name / "Lied.flac")
+    client.post("/api/library/rescan", headers=auth)
+    folder = client.get("/api/folders", headers=auth, params={"path": "Ä%_"}).json()
+    assert len(folder["tracks"]) == 1
+    assert [(d["path"], d["track_count"]) for d in folder["folders"]] == [("Ä%_/Unterordner", 1)]
 
 
 def test_stream(client, env, auth):
@@ -103,7 +151,7 @@ def test_logout_and_restart(env, monkeypatch):
         h = {"Authorization":"Bearer "+token}
         t = c.get("/api/tracks", headers=h).json()
         assert c.put("/api/settings", json=dict(server_volume=34, scan_interval=12), headers=h).status_code == 200
-    with sqlite3.connect(env[1] / "ora-music.db") as db:
+    with closing(sqlite3.connect(env[1] / "ora-music.db")) as db:
         assert token != db.execute("SELECT hash FROM tokens").fetchone()[0]
         assert env[2].encode() != db.execute("SELECT hash FROM users").fetchone()[0]
     monkeypatch.delenv("ORA_ADMIN_PASSWORD")

@@ -4,7 +4,7 @@ import os
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -13,16 +13,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from .appupdate import AppRelease
-from .core import COOKIE, Problem, Store, missing
+from .core import COOKIE, Problem, Store, missing, search_key
 from .downloads import Downloads
-from .library import ARTISTS, ORDER, TRACKS, Library
+from .library import ARTISTS, ORDER, TRACKS, TRACK_SORT, Library
 from .loudness import Loudness
 from .player import Player
-from .playlists import Playlists
+from .playlists import TRACK_ID, Playlists
 from .streaming import needs_transcode, source_info, stream_response, transcode_response
 from .subsonic import install as install_subsonic
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 from .watcher import Watcher
 
 
@@ -57,12 +57,19 @@ class Seek(BaseModel):
     position_ms: int = Field(ge=0)
 
 
+class TrackLookup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    track_ids: list[Annotated[str, Field(pattern=f"^{TRACK_ID.pattern}$")]] = Field(min_length=1, max_length=500)
+
+
 class Play(Seek):
     track_ids: list[str] = Field(min_length=1)
     start_index: int = Field(default=0, ge=0)
     position_ms: int = Field(default=0, ge=0)
     # true = Liste ist schon in Abspielreihenfolge (z. B. bearbeitete Warteschlange), nicht neu mischen
     keep_order: bool = False
+    # Bei einer gespeicherten Liste auch vorübergehend fehlende Titel als Platzhalter behalten.
+    allow_missing: bool = False
 
 
 class Volume(BaseModel):
@@ -305,6 +312,15 @@ def create_app():
             total = db.execute("SELECT COUNT(*) FROM tracks t" + where, args).fetchone()[0]
         return dict(items=items, total=total)
 
+    @api.get("/tracks/ids")
+    def track_ids():
+        with state.store.db() as db:
+            return {"track_ids": [row[0] for row in db.execute("SELECT t.id FROM tracks t" + ORDER)]}
+
+    @api.post("/tracks/resolve")
+    def resolve_tracks(body: TrackLookup):
+        return {"items": state.library.resolve(body.track_ids)}
+
     @api.get("/tracks/{tid}")
     def track(tid: str):
         return state.library.track(tid)
@@ -328,13 +344,18 @@ def create_app():
 
     @api.get("/search")
     def search(q: str):
-        term = (q.casefold(),)
-        match = " WHERE instr(fold(t.title),?) OR instr(fold(t.artist),?) OR instr(fold(t.album),?)"
-        return dict(tracks=state.library.items(TRACKS + match + ORDER + " LIMIT 100", term*3),
-                    albums=state.library.items("SELECT * FROM albums WHERE instr(fold(title),?) OR instr(fold(artist),?) "
-                                               "ORDER BY fold(artist), fold(title) LIMIT 50", term*2),
-                    artists=state.library.items("SELECT * FROM (" + ARTISTS + ") WHERE instr(fold(name),?) "
-                                                "ORDER BY fold(name) LIMIT 50", term))
+        terms = " ".join(q.casefold().split())
+        title = search_key(terms)
+        rank = " ORDER BY (search_key(t.title)=?) DESC, (instr(search_key(t.title),?)=1) DESC, "
+        return dict(
+            tracks=state.library.items(
+                TRACKS + " WHERE contains_words(t.title || ' ' || t.artist || ' ' || t.album, ?)"
+                + rank + TRACK_SORT + " LIMIT 100", (terms, title, title)),
+            albums=state.library.items(
+                "SELECT * FROM albums WHERE contains_words(title || ' ' || artist, ?) "
+                "ORDER BY fold(artist), fold(title) LIMIT 50", (terms,)),
+            artists=state.library.items(
+                "SELECT * FROM (" + ARTISTS + ") WHERE contains_words(name, ?) ORDER BY fold(name) LIMIT 50", (terms,)))
 
     @api.post("/library/rescan")
     def rescan():
@@ -347,11 +368,13 @@ def create_app():
         return {**state.library.status(), "loudness": state.loudness.status()}
 
     @api.get("/player")
-    def player_state():
-        return state.player.action()
+    def player_state(known_queue: str | None = Query(None, max_length=64)):
+        return state.player.action(known_queue=known_queue)
 
     @api.post("/player/play")
     def play(body: Play):
+        if body.allow_missing and any(not TRACK_ID.fullmatch(tid) for tid in body.track_ids):
+            raise Problem(422, "INVALID_QUEUE", "Die Liste enthält ungültige Titel-IDs.")
         return state.player.action("play", **body.model_dump())
 
     @api.post("/player/seek")

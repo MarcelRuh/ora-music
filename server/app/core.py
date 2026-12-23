@@ -5,6 +5,7 @@ import os
 import secrets
 import sqlite3
 import time
+import unicodedata
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,30 @@ def now():
 
 def missing():
     return Problem(404, "NOT_FOUND", "Eintrag nicht gefunden. Bitte aktualisiere die Bibliothek.")
+
+
+def search_key(value):
+    """Großschreibung und Akzente bei der Suche ignorieren, Sortierung unverändert lassen."""
+    folded = (value or "").casefold()
+    if folded.isascii():
+        return folded
+    return "".join(ch for ch in unicodedata.normalize("NFD", folded) if not unicodedata.combining(ch))
+
+
+def contains_words(value, terms):
+    # Wer ausdrücklich „Änn“ eingibt, erwartet „Änne“, aber nicht „Unbenannt“.
+    text = unicodedata.normalize("NFC", (value or "").casefold())
+    plain = None
+    for word in unicodedata.normalize("NFC", terms).split():
+        if word in text:
+            continue
+        if search_key(word) != word:
+            return False
+        if plain is None:
+            plain = search_key(text)
+        if word not in plain:
+            return False
+    return True
 
 
 def digest(value):
@@ -62,6 +87,8 @@ class Store:
                     year INTEGER, duration_ms INTEGER, format TEXT, artwork TEXT
                 );
                 CREATE INDEX IF NOT EXISTS tracks_by_album ON tracks(album_id, disc_no, track_no);
+                CREATE INDEX IF NOT EXISTS tracks_with_artwork ON tracks(album_id, artwork)
+                    WHERE artwork IS NOT NULL;
                 CREATE VIEW IF NOT EXISTS albums AS SELECT album_id AS id, album AS title,
                     album_artist AS artist, MIN(year) AS year, COUNT(*) AS track_count,
                     SUM(duration_ms) AS duration_ms, MAX(artwork) AS artwork
@@ -136,6 +163,8 @@ class Store:
         with closing(sqlite3.connect(self.file, timeout=30)) as db:
             db.row_factory = sqlite3.Row
             db.create_function("fold", 1, lambda s: s.casefold() if s else "")
+            db.create_function("search_key", 1, search_key, deterministic=True)
+            db.create_function("contains_words", 2, contains_words, deterministic=True)
             with db:
                 yield db
 
