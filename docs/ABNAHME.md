@@ -20,7 +20,7 @@ Legende: ✅ beobachtet · ⏳ offen (Hardware/Konto/Proxy fehlt), mit Schritten
 - ✅ Über einen vorgeschalteten Nginx (Port 8781, Test von GPT): HEAD 200, Range 206, ohne Anmeldung 401.
 - ✅ Header-Fälschung: `X-Forwarded-For` von einer nicht freigegebenen Quelle wird ignoriert. Versuche 1–5 ergaben 401, Versuch 6 ergab 429, obwohl jedes Mal eine andere IP vorgetäuscht wurde.
 - ⏳ **Mobilfunk + NPM + Handy.**
-  1. NPM nach [ANLEITUNG §5](ANLEITUNG.md#5-nginx-proxy-manager-domain--tls) einrichten und in `.env` `ORA_TRUSTED_PROXIES` setzen.
+  1. NPM nach [ANLEITUNG §5](ANLEITUNG.md#5-nginx-proxy-manager-domain--tls) einrichten und `ORA_TRUSTED_PROXIES` in der Compose-Datei bzw. `.env` setzen.
   2. Am Handy das WLAN ausschalten und sich mit `https://<domain>` anmelden.
   3. Eine neue Datei in den Musikordner kopieren, in der App aktualisieren und den Titel suchen.
   4. Auf „Dieses Gerät“ abspielen und den Seek-Balken zur Mitte ziehen: Der Ton springt sofort.
@@ -103,14 +103,14 @@ Getestet mit dem Server aus `server/.venv` (Port 8780, ffmpeg-Testmusik) und Chr
 - ✅ Image 1.1.0 (amd64 lokal gebaut): yt-dlp 2026.12.06, ffmpeg, deno. Container mit `ORA_MUSIC_CHOWN=true`: Einzelvideo als MP3 → `YouTube/Me at the zoo.mp3`; Playlist (4 Titel) nach `Remix1` mit Unterordner → `Remix1/JODA15/01…04`, alle 4 in der Bibliothek. Ohne Schreibrechte: Warnung im Log, Downloads gesperrt (409), Abspielen geht weiter.
 - ✅ Web (Playwright): Seite *Downloads*, Auswahl „Nur dieses Lied / Ganze Playlist“ (reiner Video-Link → nur Lied, `/playlist?list=` → nur Playlist, `watch?v=…&list=…` → frei wählbar), Ordner-Auswahl aus vorhandenen Ordnern plus „Neuer Ordner“ (Ziel `Remix1/YouTube Mix` korrekt gesendet), untere Handy-Navigation ohne Überlauf bei 360/390 px, MP3-Download nach `Remix1/YouTube` → „fertig · 1 Datei gespeichert“, „Öffnen“ führt in die Ordneransicht; Handy-Ansicht geprüft.
 - ✅ GitHub Actions: zusätzlich jeden Montag 04:00 UTC neu bauen (`YTDLP_REFRESH`), damit yt-dlp aktuell bleibt.
-- ⏳ **ZimaOS:** `:ro` beim Musik-Volume entfernen, `ORA_MUSIC_CHOWN: "true"` setzen (oder Rechte selbst vergeben), App aktualisieren, eine eigene Playlist nach `Remix1/YouTube` laden.
+- ⏳ **ZimaOS:** Schreibrechte für UID 1000 im Musikordner prüfen (Anleitung, Abschnitt 4), App aktualisieren, eine eigene Playlist nach `Remix1/YouTube` laden.
 
 ## Ablauf 9: Live-Erkennung der Bibliothek
 
 - ✅ Server: `app/watcher.py` (inotify über ctypes, rekursiv, neue Unterordner werden nachüberwacht, Entprellung 2 s/max. 20 s, Musikordner fehlt → alle 15 s neu versuchen), `ORA_WATCH` (Standard an). 7 Tests in `tests/test_watcher.py` (Filter, Bündelung 5 Dateien → 1 Scan, `.part`/`.txt` ignoriert, Unterordner anlegen/umbenennen/löschen, Ordner fehlt, Ende-zu-Ende über die API). Server-Tests gesamt: 51 bestanden.
 - ✅ Testserver: MP3 in neuen Ordner kopiert → nach ca. 2 s in `/api/folders`, Log „Live-Erkennung: 1 neu“; gelöscht → nach ca. 4 s weg („1 entfernt“).
 - ✅ Web (Playwright): Ordneransicht offen, Ordner `LiveAlbum` angelegt → erscheint nach 4,3 s ohne Neuladen; gelöscht → verschwindet. Verwaltung zeigt „Live-Erkennung: aktiv“.
-- ⏳ **ZimaOS:** Image neu ziehen, MP3 in `/media/RAID5/music/…` kopieren und prüfen, dass es nach wenigen Sekunden in der App erscheint.
+- ⏳ **ZimaOS:** Image neu ziehen, MP3 in den eingebundenen Musikordner kopieren und prüfen, dass es nach wenigen Sekunden in der App erscheint.
 
 ## Ablauf 10: Übersichtlichere Auftragsliste (Downloads)
 
@@ -196,6 +196,7 @@ cd server && PYTHONPATH=. .venv/bin/pytest -q && .venv/bin/python -m pyflakes ap
 sudo docker build -t ora-music-server:1.3.0 ./server
 
 # Container-E2E
+# Die damalige lokale compose.yaml heißt heute compose.local.yaml.
 mkdir -p /tmp/ora-e2e/{music,data,run} && sudo chown 1000:1000 /tmp/ora-e2e/data
 ffmpeg -f lavfi -i sine=d=30 -metadata title="Erster Ton" -metadata artist=Testband -metadata album=Testalbum …/01.mp3
 sudo docker compose -p ora-music-e2e -f /tmp/ora-e2e/run/compose.yaml up -d   # .env mit Port 18780

@@ -1,4 +1,6 @@
-# Aktivieren mit docker compose -f compose.yaml -f compose.audio.yaml up -d
+# Lokaler Build mit Soundkarte
+# docker compose -f compose.local.yaml -f compose.audio.yaml up -d
+# Für den ZimaOS-Import den optionalen Audio-Block in compose.yaml verwenden.
 services:
   ora-music:
     devices:

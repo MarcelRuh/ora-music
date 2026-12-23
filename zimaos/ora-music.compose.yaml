@@ -1,52 +1,60 @@
-# Import in ZimaOS: App Store → „+“ → Benutzerdefinierte App installieren → Import.
-# Das Image wird von GitHub Actions gebaut (amd64 und arm64) und beim Installieren geladen.
-# Vor dem Import ORA_ADMIN_PASSWORD ersetzen und bei Bedarf den Musikpfad anpassen.
-# Den Datenordner legt der Container selbst mit den richtigen Rechten an.
-# Downloads (YouTube) schreiben in den Musikordner – er muss für UID 1000 beschreibbar sein
-# (oder ORA_MUSIC_CHOWN: "true" setzen, dann übernimmt der Container das beim Start).
-name: ora-music
+# ZimaOS / CasaOS – diese Datei allein importieren. Keine .env und kein Build nötig.
+# Vor dem ersten Start das Passwort lokal eintragen und beide Hostpfade prüfen.
+# Bei Updates die bisherigen Einstellungen und insbesondere den Datenordner beibehalten.
+# Für den lokalen Build mit .env gibt es compose.local.yaml.
 services:
   ora-music:
-    image: ghcr.io/marcelruh/ora-music:latest
     container_name: ora-music
-    restart: unless-stopped
-    ports:
-      - "8780:8780"
-    volumes:
-      - /DATA/Media/Music:/music
-      - /DATA/AppData/ora-music:/data
     environment:
-      ORA_ADMIN_USER: admin
-      ORA_ADMIN_PASSWORD: bitte-aendern
-      # Öffentlich über Nginx Proxy Manager: IP, von der NPM ankommt (siehe docs/ANLEITUNG.md, Abschnitt 5)
-      ORA_TRUSTED_PROXIES: ""
-      # Neue Songs werden live erkannt (ORA_WATCH, Standard an); das Intervall ist nur der Rückfall
-      ORA_SCAN_INTERVAL: "120"
-      ORA_MUSIC_CHOWN: "false"
-      ORA_SERVER_SPEAKER: auto
-      ORA_AUDIO_DEVICE: auto
-      # iPhone/CarPlay über Subsonic-Apps (z. B. Amperfy): Zugang in der Verwaltung einschalten, off sperrt ihn
-      ORA_SUBSONIC: "on"
-      TZ: Europe/Berlin
-    # Optionale gezielte Audio-Freigabe (Kartennummer und Audio-GID des Hosts anpassen):
+      - ORA_ADMIN_USER=admin
+      - ORA_ADMIN_PASSWORD=
+      # Nur bei einem Reverse-Proxy dessen direkte Quell-IP eintragen.
+      - ORA_TRUSTED_PROXIES=
+      - ORA_SCAN_INTERVAL=120
+      - ORA_SERVER_SPEAKER=auto
+      - ORA_AUDIO_DEVICE=auto
+      # Downloads brauchen Schreibrechte für UID 1000. Bei true ändert der
+      # Container bei jedem Start den Besitzer aller Dateien unter /music.
+      - ORA_MUSIC_CHOWN=false
+      - ORA_DOWNLOAD_UMASK=022
+      - TZ=Europe/Berlin
+    image: ghcr.io/marcelruh/ora-music:latest
+    network_mode: bridge
+    ports:
+      - protocol: tcp
+        published: "8780"
+        target: 8780
+    restart: unless-stopped
+    volumes:
+      - source: /DATA/Media/Music
+        target: /music
+        type: bind
+      - source: /DATA/AppData/ora-music
+        target: /data
+        type: bind
+    # Optionale Audioausgabe – Kartennummer und Audio-GID des Hosts anpassen.
     # devices:
     #   - /dev/snd/controlC1:/dev/snd/controlC1
     #   - /dev/snd/pcmC1D0p:/dev/snd/pcmC1D0p
     #   - /dev/snd/timer:/dev/snd/timer
     # group_add: ["29"]
 x-casaos:
-  architectures: [amd64, arm64]
-  main: ora-music
+  architectures:
+    - amd64
+    - arm64
   author: MarcelRuh
+  category: Media
   developer: MarcelRuh
-  tagline:
-    en_us: Self-hosted music server
-    de_de: Selbst gehosteter Musikserver
-  title:
-    en_us: ora-music
-    de_de: ora-music
+  hostname: ""
+  icon: https://raw.githubusercontent.com/MarcelRuh/ora-music/main/server/app/web/icon-512.png
+  index: /
+  main: ora-music
   port_map: "8780"
   scheme: http
-  index: /
-  category: Media
-  icon: https://raw.githubusercontent.com/MarcelRuh/ora-music/main/server/app/web/icon-512.png
+  tagline:
+    de_de: Selbst gehosteter Musikserver
+    en_us: Self-hosted music server
+  title:
+    custom: ora-music
+    de_de: ora-music
+    en_us: ora-music

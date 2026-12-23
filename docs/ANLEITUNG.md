@@ -9,12 +9,12 @@ Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch
 Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
 ```sh
-sudo docker build -t ora-music-server:1.4.1 ./server     # oder: sudo docker compose build
+sudo docker build -t ora-music-server:1.4.1 ./server     # oder: sudo docker compose -f compose.local.yaml build
 ```
 
-Für eine neue Version das Tag erhöhen (`1.2.1`) und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
+Für eine neue lokale Version das Image mit einem neuen Tag bauen und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
 
-**Auf einen anderen Host übertragen** (z. B. ZimaOS ohne Build-Werkzeuge):
+**Selbst gebautes Image auf einen anderen Host übertragen** (für das fertige Image nicht nötig):
 
 ```sh
 # auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
@@ -23,7 +23,7 @@ sudo docker save ora-music-server:1.4.1 | gzip > ora-music-server-1.4.1.tar.gz
 sudo docker load -i ora-music-server-1.4.1.tar.gz
 ```
 
-Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
+In der dortigen Compose-Datei dann `image: ora-music-server:1.4.1` eintragen. Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
 
 **App im Image:** Das fertige Image von GitHub enthält die aktuelle Android-App (für Updates in der App und den Download in der Verwaltung). Die APK liegt nicht auf `main`, sondern auf dem Zweig `app-release`; die CI holt sie beim Bauen und prüft die Prüfsumme gegen `server/apk/release.json`. Ein **lokal** gebautes Image enthält sie nur, wenn man sie vorher holt:
 
@@ -35,36 +35,57 @@ Ohne APK läuft der Server ganz normal, bietet nur kein App-Update an. Mit `ORA_
 
 ## 2. Docker Compose
 
-1. `cp .env.example .env` und dann anpassen:
-   - `ORA_MUSIC_HOST_DIR`: Musikordner. Er wird beschreibbar eingebunden, damit die Downloads (Abschnitt 9) dort speichern können. Wer keine Downloads braucht, kann in `compose.yaml` `:ro` anhängen.
-   - `ORA_DATA_HOST_DIR`: Datenordner für SQLite, Cover-Cache und Schlüssel.
-   - `ORA_ADMIN_PASSWORD`: eigenes Passwort. Alternativ `ORA_ADMIN_PASSWORD_FILE` verwenden.
-   - `ORA_TRUSTED_PROXIES`: siehe Abschnitt 5.
-2. Den Datenordner für uid/gid 1000 anlegen (oder `PUID`/`PGID` anpassen):
-   `sudo install -d -o 1000 -g 1000 /DATA/AppData/ora-music`
-   Für Downloads muss auch der Musikordner für diese uid beschreibbar sein, z. B. `sudo chown -R 1000:1000 /DATA/Media/Music`.
-3. Starten mit `sudo docker compose up -d`. `sudo docker compose ps` muss `healthy` zeigen.
-4. Update: neues Image bauen, Tag in `.env` setzen, dann `sudo docker compose up -d`. Daten und Einstellungen bleiben in `ORA_DATA_HOST_DIR` erhalten.
-   **Nie `docker compose down -v`** verwenden.
+| Datei | Zweck |
+|---|---|
+| `compose.yaml` = `zimaos/ora-music.compose.yaml` | Eigenständige Vorlage mit dem fertigen Image, ohne `.env` und ohne lokalen Build |
+| `compose.local.yaml` | Image lokal bauen, Werte aus `.env` |
+| `compose.audio.yaml` | Zusatz zu `compose.local.yaml` für die Soundkarte (Abschnitt 3) |
+
+**Fertiges Image**
+
+1. `compose.yaml` in einen eigenen Ordner außerhalb des Repositorys kopieren und die Werte aus Abschnitt 4, Schritt 1 eintragen.
+2. Dort `sudo docker compose up -d` ausführen. `sudo docker compose ps` muss `healthy` zeigen.
+3. Für Updates `sudo docker compose pull` und dann `sudo docker compose up -d` ausführen.
+
+**Lokal bauen**
+
+1. Mit `cp .env.example .env` die lokale Konfiguration anlegen und die folgenden Werte prüfen.
+   - `ORA_MUSIC_HOST_DIR` zeigt auf den Musikordner. Für reine Wiedergabe kann man in `compose.local.yaml` am Musik-Volume `:ro` anhängen.
+   - `ORA_DATA_HOST_DIR` enthält SQLite-Datenbank, Cover-Cache und Schlüssel.
+   - In `ORA_ADMIN_PASSWORD` ein eigenes Passwort setzen. In der `.env` Werte mit `$` in einfache Anführungszeichen setzen. Alternativ `ORA_ADMIN_PASSWORD_FILE` mit einer eingebundenen Datei verwenden.
+   - `ORA_TRUSTED_PROXIES` ist in Abschnitt 5 erklärt.
+2. Den Datenordner für UID und GID 1000 anlegen oder `PUID` und `PGID` anpassen. Für einen neuen Datenordner eignet sich `sudo install -d -o 1000 -g 1000 /DATA/AppData/ora-music`. Für Downloads braucht der Benutzer auch Schreibrechte im Musikordner.
+3. Image bauen (Abschnitt 1) und starten mit `sudo docker compose -f compose.local.yaml up -d`. `sudo docker compose -f compose.local.yaml ps` muss `healthy` zeigen.
+4. Für Updates das neue Image bauen, den Tag in `.env` setzen und `sudo docker compose -f compose.local.yaml up -d` ausführen. Daten und Einstellungen bleiben in `ORA_DATA_HOST_DIR` erhalten.
+
+**Umstieg von der früheren `compose.yaml` mit `.env`**
+
+Die lokale Variante heißt jetzt `compose.local.yaml`. Vor dem nächsten Start entweder `-f compose.local.yaml` verwenden oder `COMPOSE_FILE=compose.local.yaml` in der vorhandenen `.env` ergänzen. Andernfalls verwendet Compose die Importvorlage mit ihren Standardpfaden und leerem Passwort.
+
+Die neue `.env.example` enthält diese Zeile bereits. Damit genügt `sudo docker compose up -d`. Mit Soundkarte unter Linux `COMPOSE_FILE=compose.local.yaml:compose.audio.yaml` eintragen.
+
+**Nie `docker compose down -v`** verwenden.
 
 **Neue Songs erkennen (Live-Erkennung):** Der Server überwacht den Musikordner samt Unterordnern (Linux-inotify). Neue, geänderte, umbenannte oder gelöschte Songs erscheinen etwa 2 Sekunden nach dem Kopieren in der Bibliothek; geöffnete Ansichten (Ordner, Alben, Interpreten, Titel) laden sich selbst nach. Große Kopiervorgänge werden gebündelt (gescannt wird, sobald 2 s Ruhe ist, spätestens alle 20 s).
 - `ORA_WATCH` (Standard `on`): `off` schaltet die Live-Erkennung ab.
 - `ORA_SCAN_INTERVAL` (Standard 120 s): nur noch Rückfall, z. B. wenn der Musikordner eine Netzwerk-Freigabe (SMB/NFS) ist – dort meldet der Kernel Änderungen anderer Rechner nicht.
 - Sehr große Sammlungen mit zehntausenden Ordnern: Meldet das Log „Live-Erkennung: zu viele Ordner für inotify“, auf dem Host `fs.inotify.max_user_watches` erhöhen (z. B. `sudo sysctl fs.inotify.max_user_watches=524288`). Bis dahin greift der Intervall-Scan.
 
-`.env` und `data/` stehen in `.gitignore`. Zugangsdaten gehören nicht ins Repository.
+Git ignoriert `.env` und `data/`. Ausgefüllte Kopien der `compose.yaml` gehören außerhalb des Repositorys.
 
 ## 3. Server-Lautsprecher (optional, Audio-Hardware)
 
 Ohne Soundkarte läuft alles außer der Server-Wiedergabe. Die App zeigt dann „Server-Lautsprecher nicht verfügbar: Keine Soundkarte im Container (/dev/snd nicht freigegeben).“
 
-Freigabe:
+Bei ZimaOS den Block `devices`/`group_add` in der YAML aktivieren. Kartennummer und Gruppen-ID mit den ersten beiden Befehlen unten ermitteln und anpassen. Die verfügbaren Ausgänge zeigt `sudo docker exec ora-music mpv --audio-device=help`.
+
+**Lokaler Build**
 
 ```sh
 aplay -l                               # Karte/Gerät bestimmen, z. B. card 1, device 0
 stat -c %g /dev/snd/pcmC1D0p           # Gruppen-ID der Audio-Geräte -> ORA_AUDIO_GID in .env
-sudo docker compose -f compose.yaml -f compose.audio.yaml up -d
-sudo docker compose exec ora-music mpv --audio-device=help   # verfügbare Ausgänge
+sudo docker compose -f compose.local.yaml -f compose.audio.yaml up -d
+sudo docker compose -f compose.local.yaml -f compose.audio.yaml exec ora-music mpv --audio-device=help   # verfügbare Ausgänge
 ```
 
 - Ist der Standardausgang falsch, `ORA_AUDIO_DEVICE` setzen, z. B. `alsa/plughw:CARD=PCH,DEV=0`.
@@ -75,14 +96,21 @@ Der Server spielt eigenständig mit mpv. App schließen oder Handy ausschalten b
 
 ## 4. ZimaOS
 
-1. In `zimaos/ora-music.compose.yaml` die Werte anpassen:
-   - `ORA_ADMIN_PASSWORD`,
-   - den Musikpfad (Standard `/DATA/Media/Music`), Daten liegen unter `/DATA/AppData/ora-music`,
-   - bei Bedarf `ORA_TRUSTED_PROXIES`.
-2. Im ZimaOS-Dashboard **App Store → „+“ / Benutzerdefinierte App installieren → Import** wählen, die YAML einfügen und installieren. ZimaOS lädt das Image `ghcr.io/marcelruh/ora-music:latest` selbst, ein Build oder `docker load` ist nicht nötig. Den Datenordner legt der Container mit den richtigen Rechten an.
-3. Für die Soundkarte den auskommentierten `devices`/`group_add`-Block in der YAML aktivieren.
-4. Für Downloads (Abschnitt 9): Das Volume `/DATA/Media/Music:/music` darf **kein** `:ro` haben, und der Ordner muss für UID 1000 beschreibbar sein. Am einfachsten `ORA_MUSIC_CHOWN: "true"` setzen; der Container übergibt den Musikordner dann bei jedem Start an UID 1000 (`chown -R`). Ohne Schreibrechte läuft alles andere normal, nur die Downloads sind gesperrt – das Log meldet dann „/music ist für UID 1000 nicht beschreibbar“.
-5. Update: In ZimaOS die App aktualisieren bzw. das Image `ghcr.io/marcelruh/ora-music:latest` neu ziehen. Das Image wird jeden Montag neu gebaut, damit yt-dlp mit YouTube Schritt hält.
+1. Eine private Kopie der [Importvorlage](../compose.yaml) anlegen und vor dem ersten Start anpassen.
+   - Hinter `ORA_ADMIN_PASSWORD=` ein eigenes Passwort eintragen. Eine Neuinstallation startet mit leerem Passwort nicht. Bei direkter Verarbeitung der YAML durch Docker Compose ein `$` als `$$` schreiben. In einem reinen Passwortfeld das tatsächliche Passwort verwenden.
+   - Unter `source` für das Ziel `/music` den Musikordner eintragen (Standard `/DATA/Media/Music`).
+   - Unter `source` für `/data` den Datenordner angeben (Standard `/DATA/AppData/ora-music`). Beide Ordner vorher anlegen, falls sie fehlen. Der Container passt die Rechte am Datenordner an.
+   - `ORA_TRUSTED_PROXIES=` ohne Reverse-Proxy leer lassen (siehe Abschnitt 5).
+2. Im ZimaOS-Dashboard **App Store → „+“ / Benutzerdefinierte App installieren → Import** wählen, die YAML einfügen und installieren. ZimaOS lädt `ghcr.io/marcelruh/ora-music:latest` direkt.
+3. Für die Soundkarte den auskommentierten `devices`/`group_add`-Block in der YAML aktivieren (Abschnitt 3).
+4. Für Downloads (Abschnitt 9) muss der Musikordner für UID 1000 beschreibbar sein und darf nicht schreibgeschützt eingebunden sein (`read_only: true` bzw. `:ro`). Reichen die Rechte nicht, vergibst du sie selbst oder setzt `ORA_MUSIC_CHOWN=true` (Standard `false`). Der Container übergibt dann bei jedem Start **alle** Dateien im Musikordner an UID/GID 1000. Prüfe vorher, ob Freigaben oder andere Apps die bisherigen Besitzer brauchen. Ohne Schreibrechte läuft alles andere normal, nur die Downloads sind gesperrt – das Log meldet dann „/music ist für UID 1000 nicht beschreibbar“.
+5. Für Updates in ZimaOS das Image `ghcr.io/marcelruh/ora-music:latest` neu ziehen. Das Image wird jeden Montag neu gebaut, damit yt-dlp mit YouTube Schritt hält.
+
+**Bestehende Installation**
+
+Ein Neuimport ist unnötig. Wer die Vorlage trotzdem übernimmt, behält beide Host-Pfade bei. Insbesondere `/data` muss auf den bisherigen Ordner zeigen. Dort liegen Konto, Favoriten, Playlists und Einstellungen.
+
+Auch die bisherigen Werte für `ORA_ADMIN_USER`, `ORA_ADMIN_PASSWORD`, `ORA_TRUSTED_PROXIES`, `ORA_MUSIC_CHOWN`, eigene Zusatzvariablen (z. B. `ORA_SUBSONIC=off`) und Audio-Freigaben übernehmen. Ein neues Passwort meldet alle Geräte ab. Bleibt das Feld beim bestehenden Konto leer, gilt das bisherige Passwort weiter.
 
 ## 5. Nginx Proxy Manager (Domain + TLS)
 
@@ -110,16 +138,16 @@ proxy_request_buffering off;
 
 NPM reicht den `Range`-Header unverändert durch. Das Vorspulen funktioniert damit ohne Zusatzkonfiguration; der Server antwortet mit `206`.
 
-**In `.env`**
+**In der Compose-Datei bzw. `.env`**
 
 ```sh
 ORA_TRUSTED_PROXIES=192.168.1.10
 ```
 
 - `X-Forwarded-For` und `X-Forwarded-Proto` wertet der Server **nur** aus, wenn die Verbindung von diesen IPs kommt. Header anderer Absender werden ignoriert.
-- Läuft NPM auf demselben Docker-Host und zielt auf `192.168.1.20:8780`, kommt die Verbindung vom Gateway des ora-music-Netzes. Diese IP liefert:
-  `sudo docker network inspect ora-music_default -f '{{(index .IPAM.Config 0).Gateway}}'`
-- Eine falsche IP öffnet keine Lücke. Die Login-Sperre zählt Fehlversuche dann aber pro Proxy statt pro Gerät.
+- Maßgeblich ist die direkte Quell-IP, die der Container bei der Verbindung vom Proxy sieht. Auf einem anderen Gerät ist das meist dessen LAN-IP. Auf demselben Docker-Host hängt die Adresse vom Netzaufbau ab.
+- Ein Docker-Gateway nur dann als vertrauenswürdig eintragen, wenn ausschließlich der Proxy Port 8780 über diese Adresse erreichen kann.
+- Fehlt die richtige IP, zählt die Login-Sperre Fehlversuche pro Proxy statt pro Gerät, und das Browser-Cookie bekommt kein `Secure`.
 
 ## 6. Android-App und Android Auto
 
@@ -231,7 +259,7 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - **Lautstärke-Ausgleich:** Stand der Messung (gemessen/ausstehend) und zwei Schalter: *Server-Lautsprecher* (gilt ab dem nächsten Titel, auf dem Server gespeichert) und *Dieser Browser* (nur für diesen Browser gespeichert). Der Browser macht zu laute Titel leiser, lauter als die eingestellte Lautstärke wird nichts. Die Android-App hat ihren eigenen Schalter (Abschnitt 6).
    - **iPhone & Subsonic:** Zugang für Subsonic-Apps ein-/ausschalten, Adresse, Benutzer und das eigene Subsonic-Passwort anzeigen und kopieren, neues Passwort erzeugen – siehe Abschnitt 10.
 
-**Passwort vergessen:** In ZimaOS bzw. `.env` einen *neuen* Wert für `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten. Nur ein geänderter Wert ersetzt das in der Oberfläche gesetzte Passwort; dabei werden alle Geräte abgemeldet. Bleibt der Wert gleich, gilt weiter das zuletzt in der Oberfläche gesetzte Passwort.
+**Passwort vergessen?** In ZimaOS, der privaten Compose-Datei oder `.env` einen *neuen* Wert für `ORA_ADMIN_PASSWORD` eintragen. Den Container durch Speichern der App-Einstellungen oder mit dem passenden `up -d` neu erstellen. Nur ein geänderter Wert ersetzt das in der Oberfläche gesetzte Passwort und meldet alle Geräte ab. Bleibt der Wert gleich, gilt weiter das zuletzt in der Oberfläche gesetzte Passwort.
 
 ## 8. Sicherheit
 
@@ -247,7 +275,7 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
 - `X-Forwarded-*` gilt nur für Verbindungen von `ORA_TRUSTED_PROXIES`.
 
 **Geheimnisse**
-- Das Passwort steht nur in `.env` bzw. in einer Secret-Datei.
+- Die private Compose-Datei, `.env` und Secret-Dateien vor fremdem Zugriff schützen. ORA speichert in `/data` den Passwort-Hash.
 - In der App liegt das Token im Android-Keystore (EncryptedSharedPreferences) und ist vom Backup ausgeschlossen.
 - Die APK enthält keine Zugangsdaten.
 - Es gibt kein Access-Log, die Logs enthalten keine Tokens.
@@ -277,7 +305,7 @@ Fehlt ein eingebettetes Bild, kannst du neben `01 - Titel.opus` ein Bild namens 
 
 **Technik und Einstellungen**
 - Der Download läuft mit yt-dlp und ffmpeg im Container. GitHub Actions baut das Image jeden Montag neu und holt dabei das neueste yt-dlp. Funktioniert ein Download plötzlich nicht mehr, hilft meist das aktuelle Image.
-- Schreibrechte: `/music` darf kein `:ro` haben und muss für UID 1000 (bzw. `PUID`) beschreibbar sein. Optional `ORA_MUSIC_CHOWN=true` (nur wenn der Container als root startet, wie in der ZimaOS-YAML).
+- `/music` muss für UID 1000 oder beim lokalen Build für `PUID` beschreibbar sein. `ORA_MUSIC_CHOWN=true` (Abschnitt 4, Schritt 4) funktioniert nur beim Start als root. Die lokale Variante startet direkt als der konfigurierte Benutzer.
 - `ORA_DOWNLOAD_UMASK` (Standard `022`): neue Dateien `644`, Ordner `755`, damit Samba/andere Apps sie lesen können. `002` macht sie für die Gruppe beschreibbar.
 - Eine Anmeldung ist nötig; nur Adressen von youtube.com, music.youtube.com und youtu.be werden angenommen, Zielordner können den Musikordner nicht verlassen.
 
@@ -301,7 +329,7 @@ Eine eigene iPhone-App gibt es nicht. ORA spricht stattdessen das **Subsonic-Pro
 **Passwort und Abschalten**
 - „Neues Passwort“ erzeugt ein neues Subsonic-Passwort. Alle Subsonic-Apps müssen es danach neu eingetragen bekommen. Ein geändertes Anmeldepasswort wirkt sich auf das Subsonic-Passwort nicht aus.
 - Schalter aus → Subsonic-Apps bekommen sofort keine Antwort mehr (Fehler „ausgeschaltet“).
-- `ORA_SUBSONIC=off` (in `.env` bzw. der ZimaOS-YAML) sperrt die Schnittstelle ganz; die Verwaltung zeigt dann nur einen Hinweis.
+- `ORA_SUBSONIC=off` (in `.env` bzw. als zusätzliche Zeile unter `environment` in der ZimaOS-YAML) sperrt die Schnittstelle ganz; die Verwaltung zeigt dann nur einen Hinweis.
 
 **Technik und Einstellungen**
 - `ORA_LOUDNESS` (Standard `on`) misst die Lautheit neuer Titel im Hintergrund mit ffmpeg (niedrige Priorität), `ORA_LOUDNESS_TARGET` (Standard `-14`) ist der Zielpegel in LUFS. Vorhandene ReplayGain-Tags werden ohne Messung übernommen. Eine große Bibliothek ist nach dem ersten Start nach und nach gemessen; der Stand steht in der Verwaltung.

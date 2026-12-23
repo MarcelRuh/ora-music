@@ -24,7 +24,7 @@ Beide finalen pytest-Läufe meldeten eine Deprecation-Warnung von Starlettes Tes
 |---|---|
 | API, Datenbank, Scanner, Audio | `server/app/__init__.py`, `server/app/__main__.py`, `server/app/main.py`, `server/app/core.py`, `server/app/library.py`, `server/app/player.py` |
 | Container und Abhängigkeiten | `server/Dockerfile`, `server/.dockerignore`, `server/requirements.txt`, `server/requirements-dev.txt` |
-| Installation | `compose.yaml`, `compose.audio.yaml`, `zimaos/ora-music.compose.yaml`, `.env.example`, `.dockerignore`, `.gitignore` |
+| Installation | `compose.yaml`, `compose.local.yaml`, `compose.audio.yaml`, `zimaos/ora-music.compose.yaml`, `.env.example`, `.dockerignore`, `.gitignore` |
 | Tests und Nachweis | `scripts/server-smoketest.sh`, `server/tests/conftest.py`, `server/tests/test_server.py`, `server/tests/test_player.py`, `server/tests/ABNAHME.md` |
 
 ## Offene Geräteabnahme
@@ -96,6 +96,8 @@ Der finale Lauf verwendete `/tmp/ora-music-abnahme.UhximQWL`. Alle HTTP-Prüfung
 
 ### ZimaOS-YAML, Compose-Healthcheck und Neustart
 
+Zum Wiederholen mit dem heutigen Stand verwendet der Test die umbenannte `compose.local.yaml`. Nur diese liest die Testpfade aus `.env`. Die Importvorlage wird hier ausschließlich auf ihre Konfiguration geprüft.
+
 ```bash
 set -eu
 umask 077
@@ -103,7 +105,7 @@ run_dir=/tmp/ora-music-abnahme.UhximQWL
 test -s "$run_dir/password"
 mkdir -p "$run_dir/docker-data"
 ln -sfn "$PWD/server" "$run_dir/server"
-cp compose.yaml compose.audio.yaml "$run_dir/"
+cp compose.local.yaml compose.audio.yaml "$run_dir/"
 export ORA_ADMIN_PASSWORD="$(cat "$run_dir/password")"
 python3 - "$run_dir" <<'PY'
 import os, sys
@@ -114,10 +116,12 @@ values = dict(ORA_ADMIN_USER="admin", ORA_ADMIN_PASSWORD=os.environ["ORA_ADMIN_P
               ORA_HTTP_PORT="127.0.0.1:8780", ORA_SCAN_INTERVAL=0)
 (run/".env").write_text("".join(f"{k}={v}\n" for k,v in values.items()))
 PY
-compose() { sudo docker compose --env-file "$run_dir/.env" -p ora-music-abnahmetest -f "$run_dir/compose.yaml" "$@"; }
+compose() { sudo docker compose --env-file "$run_dir/.env" -p ora-music-abnahmetest -f "$run_dir/compose.local.yaml" "$@"; }
 compose config --quiet
 compose -f "$run_dir/compose.audio.yaml" config --quiet
-sudo docker compose -f zimaos/ora-music.compose.yaml config --quiet
+cmp compose.yaml zimaos/ora-music.compose.yaml
+sudo docker compose --env-file /dev/null -f compose.yaml config --quiet
+sudo docker compose --env-file /dev/null -f zimaos/ora-music.compose.yaml config --quiet
 compose up -d --wait --wait-timeout 90
 trap 'compose stop' EXIT
 BASE_URL=http://127.0.0.1:8780 scripts/server-smoketest.sh
