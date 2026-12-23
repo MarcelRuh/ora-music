@@ -150,6 +150,8 @@ class PlaybackService : MediaLibraryService() {
             }
         })
 
+        player.addListener(RetryAfterSkip(player))
+
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -226,7 +228,9 @@ class PlaybackService : MediaLibraryService() {
         val window = QueueLogic.resumeWindow(player.mediaItemCount, cur, MAX_RESUME)
         val ids = window.map { player.getMediaItemAt(it).mediaId }
         if (ids.isEmpty() || ids.any { !BrowseIds.isValidTrackId(it) }) return
+        val owner = app.sessions.session.value // null beim Abmelden: die Angabe von vorher stehen lassen
         resumePrefs.edit {
+            if (owner != null) { putString("server", owner.serverUrl); putString("user", owner.username) }
             putString("ids", ids.joinToString(","))
             putInt("index", (cur - window.first).coerceIn(0, ids.size - 1))
             putLong("position", player.currentPosition.coerceAtLeast(0))
@@ -794,6 +798,12 @@ class PlaybackService : MediaLibraryService() {
 
         /** Letzte Warteschlange samt Position; null, wenn es keine gibt oder nichts davon mehr da ist. */
         private suspend fun restoreQueue(b: String): MediaSession.MediaItemsWithStartPosition? {
+            val owner = app.sessions.session.value
+            if (!QueueLogic.mayResume(
+                    resumePrefs.getString("server", null), resumePrefs.getString("user", null),
+                    owner?.serverUrl, owner?.username,
+                )
+            ) return null
             val ids = resumePrefs.getString("ids", null)?.split(',')?.filter { BrowseIds.isValidTrackId(it) }.orEmpty()
             if (ids.isEmpty()) return null
             val savedIndex = resumePrefs.getInt("index", 0).coerceIn(0, ids.size - 1)

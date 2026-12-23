@@ -217,19 +217,36 @@
 
   const REPEAT_MODES = ['off', 'all', 'one'];
 
-  function save() {
+  let lastSaved = null;
+  function save(volume = P.volume) {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({
-        target: P.target, queue: P.queue, index: P.index, volume: P.volume,
+      const state = JSON.stringify({
+        target: P.target, queue: P.queue, index: P.index, volume,
         shuffle: P.shuffle, repeat: P.repeat, order: P.order,
         position: P.target === 'browser' ? Math.round(browserPosition()) : 0,
-      }));
+      });
+      localStorage.setItem(STORE_KEY, state);
+      lastSaved = state;
     } catch { /* privater Modus oder voll */ }
+  }
+
+  // Ein älterer Tab darf beim automatischen Speichern keine neuere Liste überschreiben.
+  function savePosition() {
+    if (isServer() || !hasSource()) return;
+    try {
+      const stored = localStorage.getItem(STORE_KEY);
+      if (stored === lastSaved) return save(JSON.parse(stored || '{}').volume);
+      if (!stored || !lastSaved) return;
+      // Eine reine Lautstärkeänderung im anderen Tab lässt den Abspielstand gültig.
+      const { volume } = JSON.parse(stored);
+      if (JSON.stringify({ ...JSON.parse(lastSaved), volume }) === stored) save(volume);
+    } catch { /* privater Modus */ }
   }
 
   function restore() {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+      lastSaved = localStorage.getItem(STORE_KEY);
+      const saved = JSON.parse(lastSaved || '{}');
       if (Array.isArray(saved.queue)) P.queue = saved.queue.filter((id) => typeof id === 'string');
       if (Number.isInteger(saved.index)) P.index = saved.index;
       if (Number.isFinite(saved.position)) P.position = saved.position;
@@ -274,12 +291,17 @@
     return track ? track.duration_ms || 0 : 0;
   }
 
-  function setServer(state) {
+  // Einträge bleiben bei eigenen Änderungen wiedererkennbar, auch bei doppelten Titeln.
+  let serverEntries = [];
+  function setServer(state, entries) {
     if (!state) return;
     P.server = state;
     P.serverAt = Date.now();
     if (isServer()) {
-      const changed = state.index !== P.index || (state.queue !== P.queue && state.queue.join() !== P.queue.join());
+      const replaced = state.queue !== P.queue && state.queue.join() !== P.queue.join();
+      const changed = state.index !== P.index || replaced;
+      if (entries) serverEntries = entries;
+      else if (replaced || serverEntries.length !== state.queue.length) serverEntries = state.queue.map(() => ({}));
       P.queue = state.queue;
       P.index = state.queue.length ? state.index : -1;
       if (state.track) remember([state.track]);
@@ -292,7 +314,7 @@
   }
 
   let loadSeq = 0;
-  async function loadBrowser(index, startMs = 0, autoplay = true, { direction = 1, queue = P.queue, order = P.order } = {}) {
+  async function loadBrowser(index, startMs = 0, autoplay = true, { direction = 1, automatic = false, queue = P.queue, order = P.order } = {}) {
     const previousQueue = P.queue;
     if (!queue[index]) return;
     const seq = ++loadSeq;
@@ -316,7 +338,7 @@
         const target = P.queue.indexOf(id);
         if (queue === previousQueue && target >= 0 && target === P.queue.lastIndexOf(id)
             && queue.indexOf(id) === queue.lastIndexOf(id)) {
-          return loadBrowser(target, startMs, autoplay, { direction });
+          return loadBrowser(target, startMs, autoplay, { direction, automatic });
         }
         toast('Die Warteschlange wurde geändert. Bitte wähle den Titel erneut.');
         return;
@@ -351,7 +373,7 @@
     audio.load();
     renderPlayer();
     queueChanged();
-    save();
+    if (automatic) savePosition(); else save();
     if (autoplay) {
       try { await audio.play(); } catch (err) {
         if (err?.name === 'NotAllowedError' && seq === loadSeq) toast('Der Browser hat die Wiedergabe blockiert. Drücke auf Abspielen.', true);
@@ -370,12 +392,21 @@
     renderPlayer();
   }
 
+  function serverQueueVersion() {
+    // Bis zur ersten Statusabfrage kann die angezeigte Liste noch aus dem Browser stammen.
+    if (!P.server?.queue_version || P.server.queue !== P.queue) {
+      throw new Error('Die Warteschlange des Servers ist noch nicht geladen. Bitte versuche es gleich erneut.');
+    }
+    return P.server.queue_version;
+  }
+
   /* keepOrder: Reihenfolge übernehmen, auch wenn Zufall an ist (Warteschlange bearbeiten) */
-  async function serverPlay(ids, index, startMs, keepPaused, keepOrder = false) {
-    let state = await api('/api/player/play', { method: 'POST',
-      body: { track_ids: ids, start_index: index, position_ms: Math.round(startMs), keep_order: keepOrder, allow_missing: true } });
-    if (keepPaused) state = await api('/api/player/pause', { method: 'POST' });
-    setServer(state);
+  async function serverPlay(ids, index, startMs, keepPaused, keepOrder = false, entries) {
+    const state = await api('/api/player/play', { method: 'POST',
+      body: { track_ids: ids, start_index: index, position_ms: Math.round(startMs), keep_order: keepOrder,
+        allow_missing: true, start_paused: keepPaused,
+        expected_queue_version: isServer() && (keepOrder || entries) ? serverQueueVersion() : undefined } });
+    setServer(state, entries);
   }
 
   async function playQueue(ids, start = 0, startMs = 0) {
@@ -394,11 +425,16 @@
 
   /* Warteschlange ersetzen, ohne die laufende Wiedergabe zu unterbrechen (im Browser) bzw.
      mit kurzem Neuladen an derselben Stelle (Server-Lautsprecher hat keine Queue-Bearbeitung). */
-  async function applyQueue(ids, index, { restart = false, order = null } = {}) {
+  async function applyQueue(ids, index, { restart = false, order = null, entries } = {}) {
+    if (!ids.length && isServer()) {
+      const version = encodeURIComponent(serverQueueVersion());
+      setServer(await api('/api/player/clear?expected_queue_version=' + version, { method: 'POST' }));
+      return;
+    }
     if (!ids.length) return clearQueue();
     if (isServer()) {
       const wasPlaying = isPlaying();
-      await serverPlay(ids, index, restart ? 0 : position(), !wasPlaying, true);
+      await serverPlay(ids, index, restart ? 0 : position(), !wasPlaying, true, entries);
       return;
     }
     const wasPlaying = isPlaying();
@@ -413,40 +449,64 @@
     if (reload) await loadBrowser(index, 0, wasPlaying);
   }
 
-  async function enqueue(ids, next = false) {
-    if (!ids.length) return;
-    if (!P.queue.length || P.index < 0) {
-      await playQueue(ids, 0);
-      return;
-    }
-    const at = next ? P.index + 1 : P.queue.length;
-    const queue = [...P.queue.slice(0, at), ...ids, ...P.queue.slice(at)];
-    try {
-      await applyQueue(queue, P.index, { order: orderInsert(P.order, at, ids.length, P.queue.length) });
-      toast(next ? `${plural(ids.length, 'Titel', 'Titel')} als Nächstes eingereiht.` : `${plural(ids.length, 'Titel', 'Titel')} zur Warteschlange hinzugefügt.`);
-    } catch (err) { fail(err); }
+  let queueEdits = Promise.resolve();
+  function editQueue(work, index, rows) {
+    if (!isServer()) return rows ? undefined : work(index).catch(fail);
+    queueEdits = queueEdits.then(async () => {
+      if (!isServer()) return;
+      serverQueueVersion();
+      if (index === undefined) return work();
+      const current = serverEntries.indexOf(rows?.[index]);
+      if (current < 0) throw new Error('Die Warteschlange hat sich inzwischen geändert. Bitte wähle den Titel erneut.');
+      return work(current);
+    }).catch((err) => {
+      fail(err);
+      if (err.code === 'QUEUE_CHANGED') return poll();
+    });
+    return queueEdits;
   }
 
-  async function moveInQueue(from, to) {
-    if (from === to || to < 0 || to >= P.queue.length) return;
-    // Mit Positionen arbeiten, da derselbe Titel mehrfach vorkommen kann.
-    const positions = P.queue.map((_, i) => i);
-    positions.splice(to, 0, positions.splice(from, 1)[0]);
-    try {
+  function enqueue(ids, next = false) {
+    if (!ids.length) return;
+    return editQueue(async () => {
+      if (!P.queue.length || P.index < 0) {
+        if (isServer()) await serverPlay(ids, 0, 0, false, false, ids.map(() => ({})));
+        else await playQueue(ids, 0);
+        return;
+      }
+      const at = next ? P.index + 1 : P.queue.length;
+      const queue = [...P.queue.slice(0, at), ...ids, ...P.queue.slice(at)];
+      const entries = isServer() ? [...serverEntries.slice(0, at), ...ids.map(() => ({})), ...serverEntries.slice(at)] : null;
+      await applyQueue(queue, P.index, { entries, order: orderInsert(P.order, at, ids.length, P.queue.length) });
+      toast(next ? `${plural(ids.length, 'Titel', 'Titel')} als Nächstes eingereiht.` : `${plural(ids.length, 'Titel', 'Titel')} zur Warteschlange hinzugefügt.`);
+    });
+  }
+
+  function moveInQueue(index, target) {
+    const rows = isServer() ? serverEntries : null;
+    return editQueue(async (from) => {
+      const to = rows ? serverEntries.indexOf(rows[target]) : target;
+      if (from === to || to < 0 || to >= P.queue.length) return;
+      const positions = P.queue.map((_, i) => i);
+      positions.splice(to, 0, positions.splice(from, 1)[0]);
       await applyQueue(positions.map((i) => P.queue[i]), positions.indexOf(P.index), {
+        entries: rows && positions.map((i) => serverEntries[i]),
         order: P.order && positions.map((i) => P.order[i]),
       });
-    } catch (err) { fail(err); }
+    }, index, rows);
   }
 
-  async function removeAt(i) {
-    const queue = P.queue.slice();
-    queue.splice(i, 1);
-    let index = P.index;
-    const current = i === P.index;
-    if (i < P.index) index -= 1;
-    if (index >= queue.length) index = queue.length - 1;
-    try { await applyQueue(queue, Math.max(0, index), { restart: current, order: orderRemove(P.order, i) }); } catch (err) { fail(err); }
+  function removeAt(index, rows) {
+    return editQueue(async (i) => {
+      const queue = P.queue.slice();
+      queue.splice(i, 1);
+      const current = i === P.index;
+      const next = Math.min(P.index - (i < P.index ? 1 : 0), queue.length - 1);
+      await applyQueue(queue, Math.max(0, next), {
+        entries: rows && serverEntries.filter((_, n) => n !== i),
+        restart: current, order: orderRemove(P.order, i),
+      });
+    }, index, rows);
   }
 
   async function playAt(i) {
@@ -482,11 +542,11 @@
     } catch (err) { fail(err); }
   }
 
-  async function next() {
+  async function next({ automatic = false } = {}) {
     try {
       if (isServer()) { setServer(await api('/api/player/next', { method: 'POST' })); return; }
-      if (P.index < P.queue.length - 1) await loadBrowser(P.index + 1, 0, true);
-      else if (P.repeat === 'all' && P.queue.length) await loadBrowser(0, 0, true);
+      if (P.index < P.queue.length - 1) await loadBrowser(P.index + 1, 0, true, { automatic });
+      else if (P.repeat === 'all' && P.queue.length) await loadBrowser(0, 0, true, { automatic });
     } catch (err) { fail(err); }
   }
 
@@ -525,6 +585,13 @@
     }
     P.volume = value;
     applyVolume();
+    try {
+      const stored = localStorage.getItem(STORE_KEY);
+      if (stored && stored !== lastSaved) {
+        localStorage.setItem(STORE_KEY, JSON.stringify({ ...JSON.parse(stored), volume: value }));
+        return;
+      }
+    } catch { /* privater Modus */ }
     save();
   }
 
@@ -560,6 +627,8 @@
         P.target = 'server';
         stopBrowser();
         setServer(P.server && ids.length ? P.server : await api('/api/player'));
+        // Bei identischem Inhalt und Index ändern sich trotzdem Ziel und Zeilenaktionen.
+        queueChanged();
         toast('Wiedergabe läuft jetzt über den Server-Lautsprecher.');
       } else {
         const state = await api('/api/player');
@@ -813,14 +882,15 @@
     let lastSave = 0;
     audio.addEventListener('timeupdate', () => {
       if (!P.dragging) renderPlayer();
-      if (Date.now() - lastSave > 5000) { lastSave = Date.now(); save(); }
+      if (Date.now() - lastSave > 5000) { lastSave = Date.now(); savePosition(); }
     });
+    audio.addEventListener('pause', savePosition);
     for (const type of ['play', 'pause', 'durationchange']) audio.addEventListener(type, renderPlayer);
     audio.addEventListener('ended', () => {
       if (isServer()) return;
       if (P.repeat === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
-      if (P.index < P.queue.length - 1 || (P.repeat === 'all' && P.queue.length)) next();
-      else { audio.currentTime = 0; audio.pause(); P.position = 0; save(); renderPlayer(); }
+      if (P.index < P.queue.length - 1 || (P.repeat === 'all' && P.queue.length)) next({ automatic: true });
+      else { audio.currentTime = 0; audio.pause(); P.position = 0; savePosition(); renderPlayer(); }
     });
     audio.addEventListener('error', () => {
       if (!hasSource() || isServer()) return;
@@ -846,7 +916,7 @@
       toggle();
     });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
-    window.addEventListener('pagehide', save);
+    window.addEventListener('pagehide', savePosition);
     setInterval(() => { if (isServer() && !P.dragging) renderPlayer(); }, 500);
     setupMediaSession();
   }
@@ -979,6 +1049,7 @@
   function trackMenu(t, extra, favBtn, queueIndex = null) {
     const inQueue = queueIndex !== null;
     const queueAtOpen = inQueue ? P.queue : null;
+    const entries = inQueue && isServer() ? serverEntries : null;
     const items = [
       !inQueue ? ['next-up', 'Als Nächstes abspielen', () => enqueue([t.id], true)] : null,
       !inQueue ? ['queue', 'Zur Warteschlange hinzufügen', () => enqueue([t.id])] : null,
@@ -986,7 +1057,7 @@
         ? ['next-up', 'Als Nächstes abspielen', () => moveInQueue(queueIndex, queueIndex < P.index ? P.index : P.index + 1)] : null,
       inQueue && queueIndex > 0 ? ['up', 'Nach oben', () => moveInQueue(queueIndex, queueIndex - 1)] : null,
       inQueue && queueIndex < P.queue.length - 1 ? ['down', 'Nach unten', () => moveInQueue(queueIndex, queueIndex + 1)] : null,
-      inQueue ? ['remove', 'Aus der Warteschlange entfernen', () => removeAt(queueIndex)] : null,
+      inQueue ? ['remove', 'Aus der Warteschlange entfernen', () => removeAt(queueIndex, entries)] : null,
       ['plus', 'Zur Playlist hinzufügen …', () => pickPlaylist([t.id])],
       [t.favorite ? 'heart-fill' : 'heart', t.favorite ? 'Aus den Favoriten entfernen' : 'Zu den Favoriten', () => favBtn.click()],
       t.album_id ? ['disc', 'Zum Album', () => { location.hash = '#/album/' + encodeURIComponent(t.album_id); }] : null,
@@ -1017,20 +1088,21 @@
     };
     // Derselbe Song kann mehrfach in einer Playlist stehen, jeweils an einer eigenen Position.
     const hearts = new Map();
+    const entries = queue && isServer() ? serverEntries : null;
     const rows = list.map((t, local) => {
       const i = offset + local;
       if (t.unavailable) {
         return h('tr', { class: 'unavailable', 'data-id': t.id, 'data-queue': i },
           h('td', { class: 'num', text: i + 1 }),
           h('td', { colspan: 3, text: 'Titel derzeit nicht verfügbar' }),
-          h('td', { class: 'ops' }, miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i))));
+          h('td', { class: 'ops' }, miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i, entries))));
       }
       if (!hearts.has(t.id)) hearts.set(t.id, []);
       const fav = favButton(t, onUnfavorite, hearts.get(t.id));
       const more = extraOps ? extraOps(t, i) : [];
       const ops = queue
         ? [fav, miniButton('more', `Weitere Aktionen für ${t.title}`, () => trackMenu(t, [], fav, i)),
-           miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i), 'wide-op')]
+           miniButton('remove', 'Aus der Warteschlange entfernen', () => removeAt(i, entries), 'wide-op')]
         : [fav,
            miniButton('next-up', 'Als Nächstes abspielen', () => enqueue([t.id], true), 'wide-op'),
            miniButton('queue', 'Zur Warteschlange hinzufügen', () => enqueue([t.id]), 'wide-op'),
@@ -1130,20 +1202,51 @@
     const tracks = remember(data.tracks);
     const ids = tracks.map((t) => t.id);
     const base = '/api/playlists/' + encodeURIComponent(pl.id);
-    const edit = async (work) => {
-      try { await work(); await route({ quiet: true }); } catch (err) { fail(err); }
+    // Pro Zeile ein eigenes Objekt. Lücken stehen für ausgeblendete Titel und zählen mit.
+    const order = [];
+    for (const t of tracks) order[t.position] = t;
+    let version = pl.updated_at;
+    let pending = Promise.resolve();
+    let failed = false;
+    const edit = (work, onError = fail) => {
+      const current = pending = pending.then(async () => {
+        if (failed) return;
+        try {
+          const result = await work('?expected_updated_at=' + encodeURIComponent(version));
+          if (result) version = result.updated_at;
+        } catch (err) {
+          failed = true; // Weitere Klicks würden sich auf unbestätigte Positionen beziehen.
+          onError(err);
+        }
+      });
+      return current.then(() => {
+        if (current === pending && currentRoute === 'playlist' && parseHash().arg === id) return route({ quiet: true });
+      });
     };
-    const moveTo = (t, to) => edit(() => api(base + '/move', { method: 'POST', body: { from_position: t.position, to_position: to } }));
-    const removeOne = (t) => edit(async () => {
-      await api(`${base}/tracks/${t.position}`, { method: 'DELETE' });
-      toast(`„${t.title}“ aus der Playlist entfernt.`);
+    const moveBy = (t, step) => edit(async (query) => {
+      const from = order.indexOf(t);
+      if (from < 0) return;
+      let to = from + step;
+      while (to >= 0 && to < order.length && !order[to]) to += step;
+      if (!order[to]) return;
+      const result = await api(base + '/move' + query, { method: 'POST', body: { from_position: from, to_position: to } });
+      order.splice(to, 0, order.splice(from, 1)[0]);
+      return result;
     });
-    const rename = () => openDialog('Playlist umbenennen', playlistForm('Name', 'Speichern', async (name) => {
-      await api(base, { method: 'PATCH', body: { name } });
+    const removeOne = (t) => edit(async (query) => {
+      const position = order.indexOf(t);
+      if (position < 0) return;
+      const result = await api(`${base}/tracks/${position}` + query, { method: 'DELETE' });
+      order.splice(position, 1);
+      toast(`„${t.title}“ aus der Playlist entfernt.`);
+      return result;
+    });
+    const rename = () => openDialog('Playlist umbenennen', playlistForm('Name', 'Speichern', (name) => edit(async (query) => {
+      const result = await api(base + query, { method: 'PATCH', body: { name } });
       closeDialog();
       toast('Playlist umbenannt.');
-      await route({ quiet: true });
-    }, pl.name));
+      return result;
+    }, (err) => { closeDialog(); fail(err); }), pl.name));
     const remove = () => openDialog('Playlist löschen?', [
       h('p', { text: `„${pl.name}“ wird gelöscht. Die Titel selbst bleiben in der Bibliothek.` }),
       h('div', { class: 'dialog-actions' },
@@ -1161,15 +1264,15 @@
     const facts = [plural(tracks.length, 'Titel', 'Titel')];
     if (tracks.length) facts.push(fmtLong(tracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0)));
     const rowOps = (t, i) => {
-      const up = miniButton('up', 'Nach oben', () => moveTo(t, tracks[i - 1].position), 'wide-op');
-      const down = miniButton('down', 'Nach unten', () => moveTo(t, tracks[i + 1].position), 'wide-op');
+      const up = miniButton('up', 'Nach oben', () => moveBy(t, -1), 'wide-op');
+      const down = miniButton('down', 'Nach unten', () => moveBy(t, 1), 'wide-op');
       up.disabled = i === 0;
       down.disabled = i === last;
       return [up, down, miniButton('remove', 'Aus der Playlist entfernen', () => removeOne(t), 'wide-op')];
     };
     const rowMenu = (t, i) => [
-      i > 0 ? ['up', 'Nach oben', () => moveTo(t, tracks[i - 1].position)] : null,
-      i < last ? ['down', 'Nach unten', () => moveTo(t, tracks[i + 1].position)] : null,
+      i > 0 ? ['up', 'Nach oben', () => moveBy(t, -1)] : null,
+      i < last ? ['down', 'Nach unten', () => moveBy(t, 1)] : null,
       ['remove', 'Aus der Playlist entfernen', () => removeOne(t)],
     ].filter(Boolean);
     return [
@@ -2024,8 +2127,9 @@
     if (!changed) return;
     for (const id of cache.keys()) stale.add(id);
     if (!LIBRARY_VIEWS.has(currentRoute)) return;
-    /* Nicht neu aufbauen, während jemand in der Ansicht tippt oder filtert */
-    if ([...view.querySelectorAll('input, select')].some((el) => el === document.activeElement || (el.type !== 'checkbox' && el.value))) return;
+    /* Den Albumfilter übernimmt route auch während der Eingabe. */
+    if (currentRoute !== 'alben' && [...view.querySelectorAll('input, select')].some(
+      (el) => el === document.activeElement || (el.type !== 'checkbox' && el.value))) return;
     route({ quiet: true });
   }
 
@@ -2050,8 +2154,20 @@
     try {
       const content = await ROUTES[name](arg);
       if (token !== routeToken) return;
+      // Erst nach der Anfrage auslesen, damit auch die letzte Eingabe erhalten bleibt.
+      const oldFilter = quiet && name === 'alben' && $('.filter', view);
+      const focused = oldFilter === document.activeElement;
       view.replaceChildren();
       append(view, [content]);
+      const filter = oldFilter && $('.filter', view);
+      if (filter) {
+        filter.value = oldFilter.value;
+        filter.dispatchEvent(new Event('input'));
+        if (focused) {
+          filter.focus({ preventScroll: true });
+          filter.setSelectionRange(oldFilter.selectionStart, oldFilter.selectionEnd, oldFilter.selectionDirection);
+        }
+      }
       if (name === 'warteschlange') queueSignature = `${P.target}|${P.queue.join()}`;
       renderPlayer();
       markPlaying();
@@ -2129,6 +2245,7 @@
       started = true;
       restore();
       if (P.target === 'server' && !P.serverAvailable) P.target = 'browser';
+      if (isServer()) serverEntries = P.queue.map(() => ({}));
       targetSelect.value = P.target;
       applyVolume();
       if (P.target === 'browser' && P.queue.length) {

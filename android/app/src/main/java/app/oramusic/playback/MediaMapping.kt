@@ -70,6 +70,10 @@ object QueueLogic {
         return from until minOf(count, from + max)
     }
 
+    /** Die letzte Warteschlange gehoert dem Konto, das sie gehoert hat (ohne Angabe: aeltere App-Version). */
+    fun mayResume(savedServer: String?, savedUser: String?, server: String?, user: String?): Boolean =
+        savedServer == null || (savedServer == server && savedUser == user)
+
     /** Suche in heruntergeladenen Titeln – findet dasselbe wie der Server (Titel, Interpret, Album). */
     fun matches(t: Track, query: String): Boolean {
         val q = query.trim()

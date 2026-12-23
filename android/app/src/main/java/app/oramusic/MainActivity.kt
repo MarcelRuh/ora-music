@@ -15,6 +15,8 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import app.oramusic.ui.LoginScreen
 import app.oramusic.ui.MainScreen
@@ -24,7 +26,6 @@ import app.oramusic.ui.Tab
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
-    private val tab = mutableStateOf(Tab.FOLDERS)
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,9 +42,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             OraTheme {
                 val session by vm.session.collectAsState()
+                // Ueberlebt Drehen, Wechsel hell/dunkel und das Beenden im Hintergrund
+                var tab by rememberSaveable { mutableStateOf(Tab.FOLDERS) }
                 androidx.compose.material3.Surface {
                     if (session == null) LoginScreen(vm)
-                    else MainScreen(vm, tab.value, { tab.value = it })
+                    else MainScreen(vm, tab, { tab = it })
                 }
             }
         }

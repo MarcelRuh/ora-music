@@ -241,29 +241,31 @@ class ApiClient(
     suspend fun playlist(id: String): PlaylistDetail = get("/api/playlists/${seg(id)}")
     suspend fun createPlaylist(name: String, ids: List<String> = emptyList()): Playlist =
         post("/api/playlists", PlaylistCreate(name, ids))
-    suspend fun renamePlaylist(id: String, name: String) {
-        send("/api/playlists/${seg(id)}", "PATCH", PlaylistRename(name))
+    suspend fun renamePlaylist(id: String, name: String, version: String? = null): String? {
+        val path = "/api/playlists/${seg(id)}" + playlistVersion(version)
+        val rb = json.encodeToString(PlaylistRename(name)).toRequestBody(jsonType)
+        return decode<PlaylistRevision>(execute(request(path, null, true).patch(rb).build())).updatedAt
     }
     suspend fun deletePlaylist(id: String) {
         execute(request("/api/playlists/${seg(id)}", null, true).delete().build())
     }
-    suspend fun addToPlaylist(id: String, ids: List<String>) {
-        postUnit("/api/playlists/${seg(id)}/tracks", TrackIdsRequest(ids))
+    suspend fun addToPlaylist(id: String, ids: List<String>, version: String? = null): String? {
+        val path = "/api/playlists/${seg(id)}/tracks" + playlistVersion(version)
+        return post<TrackIdsRequest, PlaylistRevision>(path, TrackIdsRequest(ids)).updatedAt
     }
-    suspend fun removeFromPlaylist(id: String, position: Int) {
-        execute(request("/api/playlists/${seg(id)}/tracks/$position", null, true).delete().build())
+    suspend fun removeFromPlaylist(id: String, position: Int, version: String? = null): String? {
+        val path = "/api/playlists/${seg(id)}/tracks/$position" + playlistVersion(version)
+        return decode<PlaylistRevision>(execute(request(path, null, true).delete().build())).updatedAt
     }
-    suspend fun movePlaylistTrack(id: String, from: Int, to: Int) {
-        postUnit("/api/playlists/${seg(id)}/move", MoveRequest(from, to))
+    suspend fun movePlaylistTrack(id: String, from: Int, to: Int, version: String? = null): String? {
+        val path = "/api/playlists/${seg(id)}/move" + playlistVersion(version)
+        return post<MoveRequest, PlaylistRevision>(path, MoveRequest(from, to)).updatedAt
     }
+
+    private fun playlistVersion(version: String?) = version?.let { "?expected_updated_at=" + seg(it) }.orEmpty()
 
     // ---------- intern ----------
     private fun seg(id: String): String = java.net.URLEncoder.encode(id, "UTF-8")
-
-    private suspend inline fun <reified B> send(path: String, method: String, payload: B) {
-        val rb = json.encodeToString(payload).toRequestBody(jsonType)
-        execute(request(path, null, true).method(method, rb).build())
-    }
 
     private suspend inline fun <reified T> get(path: String, base: String? = null, auth: Boolean = true): T {
         return decode(execute(request(path, base, auth).get().build()))
@@ -272,11 +274,6 @@ class ApiClient(
     private suspend inline fun <reified B, reified T> post(path: String, payload: B, base: String? = null, auth: Boolean = true): T {
         val rb = json.encodeToString(payload).toRequestBody(jsonType)
         return decode(execute(request(path, base, auth).post(rb).build()))
-    }
-
-    private suspend inline fun <reified B> postUnit(path: String, payload: B) {
-        val rb = json.encodeToString(payload).toRequestBody(jsonType)
-        execute(request(path, null, true).post(rb).build())
     }
 
     private suspend inline fun <reified T> postNoBody(path: String): T {

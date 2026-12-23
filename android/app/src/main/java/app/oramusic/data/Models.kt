@@ -165,10 +165,18 @@ data class Playlist(
     @SerialName("track_count") val trackCount: Int = 0,
     @SerialName("duration_ms") val durationMs: Long? = null,
     @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
 )
 
 @Serializable
-data class PlaylistDetail(val playlist: Playlist, @Required val tracks: List<Track> = emptyList()) {
+internal data class PlaylistRevision(@SerialName("updated_at") val updatedAt: String? = null)
+
+@Serializable
+data class PlaylistDetail(
+    val playlist: Playlist,
+    @Required val tracks: List<Track> = emptyList(),
+    @kotlinx.serialization.Transient val offline: Boolean = false,
+) {
     fun positionAt(index: Int): Int = tracks[index].position ?: index
 }
 

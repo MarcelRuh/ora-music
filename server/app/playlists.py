@@ -75,10 +75,14 @@ class Playlists:
                        [(pid, position, tid) for position, tid in enumerate(entries)])
         db.execute("UPDATE playlists SET updated_at=? WHERE id=?", (now(), pid))
 
-    def _require(self, db, pid):
-        if not PLAYLIST_ID.fullmatch(pid or "") or not db.execute(
-                "SELECT 1 FROM playlists WHERE id=?", (pid,)).fetchone():
+    def _require(self, db, pid, expected_updated_at=None):
+        if not PLAYLIST_ID.fullmatch(pid or ""):
             raise missing()
+        row = db.execute("SELECT updated_at FROM playlists WHERE id=?", (pid,)).fetchone()
+        if not row:
+            raise missing()
+        if expected_updated_at is not None and expected_updated_at != row["updated_at"]:
+            raise Problem(409, "PLAYLIST_CHANGED", "Die Playlist wurde inzwischen geändert. Bitte prüfe die Liste.")
 
     # -- Favoriten --------------------------------------------------------------------------
 
@@ -116,18 +120,19 @@ class Playlists:
             return self._summary(db, pid)
 
     def get(self, pid):
-        with self.store.db() as db:
-            self._require(db, pid)
-            summary = self._summary(db, pid)
-        tracks = self.library.items(
-            TRACKS.replace("SELECT t.*", "SELECT e.position AS position, t.*", 1)
-            + " JOIN playlist_tracks e ON e.track_id=t.id WHERE e.playlist_id=? ORDER BY e.position", (pid,))
-        return {"playlist": summary, "tracks": tracks}
-
-    def rename(self, pid, name):
-        name = clean_name(name)
+        # Zeitstempel und Positionen müssen denselben Stand der Playlist beschreiben.
         with self.lock, self.store.db() as db:
             self._require(db, pid)
+            summary = self._summary(db, pid)
+            tracks = self.library.items(
+                TRACKS.replace("SELECT t.*", "SELECT e.position AS position, t.*", 1)
+                + " JOIN playlist_tracks e ON e.track_id=t.id WHERE e.playlist_id=? ORDER BY e.position", (pid,))
+        return {"playlist": summary, "tracks": tracks}
+
+    def rename(self, pid, name, *, expected_updated_at=None):
+        name = clean_name(name)
+        with self.lock, self.store.db() as db:
+            self._require(db, pid, expected_updated_at)
             db.execute("UPDATE playlists SET name=?, updated_at=? WHERE id=?", (name, now(), pid))
             return self._summary(db, pid)
 
@@ -137,9 +142,9 @@ class Playlists:
             db.execute("DELETE FROM playlist_tracks WHERE playlist_id=?", (pid,))
             db.execute("DELETE FROM playlists WHERE id=?", (pid,))
 
-    def add(self, pid, track_ids):
+    def add(self, pid, track_ids, *, expected_updated_at=None):
         with self.lock, self.store.db() as db:
-            self._require(db, pid)
+            self._require(db, pid, expected_updated_at)
             ids = self._known(db, track_ids)
             self._store_entries(db, pid, self._entries(db, pid) + ids)
             return self._summary(db, pid)
@@ -165,9 +170,9 @@ class Playlists:
                 entries = [tid for i, tid in enumerate(entries) if i not in positions]
             self._store_entries(db, pid, entries + self._known(db, add))
 
-    def remove(self, pid, position):
+    def remove(self, pid, position, *, expected_updated_at=None):
         with self.lock, self.store.db() as db:
-            self._require(db, pid)
+            self._require(db, pid, expected_updated_at)
             entries = self._entries(db, pid)
             if not 0 <= position < len(entries):
                 raise missing()
@@ -175,9 +180,9 @@ class Playlists:
             self._store_entries(db, pid, entries)
             return self._summary(db, pid)
 
-    def move(self, pid, source, target):
+    def move(self, pid, source, target, *, expected_updated_at=None):
         with self.lock, self.store.db() as db:
-            self._require(db, pid)
+            self._require(db, pid, expected_updated_at)
             entries = self._entries(db, pid)
             if not (0 <= source < len(entries) and 0 <= target < len(entries)):
                 raise Problem(422, "INVALID_POSITION", "Die Position liegt außerhalb der Playlist.")

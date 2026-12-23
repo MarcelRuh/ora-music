@@ -71,6 +71,8 @@ class Play(Seek):
     keep_order: bool = False
     # Bei einer gespeicherten Liste auch vorübergehend fehlende Titel als Platzhalter behalten.
     allow_missing: bool = False
+    start_paused: bool = False
+    expected_queue_version: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class Volume(BaseModel):
@@ -385,6 +387,10 @@ def create_app():
             raise Problem(422, "INVALID_QUEUE", "Die Liste enthält ungültige Titel-IDs.")
         return state.player.action("play", **body.model_dump())
 
+    @api.post("/player/clear")
+    def clear_queue(expected_queue_version: Annotated[str, Query(min_length=1, max_length=64)]):
+        return state.player.action("clear", expected_queue_version=expected_queue_version)
+
     @api.post("/player/seek")
     def seek(body: Seek):
         return state.player.action("seek", **body.model_dump())
@@ -428,8 +434,8 @@ def create_app():
         return state.playlists.get(pid)
 
     @api.patch("/playlists/{pid}")
-    def playlist_rename(pid: str, body: PlaylistRename):
-        return state.playlists.rename(pid, body.name)
+    def playlist_rename(pid: str, body: PlaylistRename, expected_updated_at: str | None = Query(None, max_length=64)):
+        return state.playlists.rename(pid, body.name, expected_updated_at=expected_updated_at)
 
     @api.delete("/playlists/{pid}")
     def playlist_delete(pid: str):
@@ -437,16 +443,16 @@ def create_app():
         return Response(status_code=204)
 
     @api.post("/playlists/{pid}/tracks")
-    def playlist_add(pid: str, body: PlaylistAdd):
-        return state.playlists.add(pid, body.track_ids)
+    def playlist_add(pid: str, body: PlaylistAdd, expected_updated_at: str | None = Query(None, max_length=64)):
+        return state.playlists.add(pid, body.track_ids, expected_updated_at=expected_updated_at)
 
     @api.delete("/playlists/{pid}/tracks/{position}")
-    def playlist_remove(pid: str, position: int):
-        return state.playlists.remove(pid, position)
+    def playlist_remove(pid: str, position: int, expected_updated_at: str | None = Query(None, max_length=64)):
+        return state.playlists.remove(pid, position, expected_updated_at=expected_updated_at)
 
     @api.post("/playlists/{pid}/move")
-    def playlist_move(pid: str, body: PlaylistMove):
-        return state.playlists.move(pid, body.from_position, body.to_position)
+    def playlist_move(pid: str, body: PlaylistMove, expected_updated_at: str | None = Query(None, max_length=64)):
+        return state.playlists.move(pid, body.from_position, body.to_position, expected_updated_at=expected_updated_at)
 
     @api.get("/settings")
     def settings():

@@ -107,7 +107,12 @@ Playlist-Objekt: `{"id":"p_<16 hex>","name","track_count","duration_ms","cover_u
 | POST | `/api/playlists/{id}/move` | `{"from_position","to_position"}` | Playlist |
 
 `position` ist die gespeicherte Position (0-basiert, inkl. ausgeblendeter Einträge) und wird nach jeder Änderung neu
-durchnummeriert – Clients laden die Playlist danach neu. Name 1–100 Zeichen (Leerraum wird zusammengefasst) sonst 422
+durchnummeriert – Clients laden die Playlist danach neu. Beim Umbenennen, Anhängen, Entfernen und Verschieben können sie
+`expected_updated_at` als Query-Parameter mit dem unveränderten, URL-kodierten Wert von `playlist.updated_at`
+mitsenden. Bei einer zwischenzeitlichen Änderung bleibt die Playlist unverändert (409 `PLAYLIST_CHANGED`).
+Dann die aktuelle Liste anzeigen und die Auswahl erneut treffen lassen.
+
+Name 1–100 Zeichen (Leerraum wird zusammengefasst) sonst 422
 `INVALID_NAME`; höchstens 10 000 Titel je Playlist (422 `PLAYLIST_FULL`); ungültige Track-ID → 422 `INVALID_TRACK`.
 
 ## Server-Lautsprecher (Wiedergabe auf dem Server)
@@ -124,11 +129,19 @@ PlayerState:
 | Methode | Pfad | Body | Antwort |
 |---|---|---|---|
 | GET | `/api/player?known_queue=…` | – | PlayerState (immer 200). Bei passender optionaler `queue_version` entfällt das Feld `queue`. |
-| POST | `/api/player/play` | `{"track_ids":[…],"start_index":0,"position_ms":0,"keep_order":false,"allow_missing":false}` | PlayerState (`keep_order:true` = Liste ist schon in Abspielreihenfolge, wird bei Zufall nicht neu gemischt) |
+| POST | `/api/player/play` | `{"track_ids":[…],"start_index":0,"position_ms":0,"keep_order":false,"allow_missing":false,"start_paused":false,"expected_queue_version":null}` | PlayerState (`keep_order:true` = Liste ist schon in Abspielreihenfolge, wird bei Zufall nicht neu gemischt) |
 | POST | `/api/player/pause` · `/resume` · `/toggle` · `/next` · `/previous` · `/stop` | – | PlayerState |
+| POST | `/api/player/clear?expected_queue_version=…` | – | PlayerState (stoppt und leert die gespeicherte Warteschlange) |
 | POST | `/api/player/seek` | `{"position_ms":n}` | PlayerState |
 | POST | `/api/player/volume` | `{"volume":0..100}` | PlayerState |
 | POST | `/api/player/mode` | `{"shuffle":bool?,"repeat":"off"\|"all"\|"one"?}` | PlayerState (geht auch ohne Lautsprecher) |
+
+Mit `start_paused:true` lädt der Server den Titel an der gewünschten Position und wartet auf „Fortsetzen“.
+`/stop` erhält die Liste. Beim Bearbeiten einer Warteschlange kann der Client die zuletzt empfangene
+`queue_version` als `expected_queue_version` an `/play` übergeben. Für `/clear` ist diese Angabe erforderlich.
+Bei abweichender Version antwortet der Server mit 409 `QUEUE_CHANGED`. Der Client sollte die aktuelle
+Warteschlange laden und die Änderung erneut bestätigen lassen.
+
 Für regelmäßige Statusabfragen kann der Client die zuletzt empfangene `queue_version` als `known_queue` senden. Fehlt dann `queue`, bleibt die gespeicherte Liste gültig. Ein leeres Array ersetzt die alte Liste. Ohne Parameter kommt immer die vollständige Warteschlange.
 
 Mit `allow_missing:true` bleiben gültige Titel-IDs auch bei vorübergehend fehlenden Dateien in der Liste. Die Wiedergabe sucht ab der Startposition den nächsten verfügbaren Titel und setzt bei einem Wechsel die Position auf null. Ohne spielbaren Titel bleibt die alte Liste erhalten (404). Standardmäßig wird beim Start die gesamte Liste geprüft. Bei späteren Titelwechseln überspringt der Server verschwundene Dateien in beiden Richtungen.

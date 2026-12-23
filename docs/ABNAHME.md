@@ -253,3 +253,20 @@ Davor: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-25
 ### Noch am Gerät zu prüfen
 
 Von 1.4.0 über das Update-Banner aktualisieren, im WLAN die Bilder bestehender Downloads abgleichen und nach einem Neustart im Flugmodus die Bilder in den Titellisten, im Player und auf dem Sperrbildschirm prüfen. Android Auto separat testen.
+
+## Entwicklungsstand nach 1.4.1
+
+### Automatisch geprüft
+
+- Der Webplayer übergibt einen pausierten Titel an den Server, ohne ihn zwischendurch zu starten. Der Test mit mpv verwendet eine stumme Ausgabe. „Stoppen“ erhält die Warteschlange, das Entfernen des letzten Titels leert sie auch nach erneutem Laden.
+- Zwei Geräte können denselben Playlist-Stand sehen. Verschiebt oder entfernt das erste Gerät einen Titel, weist der Server Änderungen mit veralteten Positionen zurück. Der Webplayer lädt die Liste neu. Für Android prüfen Tests die Versionsübergabe, schnelle aufeinanderfolgende Änderungen, Lücken in der Liste und die Sperre lokaler Kopien.
+- Chromium prüft schnelle Änderungen bei doppelten Einträgen und das Bearbeiten der Warteschlange nach einem Verbindungsabbruch. Ein älterer Tab darf die neuere Warteschlange weder beim Schließen noch beim automatischen Titelwechsel überschreiben. Eine Lautstärkeänderung in einem zweiten Tab soll das Speichern der Position weiter zulassen.
+- Nach einem Scan zeigt der Albumfilter neue Treffer an und behält den Tastaturfokus.
+- Der lokale Testcontainer verwendet Testmusik und die bereits veröffentlichte APK 1.4.1. Anmeldung, geschützte APK-Auslieferung, Prüfsumme, Bibliothek, Teilabruf eines Streams und Abmeldung wurden geprüft.
+
+### Noch am Gerät zu prüfen
+
+1. Dieselbe Playlist in App und Browser öffnen. Im Browser den ersten Titel entfernen, dann in der App einen Eintrag verschieben. Die App soll die Änderung melden und die aktuelle Liste laden. Die Auswahl anschließend erneut treffen.
+2. Eine teilweise heruntergeladene Playlist im Flugmodus öffnen. Beim Wiederverbinden prüfen, ob alle Titel wieder erscheinen. Schnell zwei Herzen umschalten und mit dem Webplayer vergleichen.
+3. Das Handy drehen und prüfen, ob der gewählte Tab erhalten bleibt. Nach einem Streamingfehler in Android Auto den nächsten Titel wählen und bei aktivierter Wiedergabe prüfen, ob er startet.
+4. Eine pausierte Wiedergabe mit einem angeschlossenen Server-Lautsprecher übernehmen. Erst „Fortsetzen“ darf hörbare Musik ausgeben.

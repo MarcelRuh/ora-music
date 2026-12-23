@@ -238,11 +238,34 @@ class ApiClientTest {
         server.enqueue(json(200, """{"playlist":{"id":"p_1","name":"Zweite","created_at":"2026-12-10T00:39:26+00:00","updated_at":"2026-12-10T00:39:32+00:00","track_count":2,"duration_ms":12068,"cover_url":null},"tracks":[{"position":0,"id":"t_b","title":"Song B3","favorite":false,"stream_url":"/s"},{"position":1,"id":"t_a","title":"Song A1","favorite":true,"stream_url":"/s"}]}"""))
         val d = api.playlist("p_1")
         assertEquals("Zweite", d.playlist.name)
+        assertEquals("2026-12-10T00:39:32+00:00", d.playlist.updatedAt)
         assertEquals(2, d.playlist.trackCount)
         assertEquals(listOf(0, 1), d.tracks.map { it.position })
         val withGap = d.copy(tracks = listOf(d.tracks[0], d.tracks[1].copy(position = 3)))
         assertEquals(3, withGap.positionAt(1))
         assertTrue(d.tracks[1].favorite)
+    }
+
+    @Test fun playlistEditsSendExactVersionAndHandleConflict() = runTest {
+        val version = "2026-12-10T00:39:32.123456+00:00"
+        val query = "?expected_updated_at=2026-12-10T00%3A39%3A32.123456%2B00%3A00"
+        server.enqueue(json(200, """{"id":"p","name":"P","updated_at":"next"}"""))
+        assertEquals("next", api.removeFromPlaylist("p", 2, version))
+        assertEquals("/api/playlists/p/tracks/2$query", server.takeRequest().target)
+        server.enqueue(json(200, """{"updated_at":"renamed"}"""))
+        assertEquals("renamed", api.renamePlaylist("p", "Neu", version))
+        assertEquals("/api/playlists/p$query", server.takeRequest().target)
+        server.enqueue(json(200, """{"updated_at":"added"}"""))
+        assertEquals("added", api.addToPlaylist("p", listOf("t_a"), version))
+        assertEquals("/api/playlists/p/tracks$query", server.takeRequest().target)
+        server.enqueue(json(409, """{"code":"PLAYLIST_CHANGED","detail":"Bitte neu laden."}"""))
+        try {
+            api.movePlaylistTrack("p", 1, 0, version)
+            fail("Veraltete Version angenommen")
+        } catch (e: ApiException) {
+            assertEquals("PLAYLIST_CHANGED", e.code)
+        }
+        assertEquals("/api/playlists/p/move$query", server.takeRequest().target)
     }
 
     @Test fun playlistWritesSendServerFieldNames() = runTest {

@@ -20,6 +20,7 @@ class FakeMpv:
         self.running = False
         self.props = {}
         self.loaded = []
+        self.pauses = []
         self.starts = 0
 
     def start(self):
@@ -39,6 +40,8 @@ class FakeMpv:
             self.props.update({"time-pos":0, "duration":60, "idle-active":False})
         elif name == "set_property":
             self.props[args[0]] = args[1]
+            if args[0] == "pause":
+                self.pauses.append(args[1])
         elif name == "seek":
             self.props["time-pos"] = args[0]
         elif name == "stop":
@@ -133,7 +136,8 @@ def test_missing_songs_and_queue_version(client, auth, env, monkeypatch):
     for bad, status in ((missing, 404), ([a, "falsch"], 422)):
         res = client.post("/api/player/play", headers=auth, json={"track_ids": bad, "allow_missing": True})
         assert res.status_code == status
-        assert client.get("/api/player", headers=auth).json()["queue"] == [b, a]
+        after = client.get("/api/player", headers=auth).json()
+        assert after["queue"] == [b, a] and after["queue_version"] == state["queue_version"]
     # Auch bei „Alle wiederholen“ keine Endlosschleife, wenn alles verschwunden ist.
     (env[0] / "A.flac").unlink()
     assert action("next")["state"] == "stopped"
@@ -151,8 +155,12 @@ def test_real_mpv_with_null_output(client, auth, env, monkeypatch):
     audio_file(env[0] / "B.mp3")
     client.post("/api/library/rescan", headers=auth)
     ids = [t["id"] for t in client.get("/api/tracks", headers=auth).json()["items"]]
-    result = client.post("/api/player/play", headers=auth, json={"track_ids":ids})
+    result = client.post("/api/player/play", headers=auth, json={"track_ids": ids, "start_paused": True})
     assert result.status_code == 200 and result.json()["track"]["id"] == ids[0]
+    assert result.json()["state"] == "paused"
+    with player.lock:
+        assert player.mpv.prop("pause") is True
+    assert client.post("/api/player/resume", headers=auth).json()["state"] == "playing"
     assert client.post("/api/player/pause", headers=auth).json()["state"] == "paused"
     state = client.post("/api/player/seek", headers=auth, json={"position_ms":500}).json()
     assert state["position_ms"] == 500
@@ -227,3 +235,34 @@ def test_shuffle_and_repeat(client, auth, env, monkeypatch):
     assert state["queue"] == ids[::-1] and state["index"] == 1 and state["shuffle"] is True
     state = action("mode", shuffle=False)
     assert state["queue"] == ids[::-1] and state["index"] == 1
+
+
+def test_paused_start_and_clear_queue(client, auth, env, monkeypatch):
+    player = client.app.state.player
+    player.mpv.close()
+    fake = FakeMpv()
+    monkeypatch.setattr(player, "mpv", fake)
+    monkeypatch.setattr(player, "reason", lambda: None)
+    audio_file(env[0] / "A.flac")
+    client.post("/api/library/rescan", headers=auth)
+    tid = client.get("/api/tracks", headers=auth).json()["items"][0]["id"]
+    url = "/api/player/"
+    body = {"track_ids": [tid], "position_ms": 350, "start_paused": True, "allow_missing": True}
+    paused = client.post(url + "play", headers=auth, json=body).json()
+    assert paused["state"] == "paused" and paused["position_ms"] == 350
+    assert fake.pauses and all(fake.pauses)
+    version = {"expected_queue_version": paused["queue_version"]}
+    new = client.post(url + "play", headers=auth, json={**body, **version, "track_ids": [tid, tid]}).json()
+    assert new["queue"] == [tid, tid]
+    stale = client.post(url + "play", headers=auth, json={**body, **version})
+    assert stale.status_code == 409 and stale.json()["code"] == "QUEUE_CHANGED"
+    assert client.post(url + "clear", headers=auth).status_code == 422
+    assert client.post(url + "clear", headers=auth, params=version).status_code == 409
+    assert client.get(url.rstrip("/"), headers=auth).json()["state"] == "paused"
+    stopped = client.post(url + "stop", headers=auth).json()
+    assert stopped["queue"] == [tid, tid]
+    version = {"expected_queue_version": stopped["queue_version"]}
+    cleared = client.post(url + "clear", headers=auth, params=version).json()
+    assert not cleared["queue"] and cleared["queue_version"] != stopped["queue_version"]
+    assert player.store.get("queue")[0] == []
+    assert client.post(url + "resume", headers=auth).json()["track"] is None

@@ -326,6 +326,10 @@ def test_server_handoff_and_compact_poll(request, monkeypatch):
     tab.select_option("#target", "browser")
     pw.expect(tab.locator("#target")).to_be_enabled()
     assert tab.evaluate("JSON.parse(localStorage.getItem('ora.player')).queue") == [tid, ids[2], tid]
+    pw.expect(tab.get_by_role("button", name="Leeren", exact=True)).to_be_visible()
+    tab.locator("tr.unavailable button").click(timeout=5000)
+    pw.expect(tab.locator("tr.unavailable")).to_have_count(0)
+    assert tab.request.get("/api/player").json()["queue"] == [tid, ids[2], tid]
 
 
 def test_catalog_change_does_not_clear_loaded_metadata(page, env):
@@ -363,3 +367,155 @@ def test_resume_before_metadata(page):
         assert tab.evaluate("JSON.parse(localStorage.getItem('ora.player')).position") == 500
     finally:
         tab.close()
+
+
+def test_paused_handoff_and_last_removal(request, monkeypatch):
+    from test_player import FakeMpv
+
+    monkeypatch.setattr("app.player.Mpv", FakeMpv)
+    monkeypatch.setattr("app.player.Player.reason", lambda self: None)
+    first = request.getfixturevalue("page")
+    tid = first.locator("tr.row").get_attribute("data-id")
+    first.evaluate("""id => localStorage.setItem('ora.player', JSON.stringify({
+        queue: [id], index: 0, position: 500}))""", tid)
+    tab = first.context.new_page()
+    request.addfinalizer(tab.close)
+    tab.goto("/#/warteschlange", wait_until="networkidle")
+    with tab.expect_response("**/api/player/play", timeout=5000) as response:
+        tab.select_option("#target", "server")
+    assert response.value.json()["state"] == "paused"
+    pw.expect(tab.locator("#target")).to_be_enabled()
+    pw.expect(tab.get_by_role("button", name="Stoppen", exact=True)).to_be_visible()
+    tab.get_by_role("button", name="Aus der Warteschlange entfernen", exact=True).click(timeout=5000)
+    pw.expect(tab.locator("#view .empty")).to_contain_text("Warteschlange ist leer")
+    assert tab.request.get("/api/player").json()["queue"] == []
+
+
+def test_stale_playlist_view(page):
+    tid = page.locator("tr.row").get_attribute("data-id")
+    headers = {"X-Ora-Web": "1"}
+    playlist = page.request.post("/api/playlists", headers=headers,
+                                 data={"name": "Fahrt", "track_ids": [tid] * 3}).json()
+    base = "/api/playlists/" + playlist["id"]
+    page.goto("/#/playlist/" + playlist["id"])
+    rows = page.locator("#view .play-btn")
+    pw.expect(rows).to_have_count(3)
+    assert page.request.delete(base + "/tracks/0", headers=headers).ok
+    remove = page.get_by_role("button", name="Aus der Playlist entfernen", exact=True).first
+    with page.expect_response("**/tracks/0*", timeout=5000) as response:
+        remove.click(timeout=5000)
+    assert response.value.status == 409
+    pw.expect(rows).to_have_count(2)
+    remove.click(timeout=5000)
+    pw.expect(rows).to_have_count(1)
+
+
+def test_album_filter_survives_rescan(page, env):
+    page.goto("/#/alben")
+    field = page.get_by_role("searchbox", name="Alben filtern")
+    field.fill("Frisch", timeout=5000)
+    records = page.locator("#view .record:visible")
+    pw.expect(records).to_have_count(0)
+    audio_file(env[0] / "neu.flac", {"album": "Frisch", "artist": "Test"})
+    assert page.request.post("/api/library/rescan", headers={"X-Ora-Web": "1"}).ok
+    pw.expect(records).to_have_count(1, timeout=8000)
+    pw.expect(field).to_be_focused()
+    pw.expect(field).to_have_value("Frisch")
+    field.fill("")
+    pw.expect(records).to_have_count(2)
+
+
+def test_old_tab_preserves_newer_queue(page):
+    page.locator(".play-btn").click()
+    page.wait_for_function("() => document.querySelector('audio').readyState >= 1", timeout=5000)
+    page.locator("audio").evaluate("el => el.pause()")
+    with page.context.new_page() as other:
+        other.goto("/#/warteschlange")
+        other.get_by_role("button", name="Leeren", exact=True).click(timeout=5000)
+        pw.expect(other.locator("#view .empty")).to_contain_text("Warteschlange ist leer")
+        page.goto("about:blank")
+        assert other.evaluate("JSON.parse(localStorage.getItem('ora.player')).queue") == []
+
+
+def test_wait_for_server_queue_before_edit(request, monkeypatch):
+    from test_player import FakeMpv
+
+    monkeypatch.setattr("app.player.Mpv", FakeMpv)
+    monkeypatch.setattr("app.player.Player.reason", lambda self: None)
+    page = request.getfixturevalue("page")
+    tid = page.locator("tr.row").get_attribute("data-id")
+    page.evaluate("""id => localStorage.setItem('ora.player', JSON.stringify({
+        target: 'server', queue: [id, id], index: 0}))""", tid)
+    with page.context.new_page() as tab:
+        tab.route("**/api/player", lambda route: route.abort())
+        tab.goto("/#/warteschlange", wait_until="networkidle")
+        tab.get_by_role("button", name="Aus der Warteschlange entfernen", exact=True).first.click(timeout=5000)
+        pw.expect(tab.locator("#toast")).to_contain_text("Warteschlange", timeout=2500)
+        assert page.request.get("/api/player").json()["queue"] == []
+        # Der Server liefert später genau dieselbe Liste wie der lokale Speicher.
+        assert page.request.post("/api/player/play", headers={"X-Ora-Web": "1"},
+                                 data={"track_ids": [tid, tid], "start_index": 0}).ok
+        with tab.expect_response("**/api/player?known_queue=*", timeout=5000):
+            tab.unroute("**/api/player")
+        tab.get_by_role("button", name="Aus der Warteschlange entfernen", exact=True).first.click(timeout=5000)
+        pw.expect(tab.locator("tr[data-queue]")).to_have_count(1)
+
+
+def test_old_tab_automatic_next_preserves_newer_queue(page):
+    tid = page.locator("tr.row").get_attribute("data-id")
+    page.evaluate("""id => localStorage.setItem('ora.player', JSON.stringify({
+        queue: [id, id], index: 0}))""", tid)
+    with page.context.new_page() as tab:
+        tab.goto("/#/warteschlange", wait_until="networkidle")
+        tab.click("#btn-toggle")
+        tab.wait_for_function("() => document.querySelector('audio').readyState >= 1", timeout=5000)
+        tab.locator("audio").evaluate("a => a.pause()")
+        page.evaluate("localStorage.setItem('ora.player', JSON.stringify({queue: [], index: -1}))")
+        tab.locator("audio").evaluate("a => a.dispatchEvent(new Event('ended'))")
+        pw.expect(tab.locator("tr.playing")).to_have_attribute("data-queue", "1")
+        assert page.evaluate("JSON.parse(localStorage.getItem('ora.player')).queue") == []
+
+
+def test_volume_from_second_tab_keeps_resume_position(page):
+    page.click(".play-btn")
+    page.wait_for_function("() => document.querySelector('audio').readyState >= 1", timeout=5000)
+    page.locator("audio").evaluate("a => a.pause()")
+    saved = page.evaluate("""() => {
+        const previous = JSON.parse(localStorage.getItem('ora.player'));
+        localStorage.setItem('ora.player', JSON.stringify({...previous, volume: 27}));
+        document.querySelector('audio').currentTime = 0.4;
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new Event('pagehide'));
+        return JSON.parse(localStorage.getItem('ora.player'));
+    }""")
+    assert saved["volume"] == 27 and saved["position"] == 400
+
+
+def test_rapid_playlist_removals(page):
+    tid = page.locator("tr.row").get_attribute("data-id")
+    playlist = page.request.post("/api/playlists", headers={"X-Ora-Web": "1"},
+                                 data={"name": "Fahrt", "track_ids": [tid] * 3}).json()
+    page.goto("/#/playlist/" + playlist["id"])
+    remove = page.get_by_role("button", name="Aus der Playlist entfernen", exact=True)
+    pw.expect(remove).to_have_count(3)
+    remove.evaluate_all("buttons => { buttons[0].click(); buttons[2].click(); }")
+    pw.expect(remove).to_have_count(1)
+
+
+def test_rapid_server_queue_edits(request, monkeypatch):
+    from test_player import FakeMpv
+
+    monkeypatch.setattr("app.player.Mpv", FakeMpv)
+    monkeypatch.setattr("app.player.Player.reason", lambda self: None)
+    tab = request.getfixturevalue("page")
+    tab.select_option("#target", "server")
+    pw.expect(tab.locator("#target")).to_be_enabled()
+    add = tab.get_by_role("button", name="Zur Warteschlange hinzufügen", exact=True)
+    with tab.expect_request("**/api/player/play", timeout=5000) as first:
+        add.evaluate("button => { button.click(); button.click(); }")
+    assert first.value.post_data_json["expected_queue_version"]
+    tab.goto("/#/warteschlange")
+    remove = tab.get_by_role("button", name="Aus der Warteschlange entfernen", exact=True)
+    pw.expect(remove).to_have_count(2)
+    remove.evaluate_all("buttons => { buttons[0].click(); buttons[1].click(); }")
+    pw.expect(tab.locator("#view .empty")).to_contain_text("Warteschlange ist leer")

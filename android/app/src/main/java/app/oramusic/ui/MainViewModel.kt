@@ -160,10 +160,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var folderJob: Job? = null
     private var playlistJob: Job? = null
     private var searchJob: Job? = null
+    private var refreshJob: Job? = null
+    /** Zuletzt geoeffnetes Album und zuletzt geoeffnete Playlist (auch waehrend sie noch laden). */
+    private var albumId: String? = null
+    private var playlistId: String? = null
+    private val offlineViews = OfflineViews()
+    private var lastQuery = ""
     /** Zuletzt geoeffneter Ordner (auch waehrend er noch laedt). */
     private var folderPath: String? = null
     /** Stand der Bibliothek auf dem Server beim letzten Laden; null = noch unbekannt. */
     private var libraryStamp: String? = null
+    private val playlistEditor = PlaylistEditor(playlistDetail, { guard(block = it) }, ::reloadPlaylist)
+    private val favoriteToggles = FavoriteToggles(
+        favoriteIds, favorites,
+        send = { id, on -> guard { api.setFavorite(id, on) } },
+        fetch = {
+            var fresh: List<Track>? = null
+            bestEffort { fresh = api.favorites() }
+            fresh
+        },
+    )
     private var foreground = false
     private var pollJob: Job? = null
 
@@ -227,6 +243,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             albumDetail.value = null
             folderDetail.value = null
             folderPath = null
+            albumId = null
+            playlistId = null
+            offlineViews.clear()
             libraryStamp = null
             serverState = null
             server.value = NowPlaying(available = false)
@@ -243,8 +262,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAll() {
         libraryLoading.value = true
-        viewModelScope.launch {
-            val online = guard(offline = {
+        refreshJob = viewModelScope.launch {
+            val online = guard(OfflineView.LIBRARY, offline = {
                 val a = ora.offline.albums()
                 if (a.isNotEmpty()) albums.value = a
             }) {
@@ -253,7 +272,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 connectionError.value = null
             }
             libraryLoading.value = false
-            if (online) ora.updater.check()
+            if (online) {
+                // Offene Ansichten, die noch die Offline-Kopie zeigen, gleich mit auffrischen
+                val stale = offlineViews.takeStale()
+                if (OfflineView.FOLDER in stale) folderPath?.let { openFolder(it) }
+                if (OfflineView.ALBUM in stale) albumId?.let { openAlbum(it) }
+                if (OfflineView.PLAYLIST in stale) playlistId?.let { openPlaylist(it) }
+                if (OfflineView.SEARCH in stale) search(lastQuery)
+                ora.updater.check()
+            }
             loadListsNow()
             if (online) ora.offline.requestSync()
             pollServerOnce()
@@ -298,10 +325,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openAlbum(id: String) {
         albumError.value = null
+        albumId = id
         if (albumDetail.value?.album?.id != id) albumDetail.value = null
         albumJob?.cancel()
         albumJob = viewModelScope.launch {
-            guard(offline = {
+            guard(OfflineView.ALBUM, offline = {
                 ora.offline.album(id)?.let { albumDetail.value = it.copy(tracks = ora.offline.playable(it.tracks)) }
             }) {
                 try {
@@ -321,7 +349,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         folderPath = path
         folderJob?.cancel()
         folderJob = viewModelScope.launch {
-            guard(offline = {
+            guard(OfflineView.FOLDER, offline = {
                 (if (path.isEmpty()) ora.offline.rootFolder() else ora.offline.folder(path))
                     ?.let { folderDetail.value = it.copy(tracks = ora.offline.playable(it.tracks)) }
             }) {
@@ -341,10 +369,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchError.value = null
         val query = q.trim()
+        lastQuery = query
         searching.value = query.isNotEmpty()
         if (query.isEmpty()) { search.value = null; return }
         searchJob = viewModelScope.launch {
-            guard(offline = { search.value = searchDownloaded(query) }) {
+            guard(OfflineView.SEARCH, offline = { search.value = searchDownloaded(query) }) {
                 try {
                     search.value = api.search(query).also { syncFavorites(it.tracks) }
                 } catch (e: ApiException) {
@@ -383,7 +412,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadListsNow() {
         if (session.value == null) return
-        guard(offline = {
+        guard(OfflineView.LISTS, offline = {
             val fav = ora.offline.favorites()
             val pls = ora.offline.playlists()
             if (fav != null || pls.isNotEmpty()) {
@@ -401,27 +430,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Herz umschalten – sofort anzeigen, bei Fehler zuruecknehmen. */
     fun toggleFavorite(id: String) {
-        val on = id !in favoriteIds.value
-        favoriteIds.value = if (on) favoriteIds.value + id else favoriteIds.value - id
-        if (!on) favorites.value = favorites.value.filter { it.id != id }
         viewModelScope.launch {
-            val ok = guard { api.setFavorite(id, on) }
-            if (!ok) favoriteIds.value = if (on) favoriteIds.value - id else favoriteIds.value + id
-            bestEffort { favorites.value = api.favorites() }
+            val ok = favoriteToggles.toggle(id)
             if (ok && ora.offline.isPinned(OfflineKeys.FAVORITES)) ora.offline.requestSync()
         }
     }
 
     fun openPlaylist(id: String) {
         playlistError.value = null
+        playlistId = id
         if (playlistDetail.value?.playlist?.id != id) playlistDetail.value = null
         playlistJob?.cancel()
         playlistJob = viewModelScope.launch {
-            guard(offline = {
+            guard(OfflineView.PLAYLIST, offline = {
                 ora.offline.playlist(id)?.let { playlistDetail.value = it.copy(tracks = ora.offline.playable(it.tracks)) }
             }) {
                 try {
-                    playlistDetail.value = api.playlist(id).also { syncFavorites(it.tracks) }
+                    playlistEditor.unlessEdited(id) { api.playlist(id) }
+                        ?.let { playlistDetail.value = it; syncFavorites(it.tracks) }
                 } catch (e: ApiException) {
                     if (e.isGone) playlistError.value = "Playlist nicht gefunden."
                     else throw e
@@ -444,13 +470,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun renamePlaylist(id: String, name: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            if (guard { api.renamePlaylist(id, name.trim()) }) reloadPlaylist(id)
+            playlistEditor.update(id) { api.renamePlaylist(id, name.trim(), it) }
         }
     }
 
     fun deletePlaylist(id: String) {
         viewModelScope.launch {
             if (guard { api.deletePlaylist(id) }) {
+                if (playlistId == id) playlistId = null
                 if (playlistDetail.value?.playlist?.id == id) playlistDetail.value = null
                 ora.offline.unpin(OfflineKeys.playlist(id))
                 bestEffort { playlists.value = api.playlists() }
@@ -461,28 +488,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addToPlaylist(id: String, ids: List<String>) {
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            if (guard { api.addToPlaylist(id, ids) }) {
+            if (playlistEditor.update(id) { api.addToPlaylist(id, ids, it) }) {
                 val name = playlists.value.firstOrNull { it.id == id }?.name ?: "Playlist"
                 message.value = "Zu \"$name\" hinzugefügt"
-                reloadPlaylist(id)
             }
         }
     }
 
     fun removeFromPlaylist(id: String, position: Int) {
-        viewModelScope.launch { if (guard { api.removeFromPlaylist(id, position) }) reloadPlaylist(id) }
+        viewModelScope.launch { playlistEditor.remove(id, position) { api.removeFromPlaylist(id, position, it) } }
     }
 
     fun movePlaylistTrack(id: String, from: Int, to: Int) {
         if (from == to || to < 0) return
-        viewModelScope.launch { if (guard { api.movePlaylistTrack(id, from, to) }) reloadPlaylist(id) }
+        viewModelScope.launch { playlistEditor.move(id, from, to) { api.movePlaylistTrack(id, from, to, it) } }
     }
 
     private suspend fun reloadPlaylist(id: String) {
         bestEffort { playlists.value = api.playlists() }
-        if (playlistDetail.value?.playlist?.id == id) bestEffort {
-            val fresh = api.playlist(id)
-            if (playlistDetail.value?.playlist?.id == id) playlistDetail.value = fresh
+        if (playlistId == id) bestEffort {
+            val fresh = playlistEditor.unlessEdited(id) { api.playlist(id) }
+            if (fresh != null && playlistId == id) playlistDetail.value = fresh
         }
         if (ora.offline.isPinned(OfflineKeys.playlist(id))) ora.offline.requestSync()
     }
@@ -561,11 +587,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Fuehrt einen Serveraufruf aus und uebersetzt Fehler in Hinweise fuer die Oberflaeche.
-     * [offline] zeigt ohne Netz stattdessen die heruntergeladene Kopie.
+     * [offline] zeigt ohne Netz stattdessen die heruntergeladene Kopie in der Ansicht [view].
+     * Antwortet der Server nach einem Ausfall wieder, wird alles aufgefrischt, was noch die Kopie zeigt.
      */
-    private suspend fun guard(offline: (suspend () -> Unit)? = null, block: suspend () -> Unit): Boolean = try {
+    private suspend fun guard(
+        view: OfflineView? = null, offline: (suspend () -> Unit)? = null, block: suspend () -> Unit,
+    ): Boolean = try {
         block()
         offlineMode.value = false
+        if (offlineViews.succeeded(view) && session.value != null && refreshJob?.isActive != true) refreshAll()
         true
     } catch (e: ApiException) {
         // Durch eine neuere Anfrage ersetzt: deren Ergebnis nicht mit der alten Antwort ueberschreiben
@@ -577,6 +607,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             e.isNetwork -> {
                 offlineMode.value = true
+                offlineViews.failed(view)
                 ora.offline.awaitLoaded()
                 offline?.invoke()
                 connectionError.value = if (e.code == ApiException.HTTPS_REQUIRED)
@@ -585,6 +616,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Kein Netz – du siehst deine heruntergeladene Musik. \"Erneut versuchen\", sobald Netz da ist."
                 else "Keine Verbindung zum Server. Internet/WLAN prüfen und \"Erneut versuchen\" tippen."
             }
+            e.status == 409 -> message.value = e.message
             else -> connectionError.value = e.message
         }
         false

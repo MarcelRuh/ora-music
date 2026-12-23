@@ -240,7 +240,7 @@ class OfflineStore(private val app: OraApp) {
         val key = OfflineKeys.playlist(id)
         val pin = _index.value.pins[key] ?: return null
         val tracks = tracksOf(key).mapIndexed { i, t -> t.copy(position = i) }
-        return PlaylistDetail(Playlist(id, pin.title, tracks.size, null, pin.coverUrl), tracks)
+        return PlaylistDetail(Playlist(id, pin.title, tracks.size, null, pin.coverUrl), tracks, offline = true)
     }
 
     /** Album aus einer Merkliste – sonst aus gespeicherten Titeln dieses Albums (z. B. aus Favoriten). */

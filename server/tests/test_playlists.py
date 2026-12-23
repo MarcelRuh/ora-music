@@ -116,3 +116,21 @@ def test_web_cookie_needs_header(client, env, ids):
     r = client.put(f"/api/favorites/{ids['A']}")
     assert r.status_code == 403 and r.json()["code"] == "CSRF_CHECK_FAILED"
     assert client.put(f"/api/favorites/{ids['A']}", headers={"X-Ora-Web": "1"}).status_code == 200
+
+
+def test_stale_playlist_positions(client, auth, ids):
+    tracks = [ids["A"], ids["B"], ids["C"]]
+    playlist = client.post("/api/playlists", headers=auth, json={"name": "Fahrt", "track_ids": tracks}).json()
+    base = "/api/playlists/" + playlist["id"]
+    version = {"expected_updated_at": playlist["updated_at"]}
+    assert client.delete(base + "/tracks/0", headers=auth, params=version).status_code == 200
+    stale = client.post(base + "/move", headers=auth, params=version,
+                        json={"from_position": 0, "to_position": 1})
+    assert stale.status_code == 409 and stale.json()["code"] == "PLAYLIST_CHANGED"
+    assert client.delete(base + "/tracks/0", headers=auth, params=version).status_code == 409
+    assert client.patch(base, headers=auth, params=version, json={"name": "Neu"}).status_code == 409
+    assert client.post(base + "/tracks", headers=auth, params=version, json={"track_ids": tracks}).status_code == 409
+    current = client.get(base, headers=auth).json()
+    assert [t["id"] for t in current["tracks"]] == tracks[1:]
+    version = {"expected_updated_at": current["playlist"]["updated_at"]}
+    assert client.delete(base + "/tracks/0", headers=auth, params=version).status_code == 200

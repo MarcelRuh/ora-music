@@ -374,30 +374,30 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
 /** Menue oben rechts: Wiedergabe, Nach Updates suchen, Abmelden (mit Rueckfrage, wenn Downloads auf dem Handy liegen). */
 @Composable
 fun MoreMenu(vm: MainViewModel) {
-    var open by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
     var askLogout by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     val index by vm.offlineIndex.collectAsState()
     Box {
-        IconButton({ open = true }) { Icon(Icons.Filled.MoreVert, "Weitere Optionen") }
-        DropdownMenu(open, { open = false }) {
+        IconButton({ menuExpanded = true }) { Icon(Icons.Filled.MoreVert, "Weitere Optionen") }
+        DropdownMenu(menuExpanded, { menuExpanded = false }) {
             DropdownMenuItem(
                 text = { Text("Wiedergabe") },
                 leadingIcon = { Icon(Icons.Filled.Tune, null) },
-                onClick = { open = false; settings = true },
+                onClick = { menuExpanded = false; settings = true },
             )
             if (vm.updatesEnabled) {
                 DropdownMenuItem(
                     text = { Text("Nach Updates suchen") },
                     leadingIcon = { Icon(Icons.Filled.SystemUpdate, null) },
-                    onClick = { open = false; vm.checkForUpdate() },
+                    onClick = { menuExpanded = false; vm.checkForUpdate() },
                 )
             }
             DropdownMenuItem(
                 text = { Text("Abmelden") },
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null) },
                 onClick = {
-                    open = false
+                    menuExpanded = false
                     if (index.pins.isEmpty() && index.unassigned.isEmpty()) vm.logout() else askLogout = true
                 },
             )
@@ -1155,9 +1155,9 @@ fun PlaylistScreen(vm: MainViewModel, id: String, onClosed: () -> Unit) {
             TrackRow(
                 vm, t, showAlbum = true, leading = "${i + 1}",
                 actions = listOf(
-                    TrackAction("Nach oben", Icons.Filled.ArrowUpward, enabled = i > 0) { vm.movePlaylistTrack(id, pos, d.positionAt(i - 1)) },
-                    TrackAction("Nach unten", Icons.Filled.ArrowDownward, enabled = i < d.tracks.lastIndex) { vm.movePlaylistTrack(id, pos, d.positionAt(i + 1)) },
-                    TrackAction("Aus Playlist entfernen", Icons.Filled.Close) { vm.removeFromPlaylist(id, pos) },
+                    TrackAction("Nach oben", Icons.Filled.ArrowUpward, enabled = !d.offline && i > 0) { vm.movePlaylistTrack(id, pos, d.positionAt(i - 1)) },
+                    TrackAction("Nach unten", Icons.Filled.ArrowDownward, enabled = !d.offline && i < d.tracks.lastIndex) { vm.movePlaylistTrack(id, pos, d.positionAt(i + 1)) },
+                    TrackAction("Aus Playlist entfernen", Icons.Filled.Close, enabled = !d.offline) { vm.removeFromPlaylist(id, pos) },
                 ),
             ) { vm.playTracks(d.tracks, i) }
         }

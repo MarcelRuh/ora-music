@@ -270,6 +270,9 @@ class Player:
                 raise unavailable(reason)
             try:
                 self.refresh()
+                expected = body.get("expected_queue_version")
+                if expected is not None and expected != self.queue_version:
+                    raise Problem(409, "QUEUE_CHANGED", "Die Warteschlange wurde inzwischen geändert. Bitte prüfe die Liste.")
                 if action == "play":
                     ids = body["track_ids"]
                     index = body["start_index"]
@@ -277,22 +280,27 @@ class Player:
                         raise Problem(422, "INVALID_QUEUE", "Wähle einen gültigen Starttitel.")
                     if not body.get("allow_missing"):
                         self.library.validate_queue(ids)
-                    previous = self.queue, self.order
+                    previous = self.queue, self.order, self.queue_version
                     if self.shuffle and not body.get("keep_order"):
                         (self.queue, self.order), index = self.shuffled(ids, index), 0
                     else:
                         self.queue, self.order = ids, None
                     try:
-                        if not self.load_available(index, position=body["position_ms"]):
+                        if not self.load_available(index, position=body["position_ms"], paused=body.get("start_paused", False)):
                             raise missing()
                     except Exception:
-                        self.queue, self.order = previous
+                        # Kein Wechsel nach außen – auch die Versionskennung bleibt gültig.
+                        self._queue, self.order, self.queue_version = previous
                         raise
                 elif action == "volume":
                     self.change_volume(body["volume"])
-                elif action == "stop" and self.track:
-                    self.mpv.command("stop")
-                    self.reset()
+                elif action in ("stop", "clear"):
+                    if self.track:
+                        self.mpv.command("stop")
+                        self.reset()
+                    if action == "clear":
+                        self.queue, self.index, self.order = (), 0, None
+                        self.save()
                 elif action in ("toggle", "resume") and self.track is None and self.queue:
                     if not self.load_available(self.index):
                         raise missing()

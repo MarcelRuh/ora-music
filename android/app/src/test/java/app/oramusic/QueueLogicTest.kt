@@ -68,4 +68,12 @@ class QueueLogicTest {
         assertEquals(listOf(a, b, c), QueueLogic.preferArtist(listOf(a, b, c), null))
         assertEquals(listOf(a, b, c), QueueLogic.preferArtist(listOf(a, b, c), "Unbekannt"))
     }
+
+    @Test fun lastQueueBelongsToTheAccountThatPlayedIt() {
+        val home = "https://musik.example.de"
+        assertTrue(QueueLogic.mayResume(home, "anna", home, "anna"))
+        assertFalse(QueueLogic.mayResume(home, "anna", home, "ben"))
+        assertFalse(QueueLogic.mayResume(home, "anna", "https://andere.example.de", "anna"))
+        assertTrue(QueueLogic.mayResume(null, null, home, "anna")) // von einer aelteren App-Version gespeichert
+    }
 }
