@@ -241,3 +241,14 @@ Davor: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-25
 1. Von 1.3.0 über das Update-Banner aktualisieren. Anmeldung, gespeicherte Downloads, Wiedergabeposition und Favoriten nach dem Update kontrollieren.
 2. Unter Android 17 den Heimnetzzugriff zunächst ablehnen und einen Download offline abspielen. Zugriff dann über die Schaltfläche freigeben, die Bibliothek öffnen und direkt im Heimnetz streamen. Auch mit der öffentlichen HTTPS-Adresse testen.
 3. Auf einem Gerät mit Android 8 sowie in Android Auto Bibliothek, Sprachsuche, Spulen und Wiederaufnahme mit und ohne Netz prüfen.
+
+## Version 1.4.1 vom 23.12.2026
+
+- Server und Webplayer bestanden 126 Tests mit `pytest -W error`, darunter Chromium-Tests für die Titelbilder bis 320 Pixel Breite. Pyflakes, JavaScript-Syntax und Compose-Konfigurationen wurden geprüft.
+- Der Test für bestehende Bibliotheken prüft den Hintergrundscan mit unveränderten Opus-Dateien und den Erhalt der Favoriten. Lokal mit yt-dlp eingebettete Bilder wurden in Opus, Ogg, M4A und MP3 wiedererkannt.
+- Android bestand in Debug und Release jeweils 119 Unit-Tests, darunter der Offline-Abruf von Covern nach einem Neustart. Beide Builds und Lint liefen ohne Warnungen.
+- Die signierte `ORA-Music-1.4.1.apk` hat den Paketnamen `app.oramusic`, Versionscode 6 und dasselbe Signaturzertifikat wie 1.4.0. Größe 18582410 Bytes, SHA-256 `0737d8a6ae620c50682cfff93e05a3b326d2b61a43a08ec6c781683c8a5f7a76`. Der lokale Server lieferte nach Anmeldung die geprüfte APK aus und lehnte den Abruf ohne Anmeldung ab.
+
+### Noch am Gerät zu prüfen
+
+Von 1.4.0 über das Update-Banner aktualisieren, im WLAN die Bilder bestehender Downloads abgleichen und nach einem Neustart im Flugmodus die Bilder in den Titellisten, im Player und auf dem Sperrbildschirm prüfen. Android Auto separat testen.

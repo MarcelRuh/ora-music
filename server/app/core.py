@@ -89,6 +89,7 @@ class Store:
                 CREATE INDEX IF NOT EXISTS tracks_by_album ON tracks(album_id, disc_no, track_no);
                 CREATE INDEX IF NOT EXISTS tracks_with_artwork ON tracks(album_id, artwork)
                     WHERE artwork IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS tracks_by_artwork ON tracks(artwork) WHERE artwork IS NOT NULL;
                 CREATE VIEW IF NOT EXISTS albums AS SELECT album_id AS id, album AS title,
                     album_artist AS artist, MIN(year) AS year, COUNT(*) AS track_count,
                     SUM(duration_ms) AS duration_ms, MAX(artwork) AS artwork
@@ -270,5 +271,5 @@ class Store:
         with self.db() as db:
             db.execute("DELETE FROM tokens WHERE hash=?", (hashed,))
 
-    def sig(self, album_id):
-        return hmac.digest(self.secret, album_id.encode(), "sha256").hex()[:32]
+    def sig(self, cover_id):
+        return hmac.digest(self.secret, cover_id.encode(), "sha256").hex()[:32]

@@ -4,7 +4,7 @@ Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver – im **Ora-Design**. Die 
 
 | Teil | Ort |
 |---|---|
-| Server (FastAPI, SQLite, mpv) | `server/`, fertiges Image `ghcr.io/marcelruh/ora-music` (amd64/arm64, wöchentlich neu gebaut für ein aktuelles yt-dlp) oder lokal gebaut `ora-music-server:1.4.0` |
+| Server (FastAPI, SQLite, mpv) | `server/`, fertiges Image `ghcr.io/marcelruh/ora-music` (amd64/arm64, wöchentlich neu gebaut für ein aktuelles yt-dlp) oder lokal gebaut `ora-music-server:1.4.1` |
 | Android-App (Kotlin, Compose, Media3) | `android/`, signierte Release-APK `android/app/build/outputs/apk/release/app-release.apk` (Paket `app.oramusic`); die aktuelle APK steckt auch im Server-Image (Updates in der App, Download in der Verwaltung) |
 | Compose / ZimaOS | `compose.yaml`, `compose.audio.yaml`, `zimaos/ora-music.compose.yaml`, `.env.example` |
 | Logo / Icons | `branding/ora-music-logo.png`, Icons erzeugt mit `branding/make_icons.py` |
@@ -18,7 +18,7 @@ Eigene Musikbibliothek (MP3/FLAC) auf dem Heimserver – im **Ora-Design**. Die 
 cp .env.example .env            # Pfade, ORA_ADMIN_PASSWORD, ORA_TRUSTED_PROXIES anpassen
 sudo install -d -o 1000 -g 1000 /DATA/AppData/ora-music   # Datenordner = ORA_DATA_HOST_DIR
 sudo install -d -o 1000 -g 1000 /DATA/Media/Music             # Musikordner = ORA_MUSIC_HOST_DIR, für Downloads beschreibbar
-sudo docker build -t ora-music-server:1.4.0 ./server
+sudo docker build -t ora-music-server:1.4.1 ./server
 sudo docker compose up -d
 sudo docker compose ps          # Status "healthy"
 ```
@@ -29,7 +29,7 @@ Für ZimaOS und den Nginx Proxy Manager siehe [`docs/ANLEITUNG.md`](docs/ANLEITU
 
 ## 2. Anmeldung
 
-1. `ORA-Music-1.4.0.apk` auf das Handy kopieren und installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
+1. `ORA-Music-1.4.1.apk` auf das Handy kopieren und installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
 2. App öffnen und die **Server-Adresse** eintragen. Im vertrauenswürdigen Heimnetz direkt über `http://<LAN-IP>:8780`, bei öffentlichen Adressen und Proxys ab 1.4.0 ausschließlich über `https://<deine-domain>`. Ab Android 17 bei einem lokalen Server den Zugriff auf das Heimnetz erlauben.
 3. **Benutzername** und **Passwort** aus `.env` eingeben (`ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD`). Das Token wird verschlüsselt im Android-Keystore gespeichert.
 4. Android Auto nutzt dieselbe Anmeldung. Ohne Anmeldung zeigt das Auto nur den Hinweis „Bitte zuerst ORA Music auf dem Handy anmelden“.
@@ -51,7 +51,7 @@ Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und 
 - **Ordner (Startseite):** Die Musik so, wie sie auf der Platte liegt – Pfadleiste, Unterordner als Kacheln, Titel darunter. „Ordner abspielen“ spielt alle Titel des Ordners der Reihe nach; Titel ohne Tags erscheinen mit ihrem Dateinamen.
 - Im **Web-Player** kannst du ganze Ordner, Alben oder die gesamte Bibliothek abspielen und mischen. Die Taste `/` öffnet die Suche, die Leertaste pausiert und startet. Die Warteschlange lässt sich über „…“ umsortieren. Der Browser merkt sich die Position. In der Verwaltung kannst du die Streamingqualität für diesen Browser auf 96, 128 oder 192 kbit/s begrenzen. Unten rechts wechselst du zwischen Browser und Server-Lautsprechern.
 - **Favoriten, Playlists, Zufall/Wiederholen:** Herz bei jedem Titel, eigene Playlists (anlegen, umbenennen, sortieren), Zufall und Wiederholen (aus/alle/Titel) – im Web-Player, in der App und in Android Auto, gespeichert auf dem Server.
-- **Downloads:** YouTube-Videos und ganze Playlists als Audio direkt in einen Ordner laden (z. B. `Remix1/YouTube`), Playlists auf Wunsch in einem eigenen Unterordner. Formate: *Original* (beste Qualität, Opus/M4A ohne Umwandlung), *M4A* oder *MP3*. Titel, Interpret, Album, Tracknummer und Cover werden eingetragen, die Bibliothek wird danach automatisch neu eingelesen. Dafür muss der Musikordner beschreibbar sein (Anleitung, Abschnitt 9). **Lade nur Inhalte herunter, die du herunterladen darfst** (eigene Uploads, gemeinfreie oder passend lizenzierte Musik).
+- **Downloads:** YouTube-Videos und ganze Playlists als Audio direkt in einen Ordner laden (z. B. `Remix1/YouTube`), Playlists auf Wunsch in einem eigenen Unterordner. Formate: *Original* (beste Qualität, Opus/M4A ohne Umwandlung), *M4A* oder *MP3*. Der Server übernimmt verfügbare Metadaten und Bilder, auch aus Opus-Dateien. Nach dem Download liest er die Bibliothek automatisch neu ein. Jeder Titel kann sein eigenes Cover haben. Dafür muss der Musikordner beschreibbar sein (Anleitung, Abschnitt 9). **Lade nur Inhalte herunter, die du herunterladen darfst** (eigene Uploads, gemeinfreie oder passend lizenzierte Musik).
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, **Lautstärke-Ausgleich** (Stand der Messung, Schalter für Server-Lautsprecher und diesen Browser), **iPhone & Subsonic** (Zugang ein/aus, Adresse und eigenes Passwort), Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden, **Android-App** (Version auf dem Server und „APK herunterladen“ für die Erstinstallation).
 
 Passwort vergessen? Neuen Wert in `ORA_ADMIN_PASSWORD` eintragen und den Container neu starten (meldet alle Geräte ab).
@@ -82,7 +82,7 @@ Ohne das Python-Paket Playwright überspringt pytest die Browser-Tests. Der GitH
 
 ## Sicherheit
 
-- Bibliothek, Streams, Cover und Fernsteuerung sind nur mit Anmeldung erreichbar (401 ohne Token).
+- Bibliothek, Streams und Fernsteuerung erfordern eine Anmeldung. Cover sind auch über den signierten Link des jeweiligen Bilds abrufbar.
 - `X-Forwarded-*`-Header werden nur von den IPs in `ORA_TRUSTED_PROXIES` ausgewertet.
 - Login: nach 5 Fehlversuchen 429 – das gilt auch für Subsonic-Apps.
 - Subsonic (`/rest`) ist standardmäßig aus und nutzt ein eigenes, zufälliges Passwort (in der Verwaltung neu erzeugbar); `ORA_SUBSONIC=off` sperrt die Schnittstelle ganz.

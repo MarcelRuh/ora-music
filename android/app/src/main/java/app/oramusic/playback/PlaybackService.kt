@@ -23,6 +23,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -155,10 +156,18 @@ class PlaybackService : MediaLibraryService() {
         )
         session = MediaLibrarySession.Builder(this, player, LibraryCallback())
             .setSessionActivity(open)
+            .setBitmapLoader(coverLoader())
             .build()
         // Schalter "Lautstaerke angleichen" wirkt sofort auf den laufenden Titel
         scope.launch { app.playbackPrefs.normalize.collect { applyGain() } }
     }
+
+    /** Cover fuer Benachrichtigung und Sperrbildschirm, zu Downloads auch ohne Netz. */
+    private fun coverLoader() = DataSourceBitmapLoader.Builder(this)
+        .setDataSourceFactory(DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.offline.covers.client)))
+        // Wie die Voreinstellung von Media3: grob vorverkleinern, genau verkleinert die Sitzung selbst
+        .setMaximumOutputDimension(MediaSession.getBitmapDimensionLimit(this) * 2 - 1)
+        .build()
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 

@@ -40,6 +40,8 @@ def watched(tmp_path):
 def test_relevant_filters_noise():
     assert relevant("song.MP3", IN_CLOSE_WRITE)
     assert relevant("cover.jpg", IN_CLOSE_WRITE)
+    assert relevant("Mein Titel.JPEG", IN_CLOSE_WRITE)
+    assert relevant("Titel.webp", IN_CLOSE_WRITE)
     assert relevant("Neues Album", IN_CREATE | IN_ISDIR)
     assert not relevant("song.mp3.part", IN_CLOSE_WRITE)
     assert not relevant("notes.txt", IN_CLOSE_WRITE)

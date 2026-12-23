@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -675,12 +676,16 @@ fun FolderCover(vm: MainViewModel, url: String?, modifier: Modifier) {
         Icon(Icons.Filled.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         if (url != null) {
             AsyncImage(url, null, vm.imageLoader, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            Box(Modifier.align(Alignment.BottomStart).padding(3.dp).clip(RoundedCornerShape(4.dp))
-                .background(Color.Black.copy(alpha = 0.6f)).padding(2.dp)) {
-                Icon(Icons.Filled.Folder, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary)
-            }
+            CoverBadge { Icon(Icons.Filled.Folder, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary) }
         }
     }
+}
+
+/** Kleines Abzeichen unten links auf einem Cover. */
+@Composable
+private fun BoxScope.CoverBadge(content: @Composable () -> Unit) {
+    Box(Modifier.align(Alignment.BottomStart).padding(3.dp).clip(RoundedCornerShape(4.dp))
+        .background(Color.Black.copy(alpha = 0.6f)).padding(2.dp)) { content() }
 }
 
 @Composable
@@ -790,7 +795,7 @@ fun removePinText(pin: Pin?): String = "\"${pin?.title.orEmpty()}\" wird vom Han
 data class TrackAction(val label: String, val icon: ImageVector, val enabled: Boolean = true, val run: () -> Unit)
 
 /**
- * Titelzeile mit Herz (Favorit) und Menue "Zur Playlist hinzufuegen".
+ * Titelzeile mit Cover, Nummer [leading], Herz (Favorit) und Menue "Zur Playlist hinzufuegen".
  * [actions] ergaenzt das Menue (z. B. in Playlists: verschieben, entfernen).
  */
 @Composable
@@ -819,9 +824,16 @@ fun TrackRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         leadingContent = {
-            Box(Modifier.widthIn(min = 28.dp)) {
-                if (current) Icon(Icons.Filled.GraphicEq, "Aktueller Titel", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                else Text(leading ?: "–", maxLines = 1)
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Cover(vm, vm.cover(t.coverUrl), Modifier.fillMaxSize())
+                if (current) Box(
+                    Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.6f)),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Filled.GraphicEq, "Aktueller Titel", tint = MaterialTheme.colorScheme.primary) }
+                else if (leading != null) CoverBadge {
+                    Text(leading, Modifier.padding(horizontal = 2.dp), color = Color.White, maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall)
+                }
             }
         },
         trailingContent = {
@@ -983,6 +995,7 @@ fun DownloadsSection(vm: MainViewModel, onOpen: (String) -> Unit) {
         pins.forEach { (key, pin) ->
             val total = pin.trackIds.size
             val ok = remember(pin, done) { pin.trackIds.count { it in done } }
+            val cover = remember(pin, index.tracks) { index.coverOf(pin) }
             val target: (() -> Unit)? = when {
                 key == OfflineKeys.FAVORITES -> { { onOpen(FAVORITES_KEY) } }
                 OfflineKeys.playlistId(key) != null -> { { onOpen(OfflineKeys.playlistId(key)!!) } }
@@ -1002,8 +1015,13 @@ fun DownloadsSection(vm: MainViewModel, onOpen: (String) -> Unit) {
                     }
                 },
                 leadingContent = {
-                    Icon(if (ok >= total) Icons.Filled.DownloadDone else Icons.Filled.Download, null,
-                        tint = if (ok >= total) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+                    Box(Modifier.size(48.dp)) {
+                        Cover(vm, vm.cover(cover), Modifier.fillMaxSize())
+                        CoverBadge {
+                            Icon(if (ok >= total) Icons.Filled.DownloadDone else Icons.Filled.Download, null, Modifier.size(14.dp),
+                                tint = if (ok >= total) MaterialTheme.colorScheme.primary else Color.White)
+                        }
+                    }
                 },
                 trailingContent = {
                     Row(verticalAlignment = Alignment.CenterVertically) {

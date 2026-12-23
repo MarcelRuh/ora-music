@@ -9,15 +9,20 @@ from threading import Lock
 
 import mutagen
 
+from .artwork import IMAGE_MIME, cover_id, image_extension, read_image, sidecars
 from .core import Problem, digest, missing, now
 from .loudness import gain_db, replaygain
 
 MIME = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4",
         "ogg": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav"}
-COVER_NAMES = ("cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png")
-# Gleiche Coverwahl wie in der Albenansicht, auch beim Abruf einzelner Titel.
-ALBUM_COVER = "(SELECT MAX(c.artwork) FROM tracks c WHERE c.album_id=t.album_id AND c.artwork IS NOT NULL)"
-TRACKS = f"""SELECT t.*, {ALBUM_COVER} AS album_art,
+ARTWORK_VERSION = 1
+# Nur ein eindeutiges Albumcover übernehmen. Bei Sammlungen haben Titel oft eigene Bilder.
+# Zwei getrennte Indexabfragen statt einer Aggregation über alle Titel je Zeile.
+COVER_SCOPE = "FROM tracks c WHERE c.album_id=t.album_id AND c.artwork IS NOT NULL"
+FIRST_COVER = f"(SELECT MIN(c.artwork) {COVER_SCOPE})"
+LAST_COVER = f"(SELECT MAX(c.artwork) {COVER_SCOPE})"
+TRACK_COVER = f"COALESCE(t.artwork, CASE {FIRST_COVER} WHEN {LAST_COVER} THEN {LAST_COVER} END)"
+TRACKS = f"""SELECT t.*, {TRACK_COVER} AS cover_art,
              EXISTS(SELECT 1 FROM favorites f WHERE f.track_id=t.id) AS favorite,
              l.lufs AS loudness_lufs, l.peak AS loudness_peak
              FROM tracks t
@@ -33,7 +38,7 @@ def number(value):
     return int(match[0][:9]) if match else None
 
 
-def read_tags(file, relative, sidecar):
+def read_tags(file, relative, candidates):
     meta = mutagen.File(file, easy=True)
     if meta is None:
         raise ValueError("Unbekanntes Audioformat")
@@ -59,23 +64,14 @@ def read_tags(file, relative, sidecar):
     album = first("album", "TALB") or (relative.parent.name or "Unbekanntes Album")
     album_artist = first("albumartist", "TPE2") or artist
     album_id = "a_" + digest(json.dumps([album_artist, album], ensure_ascii=False))
-    image = None
-    if pictures := getattr(raw, "pictures", None):
-        image = pictures[0].data
-    elif raw is not None and raw.tags:
-        if hasattr(raw.tags, "getall") and (pictures := raw.tags.getall("APIC")):
-            image = pictures[0].data
-        elif pictures := raw.tags.get("covr"):
-            image = bytes(pictures[0])
-    if not image and sidecar:
-        image = sidecar.read_bytes()
+    image, retry = read_image(raw, candidates)
     gain = replaygain(raw)
     return dict(title=first("title", "TIT2") or title, artist=artist, album=album,
                 album_artist=album_artist, album_id=album_id,
                 track_no=number(first("tracknumber", "TRCK")) or (number(numeric[1]) if numeric else None),
                 disc_no=number(first("discnumber", "TPOS")) or 1,
                 year=number(first("date", "TDRC")[:4]), duration_ms=round(getattr(meta.info, "length", 0) * 1000),
-                format=relative.suffix[1:].lower()), image, gain
+                format=relative.suffix[1:].lower()), image, gain, retry
 
 
 class Library:
@@ -84,6 +80,9 @@ class Library:
         self.lock = Lock()
         self.watcher = None
 
+    def upgrading_artwork(self):
+        return self.store.get("artwork_version") != ARTWORK_VERSION
+
     def scan(self):
         with self.lock:
             started = time.monotonic()
@@ -91,17 +90,18 @@ class Library:
             if not root.is_dir() or not os.access(root, os.R_OK | os.X_OK):
                 raise Problem(503, "MUSIC_DIR_UNREADABLE", "Prüfe Pfad und Leserechte des Musikordners.")
             with self.store.db() as db:
-                old = dict(db.execute("SELECT id, stamp FROM tracks"))
+                old = {tid: (stamp, art) for tid, stamp, art in db.execute("SELECT id, stamp, artwork FROM tracks")}
+            # Unveränderte Downloads beim ersten Start nach dem Update ebenfalls prüfen.
+            upgrade = self.upgrading_artwork()
             seen, changes, gains = set(), [], []
             def failed(exc):
                 raise exc
             try:
+                cached_names = set(os.listdir(self.store.covers))
                 for folder, dirs, names in os.walk(root, onerror=failed):
                     parent = Path(folder)
                     dirs[:] = [d for d in dirs if not (parent / d).is_symlink()]
-                    sidecar = next((parent / n for n in COVER_NAMES if n in names
-                                    and not (parent / n).is_symlink() and (parent / n).is_file()), None)
-                    side_stat = sidecar.stat() if sidecar else None
+                    sidecar_for = sidecars(parent, names)
                     for name in names:
                         path = parent / name
                         if path.suffix[1:].lower() not in MIME or path.is_symlink() or not path.is_file():
@@ -109,26 +109,35 @@ class Library:
                         rel = path.relative_to(root)
                         tid = "t_" + digest(str(rel))
                         info = path.stat()
-                        stamp = f"{info.st_mtime_ns}/{info.st_size}"
-                        if side_stat:
-                            stamp += f"/{sidecar.name}/{side_stat.st_mtime_ns}/{side_stat.st_size}"
+                        candidates, side_stamp = sidecar_for(path.stem)
+                        stamp = f"{info.st_mtime_ns}/{info.st_size}{side_stamp}"
                         seen.add(tid)
-                        if old.get(tid) == stamp:
+                        previous, artwork = old.get(tid, (None, None))
+                        # Bei Opus kann bisher auch das gemeinsame Ordnerbild statt des
+                        # eingebetteten Bildes gespeichert sein.
+                        recheck = upgrade and (not artwork or path.suffix.lower() in (".opus", ".ogg"))
+                        if previous == stamp and not recheck and (not artwork or artwork in cached_names):
                             continue
                         try:
-                            fields, image, gain = read_tags(path, rel, sidecar)
+                            fields, image, gain, retry = read_tags(path, rel, candidates)
                         except (mutagen.MutagenError, ValueError):
                             seen.discard(tid)
                             continue
                         cover = None
-                        if image and (image.startswith(b"\xff\xd8\xff") or image.startswith(b"\x89PNG\r\n\x1a\n")):
-                            ext = ".png" if image.startswith(b"\x89") else ".jpg"
+                        if retry:
+                            stamp += "/retry"
+                            if artwork in cached_names:
+                                cover, image = artwork, None
+                        if ext := image_extension(image):
                             cover = hashlib.sha256(image).hexdigest() + ext
                             cached = self.store.covers / cover
                             if not cached.exists():
                                 tmp = cached.with_suffix(".tmp")
                                 tmp.write_bytes(image)
                                 tmp.replace(cached)
+                                cached_names.add(cover)
+                        if retry and previous == stamp and cover == artwork:
+                            continue
                         changes.append(dict(id=tid, path=str(rel), stamp=stamp, artwork=cover, **fields))
                         if gain:
                             gains.append(dict(id=tid, stamp=stamp, **gain))
@@ -146,6 +155,9 @@ class Library:
                 db.executemany("INSERT OR REPLACE INTO loudness VALUES "
                                "(:id,:stamp,:lufs,:peak,:album_lufs,:album_peak,'tag')", gains)
                 db.execute("INSERT OR REPLACE INTO private_state VALUES ('last_scan',?)", (json.dumps(now()),))
+                if upgrade:
+                    db.execute("INSERT OR REPLACE INTO private_state VALUES ('artwork_version',?)",
+                               (json.dumps(ARTWORK_VERSION),))
                 if changes or removed:
                     db.execute("INSERT OR REPLACE INTO private_state VALUES ('library_changed',?)",
                                (json.dumps(now()),))
@@ -162,6 +174,26 @@ class Library:
                     music_dir_readable=self.store.music.is_dir() and
                     os.access(self.store.music, os.R_OK | os.X_OK))
 
+    def cover_url(self, artwork):
+        cid = cover_id(artwork)
+        return f"/api/covers/{cid}?sig={self.store.sig(cid)}" if cid else None
+
+    def cover_path(self, cid):
+        # Nur Cover aktiver Titel ausliefern. Alte Album-Links bleiben gültig.
+        with self.store.db() as db:
+            if cid.startswith("c_"):
+                row = db.execute("SELECT artwork FROM tracks WHERE artwork IN (?,?,?) LIMIT 1",
+                                 tuple(cid[2:] + ext for ext in IMAGE_MIME)).fetchone()
+            elif cid.startswith("t_"):
+                row = db.execute(f"SELECT {TRACK_COVER} FROM tracks t WHERE t.id=?", (cid,)).fetchone()
+            else:
+                row = db.execute("SELECT artwork FROM albums WHERE id=?", (cid,)).fetchone()
+        if row and row[0]:
+            path = self.store.covers / row[0]
+            if path.is_file():
+                return path
+        return None
+
     def items(self, query, args=()):
         with self.store.db() as db:
             rows = db.execute(query, args).fetchall()
@@ -170,16 +202,14 @@ class Library:
             row = dict(raw)
             if "artwork" in row:
                 cover = row.pop("artwork")
-                album_id = row["id"]
                 if "path" in row:
                     row.pop("path")
                     row.pop("stamp")
-                    cover = row.pop("album_art")
-                    album_id = row["album_id"]
+                    cover = row.pop("cover_art")
                     row["stream_url"] = f"/api/tracks/{row['id']}/stream"
                     row["favorite"] = bool(row.get("favorite"))
                     row["gain_db"] = gain_db(row.pop("loudness_lufs", None), row.pop("loudness_peak", None))
-                row["cover_url"] = f"/api/covers/{album_id}?sig={self.store.sig(album_id)}" if cover else None
+                row["cover_url"] = self.cover_url(cover)
             result.append(row)
         return result
 
@@ -197,15 +227,15 @@ class Library:
         where = " WHERE " + scope + "instr(substr(t.path,?),'/')"
         tracks = self.items(TRACKS + where + "=0 ORDER BY fold(t.path), t.id", args)
         with self.store.db() as db:
-            rows = db.execute(f"SELECT t.path, t.album_id, {ALBUM_COVER} FROM tracks t"
+            rows = db.execute(f"SELECT t.path, {TRACK_COVER} FROM tracks t"
                               + where + ">0 ORDER BY t.path", args).fetchall()
         folders = {}
-        for rel, album_id, artwork in rows:
+        for rel, artwork in rows:
             name = rel[n:].split("/", 1)[0]
             entry = folders.setdefault(name, {"path": prefix + name, "name": name, "track_count": 0, "cover_url": None})
             entry["track_count"] += 1
             if artwork and not entry["cover_url"]:
-                entry["cover_url"] = f"/api/covers/{album_id}?sig={self.store.sig(album_id)}"
+                entry["cover_url"] = self.cover_url(artwork)
         if parts and not tracks and not folders:
             raise missing()
         return {"path": path, "name": parts[-1] if parts else "", "parent": "/".join(parts[:-1]) if parts else None,

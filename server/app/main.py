@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from .appupdate import AppRelease
+from .artwork import IMAGE_MIME
 from .core import COOKIE, Problem, Store, missing, search_key
 from .downloads import Downloads
 from .library import ARTISTS, ORDER, TRACKS, TRACK_SORT, Library
@@ -22,7 +23,7 @@ from .playlists import TRACK_ID, Playlists
 from .streaming import needs_transcode, source_info, stream_response, transcode_response
 from .subsonic import install as install_subsonic
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 from .watcher import Watcher
 
 
@@ -152,7 +153,12 @@ def create_app():
                 logging.getLogger("uvicorn.error").info(
                     "Live-Erkennung: %(added)d neu, %(updated)d geändert, %(removed)d entfernt", result)
 
+        # Beim Update aus dem vorhandenen Katalog bedienen, während die Bilder nachgelesen werden.
+        background_scan = lib.upgrading_artwork() and bool(store.get("last_scan"))
+
         def schedule():
+            if background_scan:
+                scan()
             while not done.is_set():
                 interval = store.settings()["scan_interval"]
                 if not wake.wait(interval or None):
@@ -165,7 +171,8 @@ def create_app():
             watcher.start()
         lib.watcher = watcher
         state.scan = scan
-        scan()
+        if not background_scan:
+            scan()
         loudness.start()
         state.downloads = downloads = Downloads(store, scan)
         worker = threading.Thread(target=schedule, daemon=True)
@@ -284,8 +291,10 @@ def create_app():
         return end_session(request, response) if current else response
 
     @api.get("/albums")
-    def albums():
-        return {"items": state.library.items("SELECT * FROM albums ORDER BY fold(artist), fold(title), id")}
+    def albums(artist: str | None = None):
+        where = " WHERE id IN (SELECT album_id FROM tracks WHERE artist=?)" if artist is not None else ""
+        args = (artist,) if artist is not None else ()
+        return {"items": state.library.items("SELECT * FROM albums" + where + " ORDER BY fold(artist), fold(title), id", args)}
 
     @api.get("/albums/{aid}")
     def album(aid: str):
@@ -336,11 +345,10 @@ def create_app():
     def cover(aid: str, request: Request, sig: str = ""):
         if not hmac.compare_digest(state.store.sig(aid).encode(), sig.encode()):
             auth(request)
-        with state.store.db() as db:
-            row = db.execute("SELECT artwork FROM albums WHERE id=?", (aid,)).fetchone()
-        if not row or not row[0] or not (path := state.store.covers / row[0]).is_file():
+        if not (path := state.library.cover_path(aid)):
             raise missing()
-        return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})
+        return FileResponse(path, media_type=IMAGE_MIME[path.suffix],
+                            headers={"Cache-Control": "private, max-age=86400"})
 
     @api.get("/search")
     def search(q: str):

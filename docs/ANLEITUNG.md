@@ -4,12 +4,12 @@ Kurzfassung in der [README](../README.md). Hier stehen die Details.
 
 ## 1. Image bauen und bereitstellen
 
-Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.4.0`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
+Fertiges Image: GitHub Actions baut bei jeder Änderung an `server/` automatisch `ghcr.io/marcelruh/ora-music` für amd64 und arm64 (Tags `latest`, `1.4.1`, Commit-SHA; bei Git-Tags `v*` zusätzlich die Version). Wer selbst bauen will, baut lokal aus `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`).
 
 Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
 ```sh
-sudo docker build -t ora-music-server:1.4.0 ./server     # oder: sudo docker compose build
+sudo docker build -t ora-music-server:1.4.1 ./server     # oder: sudo docker compose build
 ```
 
 Für eine neue Version das Tag erhöhen (`1.2.1`) und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
@@ -18,9 +18,9 @@ Für eine neue Version das Tag erhöhen (`1.2.1`) und `ORA_IMAGE_TAG` in `.env` 
 
 ```sh
 # auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
-sudo docker save ora-music-server:1.4.0 | gzip > ora-music-server-1.4.0.tar.gz
+sudo docker save ora-music-server:1.4.1 | gzip > ora-music-server-1.4.1.tar.gz
 # auf dem Ziel
-sudo docker load -i ora-music-server-1.4.0.tar.gz
+sudo docker load -i ora-music-server-1.4.1.tar.gz
 ```
 
 Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
@@ -124,7 +124,7 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 ## 6. Android-App und Android Auto
 
 **Installation**
-- `ORA-Music-1.4.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
+- `ORA-Music-1.4.1.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
 - **Einmaliger Wechsel von der Debug-App (bis 1.1.0):** Die alte App hieß intern `app.oramusic.debug`, die neue `app.oramusic`. Android behandelt sie als zwei Apps, deshalb:
   1. Neue APK installieren (die alte bleibt vorerst daneben).
   2. Die neue App öffnen und neu anmelden. Favoriten und Playlists liegen auf dem Server und sind sofort da.
@@ -168,6 +168,7 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 **Offline-Modus (Musik aufs Handy laden)**
 - In den **Favoriten**, einer **Playlist**, einem **Album** oder einem **Ordner** auf **„Herunterladen“** tippen. Bei einem Ordner kommen nach einer Rückfrage auch alle Unterordner mit.
 - Heruntergeladene Titel spielen danach **immer von der lokalen Kopie** – in der App, auf dem Sperrbildschirm und in Android Auto. Kein Ruckeln bei Funklöchern, keine mobilen Daten. Titel, die nicht heruntergeladen sind, kommen wie bisher vom Server.
+- **Cover auf dem Handy** siehst du neben den Titeln, unter „Heruntergeladen“ und im Player. Öffne die aktualisierte App nach dem Server-Update einmal mit Verbindung zum Server, am besten im WLAN. Beim Abgleich ergänzt sie fehlende Bilder auch bei vorhandenen Downloads. Lass die App dafür geöffnet. Der Bildspeicher für Downloads ist auf 256 MiB begrenzt und berücksichtigt „Nur im WLAN laden“. Gespeicherte Bilder stehen nach einem Neustart ohne Netz zur Verfügung. Ändert sich ein Cover, bleibt das bisherige Bild auf dem Handy verfügbar, bis die App den Ersatz geladen hat.
 - Beim Abgleich lädt die App neue Titel nach. Entfernst du einen Titel aus einer Liste, löscht die App die lokale Kopie erst, wenn der Server den Titel noch kennt und keine andere gespeicherte Liste ihn braucht. Bei einer leeren Bibliothek, einem Scan oder einer fehlenden Verbindung bleiben die Downloads erhalten.
 - Unter **„Ohne Liste“** findest du lokale Kopien ohne eindeutige Zuordnung, etwa wenn ein Teilordner nicht erreichbar war. Du kannst sie abspielen, erneut prüfen und nach Rückfrage einzeln oder zusammen vom Handy entfernen. Die Originaldateien auf dem Server bleiben erhalten.
 - Übersicht im Tab **Listen → „Heruntergeladen“**: Fortschritt je Liste, belegter Speicher, Abspielen, Entfernen (mit Rückfrage, auf dem Server bleibt alles erhalten), „Erneut versuchen“ bei Fehlern.
@@ -184,14 +185,14 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 **Android Auto**
 - Die App erscheint als Medien-App. Navigation: *Ordner* → z. B. *Remix1* → Titel oder *Alben* → Album → Titel. Tippt man einen Titel an, kommt das ganze Album bzw. der ganze Ordner ab diesem Titel in die Warteschlange; per Lenkrad überspringen.
 - Der Tab **Playlists** enthält zuerst *Favoriten*, danach die eigenen Playlists und – sobald etwas heruntergeladen ist – *Heruntergeladen*. Ein angetippter Titel startet die ganze Liste ab dieser Stelle.
-- Ohne Netz (z. B. Tiefgarage, Funkloch) zeigt Android Auto die heruntergeladenen Listen, Alben und Titel und spielt sie direkt vom Handy. Cover können dann fehlen.
+- Ohne Netz (z. B. Tiefgarage, Funkloch) zeigt Android Auto die heruntergeladenen Listen, Alben und Titel und spielt sie direkt vom Handy. In den Listen von Android Auto können offline weiterhin Cover fehlen.
 - In der Wiedergabe-Ansicht gibt es Knöpfe für **Zufall** und **Wiederholen** (aus → alle → Titel). Je nach Fahrzeug liegen sie direkt neben den Tasten oder im Überlauf-Menü (⋯).
 - Angemeldet wird nur am Handy.
 - Sideload-Apps zeigt Android Auto erst, wenn in der Android-Auto-App die **Entwickleroptionen** aktiv sind (Version 10× antippen) und dort **„Unbekannte Quellen“** eingeschaltet ist.
 
 **Selbst bauen**
 
-Für 1.4.0 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
+Für 1.4.1 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
 
 ```sh
 cd android
@@ -264,7 +265,13 @@ Menüpunkt **Downloads** in der Web-Oberfläche (`#/downloads`).
    - *MP3* – für alte Geräte, wird umgewandelt (VBR, beste Stufe). Höher als das Original wird die Qualität dadurch nicht.
 5. **Herunterladen.** Unter *Aufträge* stehen oben die laufenden und wartenden Downloads (*Läuft*, mit Fortschritt in Prozent, „Titel x von y“ und dem aktuellen Lied, Abbrechen), darunter der *Verlauf* mit Status-Symbol, Format, Zielordner, Uhrzeit, Anzahl gespeicherter Dateien und eventuellen Fehlern. Es läuft immer ein Auftrag, weitere warten (höchstens 50). Danach liest der Server die Bibliothek neu ein; „Öffnen“ springt in den Zielordner.
 
-Jede Datei bekommt Titel, Interpret, Album (bei Playlists der Playlist-Name), Tracknummer und ein quadratisches Cover. Vorhandene Dateien werden übersprungen – eine Playlist einfach erneut laden, um neue Titel nachzuholen. Private, gelöschte oder gesperrte Videos werden als Fehler gemeldet, der Rest der Playlist läuft weiter.
+ORA übernimmt die verfügbaren Angaben zu Titel, Interpret, Album (bei Playlists der Playlist-Name) und Tracknummer. Wenn ein Vorschaubild vorliegt, bettet der Downloader es in die Musikdatei ein. Vorhandene Dateien werden übersprungen – eine Playlist einfach erneut laden, um neue Titel nachzuholen. Private, gelöschte oder gesperrte Videos werden als Fehler gemeldet, der Rest der Playlist läuft weiter.
+
+**Wenn bei vorhandenen Songs Bilder fehlen**
+
+Beim ersten Start nach dem Server-Update prüft ORA die vorhandenen Opus- und Ogg-Downloads sowie Titel ohne Bild im Hintergrund. Bei großen Bibliotheken kann es etwas dauern, bis alle Bilder erscheinen. Die Musikdateien bleiben unverändert. Ein erneuter Download ist nicht nötig. Einen Scan kannst du auch über **Verwaltung → Jetzt neu scannen** starten.
+
+Fehlt ein eingebettetes Bild, kannst du neben `01 - Titel.opus` ein Bild namens `01 - Titel.jpg` ablegen. Ein gemeinsames `cover.jpg` gilt für den ganzen Ordner. ORA liest auch JPEG, PNG und WebP bis 16 MiB. Gibt es im Album nur ein Bild, verwendet ORA es auch für Songs ohne eigenes Cover. Bei mehreren unterschiedlichen Covern im Album bleibt für solche Songs ein Platzhalter sichtbar.
 
 **Rechtliches:** Lade nur Inhalte herunter, die du herunterladen darfst – etwa eigene Uploads, gemeinfreie Musik oder Titel mit passender Lizenz. Die Nutzungsbedingungen von YouTube und das Urheberrecht gelten weiter.
 

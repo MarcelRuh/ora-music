@@ -48,7 +48,7 @@ Track-Objekt:
 ```json
 {"id":"t_<hex>","title":"…","artist":"…","album":"…","album_id":"a_<hex>","album_artist":"…",
  "track_no":1,"disc_no":1,"year":2020,"duration_ms":215000,"format":"mp3|flac|ogg|m4a|opus|wav",
- "cover_url":"/api/covers/a_<hex>?sig=…" | null, "stream_url":"/api/tracks/t_<hex>/stream","favorite":false,
+ "cover_url":"/api/covers/c_<hex>?sig=…" | null, "stream_url":"/api/tracks/t_<hex>/stream","favorite":false,
  "gain_db":-3.2 | null}
 ```
 `favorite` = Titel ist als Favorit markiert (Herz).
@@ -60,7 +60,7 @@ IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Al
 
 | Methode | Pfad | Antwort |
 |---|---|---|
-| GET | `/api/albums` | `{"items":[Album…]}` sortiert nach Interpret, Titel |
+| GET | `/api/albums` | `{"items":[Album…]}` sortiert nach Interpret und Titel. Optional filtert `?artist=` auf Alben, die mindestens einen Titel dieses Interpreten enthalten. |
 | GET | `/api/albums/{album_id}` | `{"album":Album,"tracks":[Track…]}` sortiert Disc, Tracknr., Titel |
 | GET | `/api/artists` | `{"items":[{"name","album_count","track_count"}]}` |
 | GET | `/api/tracks?limit=&offset=&artist=` | `{"items":[Track…],"total":n}` (Default limit 500; `artist` filtert exakt auf einen Interpreten) |
@@ -71,7 +71,7 @@ IDs stabil = Hash des relativen Pfads (Track) bzw. von (album_artist, album) (Al
 | GET | `/api/search?q=` | `{"tracks":[…max 100],"albums":[…max 50],"artists":[…max 50]}` (alle Suchwörter in beliebiger Reihenfolge über Titel, Interpret und Album verteilt, auch als Teilwörter, unabhängig von Großschreibung. Akzente können weggelassen werden. Explizite Umlaute bleiben unterscheidbar. Exakte Titel und Titelanfänge zuerst.) |
 | GET | `/api/tracks/{id}/stream` | Datei, korrekter `Content-Type` (audio/mpeg, audio/flac …), `Accept-Ranges: bytes`, **HTTP Range → 206** mit `Content-Range`; ungültiger Range → 416 |
 | GET | `/api/tracks/{id}/stream?bitrate=128` | **Datensparmodus:** MP3 mit fester Bitrate (64/96/128/160/192/256/320, Zwischenwerte werden abgerundet). `Content-Length` = Dauer × Bitrate, Range-Anfragen werden auf eine Zeitposition umgerechnet (spulbar), Header `X-Ora-Transcoded: mp3;128`. Ist die Datei schon ein MP3 mit höchstens dieser Bitrate, kommt das Original. Mehr als `ORA_TRANSCODE_JOBS` (Default 4) gleichzeitige Umwandlungen → 503 |
-| GET | `/api/covers/{album_id}?sig=` | Bild (jpeg/png), `Cache-Control: private, max-age=86400`; `sig` = HMAC-SHA256(secret, album_id) hex, erste 32 Zeichen. Alternativ Bearer. Fehlt beides → 401 |
+| GET | `/api/covers/{id}?sig=` | JPEG, PNG oder WebP mit `Cache-Control: private, max-age=86400`. `sig` entspricht den ersten 32 Hex-Zeichen von HMAC-SHA256(secret, id). Alternativ Bearer. Fehlt beides → 401 |
 | POST | `/api/library/rescan` | `{"added","updated","removed","total","duration_ms"}` (synchron; parallele Scans serialisieren) |
 | GET | `/api/library/status` | `{"total_tracks","total_albums","last_scan_at"(ISO),"scanning":bool,"music_dir_readable":bool,"watching":bool,"changed_at"(ISO\|null),"loudness":{"enabled","analyzed","pending","analyzing"}}` – `watching` = Live-Erkennung aktiv, `changed_at` = letzte Änderung der Bibliothek (Clients laden damit nach), `loudness` = Stand der Lautheitsmessung |
 
@@ -79,8 +79,9 @@ Scan: rekursiv `ORA_MUSIC_DIR` (Default `/music`; nur für Downloads beschreibba
 Inkrementell (mtime+size). Beim Start, per `/rescan` und **live**: Linux-inotify überwacht den Musikordner rekursiv (`ORA_WATCH`, Default `on`); nach einer Änderung wird gescannt, sobald 2 s Ruhe ist (spätestens nach 20 s). `.part`- und andere Fremddateien lösen nichts aus. Zusätzlich als Rückfall alle `ORA_SCAN_INTERVAL` Sekunden (Default 120, 0 = aus).
 Fehlende Tags: Dateiname `"<Interpret> - <Titel>"`, `"01 - <Titel>"`, `"01. <Titel>"`, `"01 <Titel>"`; Album = Name des Elternordners,
 Interpret = Großelternordner (bei `Interpret/Album/Datei`) – sonst „Unbekannter Interpret“ / „Unbekanntes Album“.
-Cover: eingebettet (ID3 APIC, FLAC-Picture, MP4 covr) sonst `cover.jpg|folder.jpg|front.jpg|cover.png|folder.png` im Ordner;
-zwischengespeichert in `ORA_DATA_DIR/covers/`.
+Der Scan liest eingebettete Bilder aus ID3 APIC, FLAC Picture, MP4 covr und den Ogg-/Opus-Kommentaren `METADATA_BLOCK_PICTURE` und `COVERART`. Als Ersatz dienen ein Bild mit dem Namen der Audiodatei ohne Endung oder ein gemeinsames Bild namens `cover`, `folder` oder `front`. Unterstützte Endungen sind `.jpg`, `.jpeg`, `.png` und `.webp` (maximal 16 MiB). Titel ohne eigenes Bild übernehmen das Albumcover, wenn das Album genau ein unterschiedliches Bild enthält. Enthält es mehrere, bleibt `cover_url` bei diesen Titeln leer.
+
+Die Bild-ID `c_<SHA-256 des Bildes>` ändert sich bei einem neuen Bild. Clients übernehmen die vollständige `cover_url` aus dem jeweiligen Objekt. Identische Bilder teilen sich eine URL. Der Cache liegt in `ORA_DATA_DIR/covers/`. Alte Links mit Album-ID bleiben gültig. Subsonic liefert die Bild-ID des Titels in `coverArt`.
 Lautheit: vorhandene ReplayGain-Tags (ID3 TXXX, Vorbis, MP4) werden übernommen, sonst misst der Server im Hintergrund
 mit ffmpeg (EBU R128, ein Titel nach dem anderen, niedrige Priorität). `ORA_LOUDNESS=off` schaltet die Messung ab (schon gemessene Werte bleiben); den Ausgleich selbst schaltet jedes Gerät für sich ab.
 
@@ -158,7 +159,7 @@ Umgebung: `ORA_DOWNLOAD_UMASK` (Default `022`), `ORA_MUSIC_CHOWN` (Default `fals
 ## Android-App (Updates über den Server)
 | Methode | Pfad | Antwort |
 |---|---|---|
-| GET | `/api/app/latest` | `{"version_code":5,"version_name":"1.4.0","size":18566030,"sha256":"…"}` |
+| GET | `/api/app/latest` | `{"version_code":6,"version_name":"1.4.1","size":18582410,"sha256":"…"}` |
 | GET | `/api/app/apk` | APK (`application/vnd.android.package-archive`, Dateiname `ORA-Music-<version>.apk`, `Cache-Control: no-store`) |
 
 Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 401. Die App vergleicht `version_code` mit ihrer eigenen Version und prüft nach dem Laden Größe und `sha256`.

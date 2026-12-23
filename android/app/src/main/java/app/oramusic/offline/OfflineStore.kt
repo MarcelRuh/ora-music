@@ -39,6 +39,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,7 +79,12 @@ data class OfflineIndex(
     // Downloads ohne Liste: Merkliste war unlesbar oder der Server kennt die Titel nicht mehr.
     // Sie bleiben, bis eine Liste sie wieder enthält oder der Nutzer sie löscht.
     val unassigned: Set<String> = emptySet(),
-)
+    // Bisheriges Bild pro neuer Cover-Adresse, bis der Ersatz auch offline verfügbar ist.
+    @SerialName("previous_covers") val previousCovers: Map<String, String> = emptyMap(),
+) {
+    /** Cover einer Merkliste, sonst das ihres ersten Titels mit Cover. */
+    fun coverOf(pin: Pin): String? = pin.coverUrl ?: pin.trackIds.firstNotNullOfOrNull { tracks[it]?.coverUrl }
+}
 
 /** Gesamtstand fuer die Anzeige. waiting = nicht erfuellte Bedingungen (Requirements-Flags), 0 = laeuft. */
 data class OfflineStatus(
@@ -123,6 +130,9 @@ class OfflineStore(private val app: OraApp) {
         ctx, dbProvider, cache, OkHttpDataSource.Factory(app.mediaHttp), Executors.newFixedThreadPool(2),
     )
 
+    /** Cover zu den gemerkten Titeln; der Client daraus zeigt sie auch ohne Netz. */
+    val covers = CoverStore(File(ctx.filesDir, "offline_covers"), app.mediaHttp)
+
     private val _wifiOnly = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     val wifiOnly: StateFlow<Boolean> = _wifiOnly.asStateFlow()
 
@@ -139,6 +149,7 @@ class OfflineStore(private val app: OraApp) {
     private val loaded = CompletableDeferred<Unit>()
     private val indexLock = Mutex()
     private val syncRequests = Channel<Unit>(Channel.CONFLATED)
+    private val coverRequests = Channel<Unit>(Channel.CONFLATED)
     private var syncing = false
     private var publishPending = false
 
@@ -167,7 +178,10 @@ class OfflineStore(private val app: OraApp) {
 
             override fun onWaitingForRequirementsChanged(m: DownloadManager, waiting: Boolean) = publish()
 
-            override fun onRequirementsStateChanged(m: DownloadManager, r: Requirements, notMet: Int) = publish()
+            override fun onRequirementsStateChanged(m: DownloadManager, r: Requirements, notMet: Int) {
+                publish()
+                if (notMet == 0) requestCovers()
+            }
         })
         scope.launch {
             val owner = app.sessions.session.value
@@ -180,10 +194,13 @@ class OfflineStore(private val app: OraApp) {
             publish()
             // Erst jetzt ist bekannt, welche Titel lokal vorliegen
             loaded.complete(Unit)
+            requestCovers()
             // Ein neuer DownloadManager pausiert; ohne diesen Aufruf bliebe Unfertiges nach einem Neustart liegen.
             manager.resumeDownloads()
         }
         scope.launch { for (u in syncRequests) runSync() }
+        // Neuer Stand (auch Abmelden): laufendes Laden abbrechen und erst danach neu abgleichen
+        scope.launch { coverRequests.receiveAsFlow().collectLatest { syncCovers() } }
     }
 
     // ---------- Abfragen ----------
@@ -262,7 +279,10 @@ class OfflineStore(private val app: OraApp) {
         val idx = _index.value
         val roots = idx.pins.entries.mapNotNull { (key, pin) ->
             OfflineKeys.folderPath(key)?.let { p ->
-                Folder(path = p, name = idx.folders[p]?.name?.ifBlank { null } ?: pin.title, trackCount = pin.trackIds.size)
+                Folder(
+                    path = p, name = idx.folders[p]?.name?.ifBlank { null } ?: pin.title, trackCount = pin.trackIds.size,
+                    coverUrl = idx.coverOf(pin),
+                )
             }
         }
         if (roots.isEmpty()) return null
@@ -443,9 +463,9 @@ class OfflineStore(private val app: OraApp) {
         describeOrphans(session)
     }
 
-    /** Nach einer beschädigten Merkliste fehlen Titel und Interpret: vom Server nachladen, sonst bleibt es bei der ID. */
+    /** Auch für ältere Downloads ohne Liste fehlende Titelbilder ergänzen. */
     private suspend fun describeOrphans(session: Session) {
-        val unknown = _index.value.let { idx -> idx.unassigned.filter { it !in idx.tracks } }
+        val unknown = OfflineSync.missingDetails(_index.value)
         if (unknown.isEmpty()) return
         val found = try {
             app.api.lookupTracks(unknown).tracks
@@ -456,8 +476,27 @@ class OfflineStore(private val app: OraApp) {
         indexLock.withLock {
             if (app.sessions.session.value != session) return
             val cur = _index.value
-            save(OfflineSync.prune(cur.copy(tracks = found.mapValues { it.value.copy(position = null) } + cur.tracks)))
+            val updated = OfflineSync.describeOrphans(cur, found)
+            if (updated !== cur) save(updated)
         }
+    }
+
+    private fun requestCovers() {
+        coverRequests.trySend(Unit)
+    }
+
+    /** Cover der gemerkten Titel nachladen (gleiche Bedingungen wie Downloads, z. B. WLAN) und nicht mehr gebrauchte loeschen. */
+    private suspend fun syncCovers() {
+        loaded.await()
+        val idx = _index.value
+        val base = idx.serverUrl ?: app.sessions.session.value?.serverUrl
+        bestEffort {
+            val needed = withContext(Dispatchers.Default) { CoverStore.needed(idx) }
+            covers.sync(base, needed, idx.previousCovers) {
+                manager.notMetRequirements == 0 && app.sessions.session.value?.serverUrl == base
+            }
+        }
+        publish()
     }
 
     private suspend fun resolve(key: String, old: Pin): Resolved {
@@ -503,7 +542,9 @@ class OfflineStore(private val app: OraApp) {
         val complete = stack.isEmpty()
         val ids = OfflineSync.folderIds(old.trackIds, tracks.map { it.id }, complete)
         val title = snaps.firstOrNull()?.name?.ifBlank { null } ?: old.title
-        return Resolved(Pin(title, "Ordner", old.coverUrl, ids), tracks, snaps, complete)
+        // Ein geaendertes Bild hat eine neue Adresse, die beim Merken bekannte kann veraltet sein
+        val cover = tracks.firstNotNullOfOrNull { it.coverUrl } ?: old.coverUrl
+        return Resolved(Pin(title, "Ordner", cover, ids), tracks, snaps, complete)
     }
 
     /** Downloads an die Merklisten anpassen: fehlende hinzufuegen, ueberzaehlige entfernen. */
@@ -577,16 +618,18 @@ class OfflineStore(private val app: OraApp) {
             done = needed.count { it in done },
             failed = failed,
             waiting = if (manager.isWaitingForRequirements) manager.notMetRequirements else 0,
-            bytes = runCatching { cache.cacheSpace }.getOrDefault(0L),
+            bytes = runCatching { cache.cacheSpace }.getOrDefault(0L) + covers.bytes,
             syncing = syncing,
         )
     }
 
     private suspend fun save(idx: OfflineIndex) {
-        val updated = OfflineSync.assign(idx)
+        val previous = _index.value
+        val updated = withContext(Dispatchers.IO) { covers.keepPrevious(previous, OfflineSync.assign(idx)) }
         _index.value = updated
         withContext(Dispatchers.IO) { writeIndex(updated) }
         publish()
+        requestCovers()
     }
 
     /** AtomicFile zuerst selbst eine Sicherung wiederherstellen lassen. */

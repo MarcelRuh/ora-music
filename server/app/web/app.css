@@ -515,7 +515,8 @@ a.dl-chip:hover { border-color: var(--pink); color: #fff; }
   .now-cover { width: 40px; height: 40px; }
 }
 @media (max-width: 480px) {
-  .tracks .thumb, .tracks .num { display: none; }
+  .tracks .num { display: none; }
+  .tracks .thumb { width: 34px; height: 34px; }
   .tracks tr.playing td:nth-child(2) { box-shadow: inset 3px 0 0 var(--pink); }
   .tracks th { padding-inline: 6px; }
 }

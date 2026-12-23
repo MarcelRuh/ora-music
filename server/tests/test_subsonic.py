@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.loudness import gain_db, measure
 from app.main import create_app
-from conftest import audio_file
+from conftest import audio_file, color_image
 
 NS = "{http://subsonic.org/restapi}"
 
@@ -34,6 +34,38 @@ def call(client, cfg, method, **extra):
     r = client.get(f"/rest/{method}", params=params(cfg, **extra))
     assert r.status_code == 200
     return r.json()["subsonic-response"]
+
+
+def test_track_covers_in_shared_album(client, env, auth):
+    config = enable(client, auth)
+    images = {}
+    folder = env[0] / "Mix"
+    for title, color in (("A", "green"), ("B", "blue")):
+        audio_file(folder / f"{title}.opus")
+        suffix = "webp" if title == "B" else "jpg"
+        images[title] = color_image(folder / f"{title}.{suffix}", color).read_bytes()
+    audio_file(folder / "C.opus")
+    client.post("/api/library/rescan", headers=auth)
+    a, b, c = client.get("/api/folders", headers=auth, params={"path": "Mix"}).json()["tracks"]
+    assert c["cover_url"] is None
+    assert client.get(b["cover_url"]).headers["content-type"] == "image/webp"
+    albums = client.get("/api/albums", headers=auth, params={"artist": a["artist"]}).json()["items"]
+    assert albums == client.get("/api/albums", headers=auth).json()["items"]
+    assert client.get("/api/albums", headers=auth, params={"artist": "Nobody"}).json()["items"] == []
+    assert a["album_id"] == b["album_id"] and a["cover_url"] != b["cover_url"]
+    assert client.get("/api/folders", headers=auth).json()["folders"][0]["cover_url"] == a["cover_url"]
+    for track in (a, b):
+        image = images[track["title"]]
+        assert client.get(track["cover_url"]).content == image
+        song = call(client, config, "getSong", id=track["id"])["song"]
+        for cid in (song["coverArt"], track["id"]):
+            cover = client.get("/rest/getCoverArt", params=params(config, id=cid))
+            assert cover.content == image
+            assert cover.headers["content-type"] == ("image/webp" if track is b else "image/jpeg")
+    pl = client.post("/api/playlists", headers=auth,
+                     json={"name": "Mix", "track_ids": [b["id"], a["id"]]}).json()
+    assert pl["cover_url"] == b["cover_url"]
+    assert client.get("/rest/getCoverArt", params=params(config, id=pl["id"])).content == images["B"]
 
 
 # -- Lautheit ---------------------------------------------------------------------------------
@@ -163,7 +195,7 @@ def test_subsonic_settings_and_auth(env, client, auth):
     assert client.get("/api/subsonic").status_code == 401
     cfg = enable(client, auth)
     ok = call(client, cfg, "ping.view")
-    assert ok["status"] == "ok" and ok["openSubsonic"] is True and ok["serverVersion"] == "1.4.0"
+    assert ok["status"] == "ok" and ok["openSubsonic"] is True and ok["serverVersion"] == "1.4.1"
     # Klartext- und enc:-Passwort, XML-Ausgabe
     r = client.get("/rest/ping", params=dict(u="admin", p=cfg["password"], c="t", v="1.13.0"))
     root = ET.fromstring(r.content)

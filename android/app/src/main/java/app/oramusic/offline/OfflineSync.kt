@@ -145,6 +145,26 @@ object OfflineSync {
         )
     }
 
+    /** Alte Downloads haben teils nur den Link zum gemeinsamen Albumcover. */
+    fun missingDetails(idx: OfflineIndex): List<String> = idx.unassigned.filter {
+        val url = idx.tracks[it]?.coverUrl
+        url == null || url.startsWith("/api/covers/a_")
+    }
+
+    /** Während der Anfrage können Titel gelöscht oder erneut einer Liste zugeordnet worden sein. */
+    fun describeOrphans(idx: OfflineIndex, found: Map<String, Track>): OfflineIndex {
+        val updates = mutableMapOf<String, Track>()
+        for ((id, song) in found) {
+            if (id !in idx.unassigned) continue
+            val old = idx.tracks[id]
+            if (old == null) updates[id] = song.copy(position = null)
+            else if (song.coverUrl != null && song.coverUrl != old.coverUrl) {
+                updates[id] = old.copy(coverUrl = song.coverUrl)
+            }
+        }
+        return if (updates.isEmpty()) idx else idx.copy(tracks = idx.tracks + updates)
+    }
+
     /** Titel ohne Liste auf ausdrücklichen Wunsch aufgeben. Was eine Liste braucht, bleibt unberührt. */
     fun discard(idx: OfflineIndex, ids: Set<String>): OfflineIndex =
         prune(idx.copy(unassigned = idx.unassigned - ids))

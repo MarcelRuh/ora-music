@@ -21,6 +21,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from .artwork import IMAGE_MIME, cover_id
 from .core import Problem, contains_words, digest, now
 from .library import MIME, TRACKS
 from .loudness import REFERENCE
@@ -315,7 +316,7 @@ class Subsonic:
         ms = r["duration_ms"] or 0
         item = dict(id=r["id"], parent=r["album_id"], isDir=False, title=r["title"], album=r["album"],
                     artist=r["artist"], track=r["track_no"], discNumber=r["disc_no"], year=r["year"],
-                    coverArt=r["album_id"] if r["album_art"] else None, size=size,
+                    coverArt=cover_id(r["cover_art"]), size=size,
                     contentType=MIME.get(r["format"], "application/octet-stream"), suffix=r["format"],
                     duration=round(ms / 1000), bitRate=round(size * 8 / ms) if size and ms else None,
                     path=r["path"], isVideo=False, created=created, albumId=r["album_id"],
@@ -377,7 +378,7 @@ class Subsonic:
     def playlist_summary(self, r):
         return dict(id=r["id"], name=r["name"], comment="", owner=self.store.admin, public=False,
                     songCount=r["track_count"], duration=round((r["duration_ms"] or 0) / 1000),
-                    created=r["created_at"], changed=r["updated_at"], coverArt=r["cover_album"])
+                    created=r["created_at"], changed=r["updated_at"], coverArt=cover_id(r["cover_art"]))
 
     def playlist(self, pid):
         rows = self.rows(SUMMARY + " WHERE p.id=?", (pid,))
@@ -748,28 +749,24 @@ class Subsonic:
 
     def do_getCoverArt(self, params, request):
         cid = required(params, "id")
-        album = self.cover_album(cid)
-        with self.store.db() as db:
-            row = db.execute("SELECT artwork FROM albums WHERE id=?", (album,)).fetchone() if album else None
-        if not row or not row[0] or not (path := self.store.covers / row[0]).is_file():
+        key = self.cover_key(cid)
+        if not key or not (path := self.library.cover_path(key)):
             raise SubsonicError(70, "Kein Cover vorhanden.")
         size = number(params, "size", 0, 0)
         if size and size <= COVER_SIZES[-1]:
             path = self.sized_cover(path, next(s for s in COVER_SIZES if s >= size)) or path
-        return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})
+        return FileResponse(path, media_type=IMAGE_MIME[path.suffix],
+                            headers={"Cache-Control": "private, max-age=86400"})
 
     def do_getAvatar(self, params, request):
         raise SubsonicError(70, "Kein Profilbild vorhanden.")
 
-    def cover_album(self, cid):
-        if cid.startswith("a_"):
+    def cover_key(self, cid):
+        if cid.startswith(("a_", "c_", "t_")):
             return cid
-        if cid.startswith("t_"):
-            rows = self.rows("SELECT album_id FROM tracks WHERE id=?", (cid,))
-            return rows[0]["album_id"] if rows else None
         if cid.startswith("p_"):
             rows = self.rows(SUMMARY + " WHERE p.id=?", (cid,))
-            return rows[0]["cover_album"] if rows else None
+            return cover_id(rows[0]["cover_art"]) if rows else None
         if cid.startswith("ar_") and (name := self.artist_name(cid)) is not None:
             rows = self.rows("SELECT t.album_id FROM tracks t JOIN albums a ON a.id=t.album_id WHERE "
                              "a.artwork IS NOT NULL AND (t.album_artist=? OR t.artist=?) "

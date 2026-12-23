@@ -9,18 +9,18 @@ import secrets
 import threading
 
 from .core import Problem, missing, now
-from .library import TRACKS
+from .library import TRACKS, TRACK_COVER
 
 TRACK_ID = re.compile(r"t_[0-9a-f]{64}")
 PLAYLIST_ID = re.compile(r"p_[0-9a-f]{16}")
 MAX_ENTRIES = 10000
 MAX_PLAYLISTS = 1000
-SUMMARY = """SELECT p.id, p.name, p.created_at, p.updated_at,
+SUMMARY = f"""SELECT p.id, p.name, p.created_at, p.updated_at,
     (SELECT COUNT(*) FROM playlist_tracks e JOIN tracks t ON t.id=e.track_id WHERE e.playlist_id=p.id) AS track_count,
     (SELECT COALESCE(SUM(t.duration_ms),0) FROM playlist_tracks e JOIN tracks t ON t.id=e.track_id
         WHERE e.playlist_id=p.id) AS duration_ms,
-    (SELECT t.album_id FROM playlist_tracks e JOIN tracks t ON t.id=e.track_id JOIN albums a ON a.id=t.album_id
-        WHERE e.playlist_id=p.id AND a.artwork IS NOT NULL ORDER BY e.position LIMIT 1) AS cover_album
+    (SELECT {TRACK_COVER} FROM playlist_tracks e JOIN tracks t ON t.id=e.track_id
+        WHERE e.playlist_id=p.id AND {TRACK_COVER} IS NOT NULL ORDER BY e.position LIMIT 1) AS cover_art
     FROM playlists p"""
 
 
@@ -60,8 +60,7 @@ class Playlists:
 
     def _present(self, row):
         item = dict(row)
-        album = item.pop("cover_album")
-        item["cover_url"] = f"/api/covers/{album}?sig={self.store.sig(album)}" if album else None
+        item["cover_url"] = self.library.cover_url(item.pop("cover_art"))
         return item
 
     def _entries(self, db, pid):

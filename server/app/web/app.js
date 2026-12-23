@@ -1040,7 +1040,7 @@
       const row = h('tr', { class: 'row', 'data-id': t.id, onclick: () => play(i) },
         h('td', { class: 'num', text: number(t, i) }),
         h('td', null, h('div', { class: 'cell-track' },
-          queue || album ? h('div', { class: 'thumb' }, cover(t.cover_url)) : null,
+          h('div', { class: 'thumb' }, cover(t.cover_url)),
           h('div', null,
             h('button', { class: 'play-btn t-title', type: 'button', text: t.title,
               onclick: (event) => { event.stopPropagation(); play(i); } }),
@@ -1262,20 +1262,18 @@
   }
 
   async function viewArtist(name) {
-    const { items } = await api('/api/tracks?limit=5000&artist=' + encodeURIComponent(name));
+    const artist = encodeURIComponent(name);
+    const [{ items }, { items: albums }] = await Promise.all([
+      api('/api/tracks?limit=5000&artist=' + artist),
+      api('/api/albums?artist=' + artist),
+    ]);
     remember(items);
     if (!items.length) return [head(name), empty('Von diesem Interpreten ist nichts in der Bibliothek.')];
-    const albums = new Map();
-    for (const t of items) {
-      if (!albums.has(t.album_id)) {
-        albums.set(t.album_id, { id: t.album_id, title: t.album, artist: t.album_artist || t.artist, year: t.year, cover_url: t.cover_url });
-      }
-    }
     const ids = items.map((t) => t.id);
-    const sub = `${plural(albums.size, 'Album', 'Alben')}, ${plural(items.length, 'Titel', 'Titel')}`;
+    const sub = `${plural(albums.length, 'Album', 'Alben')}, ${plural(items.length, 'Titel', 'Titel')}`;
     return [
       head(name, sub, ...libraryActions(ids)),
-      h('section', { class: 'section' }, h('h2', { text: 'Alben' }), shelf([...albums.values()])),
+      h('section', { class: 'section' }, h('h2', { text: 'Alben' }), shelf(albums)),
       h('section', { class: 'section' }, h('h2', { text: 'Titel' }), trackTable(items, { play: (i) => playQueue(ids, i) })),
     ];
   }
@@ -1944,7 +1942,7 @@
           h('dt', { text: 'Pfad' }), h('dd', { text: data.music_dir })),
         !data.available ? h('p', { class: 'form-error', text: 'yt-dlp fehlt im Container. Hol dir das aktuelle Image (docker compose pull) und starte neu.' }) : null,
         !data.writable ? h('p', { class: 'form-error', text: 'Der Server darf nicht in den Musikordner schreiben. Entferne „:ro“ beim /music-Volume und gib UID 1000 Schreibrechte (oder setze ORA_MUSIC_CHOWN: "true"), dann den Container neu starten.' }) : null,
-        h('p', { class: 'note', text: 'Jede Datei bekommt Titel, Interpret, Album (Name der Playlist), Tracknummer und ein quadratisches Cover. Vorhandene Dateien werden übersprungen – lade eine Playlist einfach erneut, um neue Titel nachzuholen.' })]);
+        h('p', { class: 'note', text: 'ORA übernimmt Titel, Interpret, Playlist und Tracknummer und bettet das Vorschaubild ein, sofern es verfügbar ist. Vorhandene Dateien werden übersprungen – lade eine Playlist einfach erneut, um neue Titel nachzuholen.' })]);
 
       const clear = button('Erledigte entfernen', null, { small: true });
       clear.disabled = !data.jobs.some((j) => !dlActive(j));

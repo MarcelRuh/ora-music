@@ -16,7 +16,8 @@ import threading
 import time
 from pathlib import Path
 
-from .library import COVER_NAMES, MIME
+from .artwork import IMAGE_EXTENSIONS
+from .library import MIME
 
 log = logging.getLogger("uvicorn.error")
 
@@ -37,7 +38,8 @@ def relevant(name, mask):
         return False
     if mask & IN_ISDIR:
         return bool(mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO))
-    return name in COVER_NAMES or name.rpartition(".")[2].lower() in MIME and "." in name
+    ext = name.rpartition(".")[2].lower()
+    return "." in name and (ext in MIME or ext in IMAGE_EXTENSIONS)
 
 
 class Watcher:

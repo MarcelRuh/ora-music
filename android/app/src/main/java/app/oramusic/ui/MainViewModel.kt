@@ -93,8 +93,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val lastServerUrl get() = ora.sessions.lastServerUrl
     val lastUsername get() = ora.sessions.lastUsername
 
-    /** Cover laden ueber denselben Client wie Streams (Token nur fuer den eigenen Server). */
-    val imageLoader: ImageLoader = ImageLoader.Builder(application).okHttpClient(ora.mediaHttp).crossfade(true).build()
+    /** Cover zu Downloads aus dem Offline-Speicher, sonst ueber denselben Client wie Streams (Token nur fuer den eigenen Server). */
+    val imageLoader: ImageLoader = ImageLoader.Builder(application).okHttpClient(ora.offline.covers.client).crossfade(true).build()
 
     val info = MutableStateFlow<ServerInfo?>(null)
     val connectionError = MutableStateFlow<String?>(null)

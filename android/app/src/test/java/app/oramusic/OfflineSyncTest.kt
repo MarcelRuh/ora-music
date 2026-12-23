@@ -54,6 +54,24 @@ class OfflineSyncTest {
         assertFalse(OfflineSync.losesTracks(old, listOf("b", "a", "c")))
     }
 
+    @Test fun existingOrphanDownloadsReceiveCoversWithoutChangingTheirMetadata() {
+        val cover = "/api/covers/c_new?sig=x"
+        val song = Track("a", "Lokaler Titel", artist = "Band")
+        val idx = OfflineIndex(
+            tracks = mapOf("a" to song, "b" to Track("b", "B", coverUrl = "/api/covers/a_old?sig=x"),
+                "c" to Track("c", "C", coverUrl = cover)),
+            unassigned = setOf("a", "b", "c", "d"),
+        )
+        assertEquals(listOf("a", "b", "d"), OfflineSync.missingDetails(idx))
+        val found = listOf("a", "b", "d", "entfernt").associateWith { Track(it, "Server", coverUrl = cover, position = 1) }
+        val updated = OfflineSync.describeOrphans(idx, found)
+        assertEquals(song.copy(coverUrl = cover), updated.tracks["a"])
+        assertEquals(Track("d", "Server", coverUrl = cover), updated.tracks["d"])
+        assertEquals(idx.unassigned, updated.tracks.keys)
+        assertTrue(OfflineSync.missingDetails(updated).isEmpty())
+        assertTrue(OfflineSync.describeOrphans(updated, found) === updated)
+    }
+
     @Test fun partialFolderWalkAddsNewSongsAndKeepsUnvisitedTracks() {
         val old = listOf("a", "b")
         val scanned = listOf("a", "c", "c")

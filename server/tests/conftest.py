@@ -4,6 +4,9 @@ import subprocess
 import pytest
 from fastapi.testclient import TestClient
 
+from yt_dlp import YoutubeDL
+from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
+
 from app.main import create_app
 
 
@@ -15,6 +18,21 @@ def audio_file(path, tags=None):
         command.extend(["-metadata", f"{key}={value}"])
     subprocess.run(command + [str(path)], check=True)
     return path
+
+
+def color_image(path, color):
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"color={color}:s=64x64:d=0.1", "-frames:v", "1", str(path)], check=True)
+    return path
+
+
+def embed(path, image):
+    # Derselbe Nachbearbeitungsschritt wie bei --embed-thumbnail, ohne YouTube-Aufruf.
+    with YoutubeDL({"quiet": True}) as ydl:
+        EmbedThumbnailPP(ydl, already_have_thumbnail=True).run({
+            "filepath": str(path), "ext": path.suffix[1:],
+            "thumbnails": [{"filepath": str(image), "url": image.as_uri()}],
+        })
 
 
 @pytest.fixture

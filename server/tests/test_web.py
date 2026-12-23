@@ -7,15 +7,20 @@ import pytest
 import uvicorn
 
 from app.main import create_app
-from conftest import audio_file
+from conftest import audio_file, embed, color_image
 
 pw = pytest.importorskip("playwright.sync_api")
 TITLE = "Morgenrot " + "Ä" * 90
 
 
 @pytest.fixture
-def page(env):
-    audio_file(env[0] / "test.flac", {"title": TITLE, "artist": "Test"})
+def page(env, request):
+    tags = {"title": TITLE, "artist": "Test"}
+    if getattr(request, "param", None) == "cover":
+        path = audio_file(env[0] / "test.opus", tags)
+        embed(path, color_image(env[0].parent / "thumbnail.jpg", "green"))
+    else:
+        audio_file(env[0] / "test.flac", tags)
     server = uvicorn.Server(uvicorn.Config(create_app(), access_log=False, log_level="error", ws="none"))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -82,6 +87,29 @@ def test_mobile_track_actions(page):
     pw.expect(page.locator("#dialog")).to_be_visible()
     page.keyboard.press("Escape")
     pw.expect(page.locator(".narrow-op")).to_be_focused()
+
+
+@pytest.mark.parametrize("page", ["cover"], indirect=True)
+def test_song_image_in_rows_and_player(page):
+    image = page.locator("tr.row .thumb img")
+    pw.expect(image).to_have_js_property("naturalWidth", 64)
+    url = image.get_attribute("src")
+    page.locator('.nav a[href="#/interpreten"]').click()
+    page.locator('#view a[href="#/interpret/Test"]').click()
+    pw.expect(page.locator("#view .shelf .record img")).to_have_attribute("src", url)
+    pw.expect(image).to_have_attribute("src", url)
+    page.locator("tr.row .hide-s a").click()
+    pw.expect(page.locator("tr.row td")).to_have_count(4)
+    for width in (1280, 480, 360, 320):
+        page.set_viewport_size({"width": width, "height": 740})
+        pw.expect(image).to_be_visible()
+        pw.expect(image).to_have_attribute("src", url)
+        assert page.locator("#view").evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert page.locator(".play-btn").bounding_box()["width"] >= 60
+    page.locator(".play-btn").click()
+    now = page.locator("#now-cover img")
+    pw.expect(now).to_have_attribute("src", url)
+    pw.expect(now).to_have_js_property("naturalWidth", 64)
 
 
 def test_compact_navigation(page):
