@@ -1,7 +1,7 @@
 FROM python:3.12.12-slim-bookworm
 LABEL org.opencontainers.image.title="ORA Music" \
       org.opencontainers.image.description="Selbst gehosteter Musikserver mit Webplayer, Android-App, Android Auto und Subsonic." \
-      org.opencontainers.image.version="1.4.1"
+      org.opencontainers.image.version="1.4.2"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends mpv libasound2 alsa-utils ffmpeg \
     && rm -rf /var/lib/apt/lists/* \

@@ -23,7 +23,7 @@ Fehler: HTTP-Status + `{"detail": "<deutscher Klartext>", "code": "<MASCHINEN_CO
 | Methode | Pfad | Body | Antwort |
 |---|---|---|---|
 | GET | `/healthz` | – | `{"status":"ok"}` (ohne Auth, für Docker-Healthcheck) |
-| GET | `/api/info` | – | `{"name":"ora-music","version":"1.0.0","server_speaker":{"available":bool,"reason":str\|null}}` |
+| GET | `/api/info` | – | `{"name":"ora-music","version":"1.4.2","server_speaker":{"available":bool,"reason":str\|null}}` |
 | POST | `/api/auth/login` | `{"username","password","device_name"?}` | `{"token","username"}` · falsch → 401 `BAD_CREDENTIALS` |
 | POST | `/api/auth/logout` | – | `204` (Token widerrufen) |
 | GET | `/api/auth/me` | – | `{"username"}` |
@@ -172,7 +172,7 @@ Umgebung: `ORA_DOWNLOAD_UMASK` (Default `022`), `ORA_MUSIC_CHOWN` (Default `fals
 ## Android-App (Updates über den Server)
 | Methode | Pfad | Antwort |
 |---|---|---|
-| GET | `/api/app/latest` | `{"version_code":6,"version_name":"1.4.1","size":18582410,"sha256":"…"}` |
+| GET | `/api/app/latest` | `{"version_code":7,"version_name":"1.4.2","size":18598798,"sha256":"…"}` |
 | GET | `/api/app/apk` | APK (`application/vnd.android.package-archive`, Dateiname `ORA-Music-<version>.apk`, `Cache-Control: no-store`) |
 
 Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 401. Die App vergleicht `version_code` mit ihrer eigenen Version und prüft nach dem Laden Größe und `sha256`.

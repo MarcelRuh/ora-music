@@ -254,19 +254,23 @@ Davor: `ORA-Music-1.1.0.apk` (= `app-debug.apk`, versionCode 2), 22,5 MB, SHA-25
 
 Von 1.4.0 über das Update-Banner aktualisieren, im WLAN die Bilder bestehender Downloads abgleichen und nach einem Neustart im Flugmodus die Bilder in den Titellisten, im Player und auf dem Sperrbildschirm prüfen. Android Auto separat testen.
 
-## Entwicklungsstand nach 1.4.1
+## Version 1.4.2 vom 24.12.2026
 
 ### Automatisch geprüft
+
+Server und Webplayer bestanden alle 137 Tests mit `pytest -W error`, darunter 27 Chromium-Tests. Kein Test wurde übersprungen.
 
 - Der Webplayer übergibt einen pausierten Titel an den Server, ohne ihn zwischendurch zu starten. Der Test mit mpv verwendet eine stumme Ausgabe. „Stoppen“ erhält die Warteschlange, das Entfernen des letzten Titels leert sie auch nach erneutem Laden.
 - Zwei Geräte können denselben Playlist-Stand sehen. Verschiebt oder entfernt das erste Gerät einen Titel, weist der Server Änderungen mit veralteten Positionen zurück. Der Webplayer lädt die Liste neu. Für Android prüfen Tests die Versionsübergabe, schnelle aufeinanderfolgende Änderungen, Lücken in der Liste und die Sperre lokaler Kopien.
 - Chromium prüft schnelle Änderungen bei doppelten Einträgen und das Bearbeiten der Warteschlange nach einem Verbindungsabbruch. Ein älterer Tab darf die neuere Warteschlange weder beim Schließen noch beim automatischen Titelwechsel überschreiben. Eine Lautstärkeänderung in einem zweiten Tab soll das Speichern der Position weiter zulassen.
 - Nach einem Scan zeigt der Albumfilter neue Treffer an und behält den Tastaturfokus.
-- Der lokale Testcontainer verwendet Testmusik und die bereits veröffentlichte APK 1.4.1. Anmeldung, geschützte APK-Auslieferung, Prüfsumme, Bibliothek, Teilabruf eines Streams und Abmeldung wurden geprüft.
+- Beim lokalen Docker-Update von 1.4.1 auf 1.4.2 blieben Sitzung, Favorit und Playlist erhalten. Nach dem Verschieben eines Titels wies der Server einen Löschversuch mit dem alten Stand zurück (HTTP 409). Die neue Reihenfolge blieb erhalten.
+- Der Testcontainer lieferte die geprüfte APK nach Anmeldung aus und lehnte den Abruf ohne Anmeldung ab. Bibliothek, Teilabruf eines Streams und Abmeldung wurden geprüft. Alle vier Compose-Varianten bestanden die Konfigurationsprüfung.
+- Android bestand in Debug und Release jeweils 141 Unit-Tests. Lint meldete in beiden Varianten keine Befunde. Die signierte `ORA-Music-1.4.2.apk` hat den Paketnamen `app.oramusic`, Versionscode 7 und dasselbe Signaturzertifikat wie 1.4.1. Größe 18598798 Bytes, SHA-256 `86a380de89bcb2809010b82fd1378886b6c0e60253b2cc7f5a089668bd099f0f`.
 
 ### Noch am Gerät zu prüfen
 
-1. Dieselbe Playlist in App und Browser öffnen. Im Browser den ersten Titel entfernen, dann in der App einen Eintrag verschieben. Die App soll die Änderung melden und die aktuelle Liste laden. Die Auswahl anschließend erneut treffen.
+1. Die App über das Update-Banner von 1.4.1 auf 1.4.2 aktualisieren und die vorhandenen Downloads prüfen. Dieselbe Playlist in App und Browser öffnen. Im Browser den ersten Titel entfernen, dann in der App einen Eintrag verschieben. Die App soll die Änderung melden und die aktuelle Liste laden. Die Auswahl anschließend erneut treffen.
 2. Eine teilweise heruntergeladene Playlist im Flugmodus öffnen. Beim Wiederverbinden prüfen, ob alle Titel wieder erscheinen. Schnell zwei Herzen umschalten und mit dem Webplayer vergleichen.
 3. Das Handy drehen und prüfen, ob der gewählte Tab erhalten bleibt. Nach einem Streamingfehler in Android Auto den nächsten Titel wählen und bei aktivierter Wiedergabe prüfen, ob er startet.
 4. Eine pausierte Wiedergabe mit einem angeschlossenen Server-Lautsprecher übernehmen. Erst „Fortsetzen“ darf hörbare Musik ausgeben.

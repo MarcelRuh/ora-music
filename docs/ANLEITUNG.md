@@ -14,7 +14,7 @@ ORA Music ist ein Linux-Container für Server und NAS mit Docker und Docker Comp
 
 Die einzelnen Schritte mit Beispielpfaden stehen in [Abschnitt 2](#2-docker-compose). Unter ZimaOS kannst du dieselbe Datei auch im Dashboard importieren ([Abschnitt 4](#4-zimaos)).
 
-GitHub Actions baut das Image bei jeder Änderung an `server/` und zusätzlich jeden Montag neu (Tags `latest`, `1.4.1`, Commit-SHA, bei Git-Tags `v*` auch die Version).
+GitHub Actions baut das Image bei jeder Änderung an `server/` und zusätzlich jeden Montag neu (Tags `latest`, `1.4.2`, Commit-SHA, bei Git-Tags `v*` auch die Version).
 
 Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
@@ -23,7 +23,7 @@ Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und lä
 Der lokale Build verwendet `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`). Konfiguration und Start stehen in Abschnitt 2 unter „Lokal bauen“.
 
 ```sh
-sudo docker build -t ora-music-server:1.4.1 ./server     # oder: sudo docker compose -f compose.local.yaml build
+sudo docker build -t ora-music-server:1.4.2 ./server     # oder: sudo docker compose -f compose.local.yaml build
 ```
 
 Für eine neue lokale Version das Image mit einem neuen Tag bauen und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
@@ -32,12 +32,12 @@ Für eine neue lokale Version das Image mit einem neuen Tag bauen und `ORA_IMAGE
 
 ```sh
 # auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
-sudo docker save ora-music-server:1.4.1 | gzip > ora-music-server-1.4.1.tar.gz
+sudo docker save ora-music-server:1.4.2 | gzip > ora-music-server-1.4.2.tar.gz
 # auf dem Ziel
-sudo docker load -i ora-music-server-1.4.1.tar.gz
+sudo docker load -i ora-music-server-1.4.2.tar.gz
 ```
 
-In der dortigen Compose-Datei dann `image: ora-music-server:1.4.1` eintragen. Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
+In der dortigen Compose-Datei dann `image: ora-music-server:1.4.2` eintragen. Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
 
 **App im Image:** Das fertige Image von GitHub enthält die aktuelle Android-App (für Updates in der App und den Download in der Verwaltung). Die APK liegt nicht auf `main`, sondern auf dem Zweig `app-release`; die CI holt sie beim Bauen und prüft die Prüfsumme gegen `server/apk/release.json`. Ein **lokal** gebautes Image enthält sie nur, wenn man sie vorher holt:
 
@@ -209,8 +209,11 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 
 ## 6. Android-App und Android Auto
 
+**Update von 1.4.1 auf 1.4.2**
+Zuerst den Server aktualisieren, dann den Webplayer neu laden und das Update in der Android-App installieren. Damit beide Geräte beim Bearbeiten einer Playlist veraltete Änderungen erkennen, müssen sie den neuen Stand verwenden. Die App kann installiert bleiben.
+
 **Installation**
-- `ORA-Music-1.4.1.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
+- `ORA-Music-1.4.2.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
 - **Einmaliger Wechsel von der Debug-App (bis 1.1.0):** Die alte App hieß intern `app.oramusic.debug`, die neue `app.oramusic`. Android behandelt sie als zwei Apps, deshalb:
   1. Neue APK installieren (die alte bleibt vorerst daneben).
   2. Die neue App öffnen und neu anmelden. Favoriten und Playlists liegen auf dem Server und sind sofort da.
@@ -278,7 +281,7 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 
 **Selbst bauen**
 
-Für 1.4.1 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
+Für 1.4.2 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
 
 ```sh
 cd android

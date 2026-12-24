@@ -195,7 +195,7 @@ def test_subsonic_settings_and_auth(env, client, auth):
     assert client.get("/api/subsonic").status_code == 401
     cfg = enable(client, auth)
     ok = call(client, cfg, "ping.view")
-    assert ok["status"] == "ok" and ok["openSubsonic"] is True and ok["serverVersion"] == "1.4.1"
+    assert ok["status"] == "ok" and ok["openSubsonic"] is True and ok["serverVersion"] == "1.4.2"
     # Klartext- und enc:-Passwort, XML-Ausgabe
     r = client.get("/rest/ping", params=dict(u="admin", p=cfg["password"], c="t", v="1.13.0"))
     root = ET.fromstring(r.content)

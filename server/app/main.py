@@ -23,7 +23,7 @@ from .playlists import TRACK_ID, Playlists
 from .streaming import needs_transcode, source_info, stream_response, transcode_response
 from .subsonic import install as install_subsonic
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 from .watcher import Watcher
 
 
