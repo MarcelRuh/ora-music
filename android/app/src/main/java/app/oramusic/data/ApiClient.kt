@@ -139,8 +139,8 @@ class ApiClient(
 
     // ---------- Bibliothek ----------
     suspend fun albums(): List<Album> = get<Items<Album>>("/api/albums").items
-    suspend fun album(id: String): AlbumDetail = get("/api/albums/$id")
-    suspend fun track(id: String): Track = get("/api/tracks/$id")
+    suspend fun album(id: String): AlbumDetail = get("/api/albums/${seg(id)}")
+    suspend fun track(id: String): Track = get("/api/tracks/${seg(id)}")
 
     /**
      * Viele Titel auf einmal nachschlagen (höchstens [MAX_RESOLVE] je Anfrage). Ältere Server kennen

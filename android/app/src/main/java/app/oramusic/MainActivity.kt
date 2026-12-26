@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
     private fun handleSearch(intent: Intent) {
         if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
         // Fremde Apps koennen beliebige Extras schicken: unlesbare wie "ohne Suchbegriff" behandeln
-        fun text(key: String): String? = runCatching { intent.getStringExtra(key) }.getOrNull()
+        fun text(key: String): String? = runCatching { intent.getStringExtra(key) }.getOrNull()?.take(200)
         vm.playFromSearch(
             query = text(SearchManager.QUERY).orEmpty(),
             title = text(MediaStore.EXTRA_MEDIA_TITLE),

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Ora-Design (wie Proxora): Neon auf fast Schwarz -->
-    <color name="ora_bg">#FF0A0A0F</color>
-    <color name="ora_pink">#FFFF006E</color>
+    <color name="ora_bg">#FF0C0D13</color>
+    <color name="ora_pink">#FFFF659E</color>
     <color name="ora_icon_bg">#FF000313</color>
 </resources>

@@ -1,5 +1,10 @@
 package app.oramusic
 
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
+import app.oramusic.update.ReleaseCheck
+import app.oramusic.update.InstallReceiver
+import android.content.pm.PackageInstaller
 import app.oramusic.data.AppRelease
 import app.oramusic.update.ApkFile
 import app.oramusic.update.AppUpdater
@@ -66,6 +71,40 @@ class AppUpdaterTest {
         assertFalse(ApkFile.matches(apk, 4, ABC)) // unvollstaendig
         apk.writeText("abd")
         assertFalse(ApkFile.matches(apk, 3, ABC)) // veraendert
+    }
+
+    @Test fun onlyPlausibleReleasesAreOffered() {
+        val good = AppRelease(9, "1.5.1", 20_000_000, ABC)
+        assertTrue(ReleaseCheck.isPlausible(good))
+        assertTrue(ReleaseCheck.isPlausible(good.copy(sha256 = ABC.uppercase())))
+        assertFalse(ReleaseCheck.isPlausible(good.copy(sha256 = "")))
+        assertFalse(ReleaseCheck.isPlausible(good.copy(sha256 = ABC.dropLast(1))))
+        assertFalse(ReleaseCheck.isPlausible(good.copy(sha256 = "z" + ABC.drop(1))))
+        assertFalse(ReleaseCheck.isPlausible(good.copy(size = 0)))
+        assertFalse(ReleaseCheck.isPlausible(good.copy(size = -1)))
+        assertFalse(ReleaseCheck.isPlausible(good.copy(size = ReleaseCheck.MAX_SIZE + 1)))
+    }
+
+    @Test fun apkMustBeTheAnnouncedVersionOfThisApp() {
+        val own = setOf("cert-a")
+        fun problem(pkg: String? = "app.oramusic", code: Long = 9, certs: Set<String> = own, installed: Set<String> = own) =
+            ReleaseCheck.apkProblem(pkg, code, certs, "app.oramusic", 9, installed)
+        assertNull(problem())
+        assertNull(problem(certs = setOf("cert-a", "cert-b"))) // Schluesselwechsel mit Nachweis
+        assertNull(problem(certs = emptySet())) // nicht lesbar: Android prueft die Signatur selbst
+        assertNull(problem(installed = emptySet()))
+        assertNotNull(problem(pkg = null)) // keine lesbare APK
+        assertNotNull(problem(pkg = "app.anders"))
+        assertNotNull(problem(code = 7))
+        assertNotNull(problem(certs = setOf("cert-b")))
+    }
+
+    @Test fun installFailuresAreExplainedInGerman() {
+        assertEquals("Zu wenig Speicherplatz auf dem Handy.", InstallReceiver.failureText(PackageInstaller.STATUS_FAILURE_STORAGE))
+        assertEquals("Das Handy hat die Installation blockiert.", InstallReceiver.failureText(PackageInstaller.STATUS_FAILURE_BLOCKED))
+        assertEquals("Die Installationsdatei ist ungültig. Bitte erneut versuchen.", InstallReceiver.failureText(PackageInstaller.STATUS_FAILURE_INVALID))
+        assertEquals("Installation fehlgeschlagen. Bitte erneut versuchen.", InstallReceiver.failureText(PackageInstaller.STATUS_FAILURE))
+        assertEquals("Installation fehlgeschlagen. Bitte erneut versuchen.", InstallReceiver.failureText(9999))
     }
 
     private companion object {

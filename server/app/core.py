@@ -12,6 +12,10 @@ from pathlib import Path
 from threading import Lock
 
 COOKIE = "ora_session"
+WEB_SESSION_DAYS = 90
+# Auch alte App-Sitzungen ohne kind und created_at bleiben gültig.
+VALID_SESSION = ("(kind IS NOT 'web' OR "
+                 f"COALESCE(julianday(created_at) > julianday('now', '-{WEB_SESSION_DAYS} days'), 0))")
 
 
 class Problem(Exception):
@@ -138,9 +142,13 @@ class Store:
                 # geändertes Passwort bleibt so über Neustarts erhalten.
                 seen = db.execute("SELECT value FROM private_state WHERE key='admin_env'").fetchone()
                 seen = json.loads(seen[0]) if seen else None
-                if not (seen and hmac.compare_digest(bytes.fromhex(seen["hash"]),
-                                                     password_hash(password, bytes.fromhex(seen["salt"])))):
+                unchanged = seen and hmac.compare_digest(
+                    bytes.fromhex(seen["hash"]), password_hash(password, bytes.fromhex(seen["salt"])))
+                if not row or not unchanged:
                     if not row or not hmac.compare_digest(row["hash"], password_hash(password, row["salt"])):
+                        if not password.strip() or not 8 <= len(password) <= 4096:
+                            raise RuntimeError("ORA_ADMIN_PASSWORD muss 8 bis 4096 Zeichen lang sein "
+                                               "und darf nicht nur aus Leerzeichen bestehen.")
                         self._set_password(db, password)
                     salt = secrets.token_bytes(16)
                     db.execute("INSERT OR REPLACE INTO private_state VALUES ('admin_env',?)", (json.dumps(
@@ -200,13 +208,14 @@ class Store:
                 raise Problem(403, "CSRF_CHECK_FAILED", "Lade die Weboberfläche neu und versuche es erneut.")
         hashed = digest(token)
         with self.db() as db:
-            row = db.execute("SELECT name, last_used FROM tokens WHERE hash=?", (hashed,)).fetchone()
+            row = db.execute("SELECT name, last_used FROM tokens WHERE hash=? AND " + VALID_SESSION,
+                             (hashed,)).fetchone()
             if not row or row[0] != self.admin:
                 raise unauthorized()
             stamp = datetime.now(timezone.utc)
             try:
                 stale = not row[1] or (stamp - datetime.fromisoformat(row[1])).total_seconds() > 60
-            except ValueError:
+            except (ValueError, TypeError):
                 stale = True
             if stale:
                 db.execute("UPDATE tokens SET last_used=? WHERE hash=?", (stamp.isoformat(), hashed))
@@ -240,6 +249,7 @@ class Store:
     def login(self, host, username, password, device_name=None, kind="app"):
         with self.login_lock, self.db() as db:
             self.check_password(db, host, password, username)
+            db.execute("DELETE FROM tokens WHERE NOT " + VALID_SESSION)
             token = secrets.token_urlsafe(32)
             stamp = now()
             name = " ".join((device_name or "").split())[:80] or None
@@ -255,7 +265,8 @@ class Store:
 
     def sessions(self, current):
         with self.db() as db:
-            rows = db.execute("SELECT * FROM tokens WHERE name=? ORDER BY last_used DESC", (self.admin,)).fetchall()
+            rows = db.execute("SELECT * FROM tokens WHERE name=? AND " + VALID_SESSION +
+                              " ORDER BY last_used DESC", (self.admin,)).fetchall()
         return {"items": [dict(id=r["id"], kind=r["kind"] or "app", device_name=r["device_name"],
                                created_at=r["created_at"], last_used=r["last_used"], current=r["hash"] == current)
                           for r in rows]}

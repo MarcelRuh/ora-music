@@ -14,7 +14,7 @@ ORA Music ist ein Linux-Container für Server und NAS mit Docker und Docker Comp
 
 Die einzelnen Schritte mit Beispielpfaden stehen in [Abschnitt 2](#2-docker-compose). Unter ZimaOS kannst du dieselbe Datei auch im Dashboard importieren ([Abschnitt 4](#4-zimaos)).
 
-GitHub Actions baut das Image bei jeder Änderung an `server/` und zusätzlich jeden Montag neu (Tags `latest`, `1.4.2`, Commit-SHA, bei Git-Tags `v*` auch die Version).
+GitHub Actions baut das Image bei jeder Änderung an `server/` und zusätzlich jeden Montag neu (Tags `latest`, `1.5.0`, Commit-SHA, bei Git-Tags `v*` auch die Version).
 
 Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
@@ -23,7 +23,7 @@ Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und lä
 Der lokale Build verwendet `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`). Konfiguration und Start stehen in Abschnitt 2 unter „Lokal bauen“.
 
 ```sh
-sudo docker build -t ora-music-server:1.4.2 ./server     # oder: sudo docker compose -f compose.local.yaml build
+sudo docker build -t ora-music-server:1.5.0 ./server     # oder: sudo docker compose -f compose.local.yaml build
 ```
 
 Für eine neue lokale Version das Image mit einem neuen Tag bauen und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
@@ -32,12 +32,12 @@ Für eine neue lokale Version das Image mit einem neuen Tag bauen und `ORA_IMAGE
 
 ```sh
 # auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
-sudo docker save ora-music-server:1.4.2 | gzip > ora-music-server-1.4.2.tar.gz
+sudo docker save ora-music-server:1.5.0 | gzip > ora-music-server-1.5.0.tar.gz
 # auf dem Ziel
-sudo docker load -i ora-music-server-1.4.2.tar.gz
+sudo docker load -i ora-music-server-1.5.0.tar.gz
 ```
 
-In der dortigen Compose-Datei dann `image: ora-music-server:1.4.2` eintragen. Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
+In der dortigen Compose-Datei dann `image: ora-music-server:1.5.0` eintragen. Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
 
 **App im Image:** Das fertige Image von GitHub enthält die aktuelle Android-App (für Updates in der App und den Download in der Verwaltung). Die APK liegt nicht auf `main`, sondern auf dem Zweig `app-release`; die CI holt sie beim Bauen und prüft die Prüfsumme gegen `server/apk/release.json`. Ein **lokal** gebautes Image enthält sie nur, wenn man sie vorher holt:
 
@@ -70,7 +70,7 @@ Voraussetzung ist Docker mit dem Compose-Plugin. `sudo docker compose version` m
 2. Bei einer Neuinstallation die [`compose.yaml` öffnen](https://raw.githubusercontent.com/MarcelRuh/ora-music/main/compose.yaml) und den Inhalt in eine neue Datei kopieren. Mit `sudo nano compose.yaml` kannst du sie auch dann anlegen, wenn der Ordner root gehört. Nach dem Speichern mit `sudo chmod 600 compose.yaml` den Zugriff auf den Besitzer beschränken. Eine vorhandene Datei mit eigenen Einstellungen behalten.
 
 3. Die Werte in der Datei anpassen, etwa mit `sudo nano compose.yaml`.
-   - Hinter `ORA_ADMIN_PASSWORD=` ein eigenes Passwort eintragen. Eine Neuinstallation startet ohne Passwort nicht. Ein `$` im Passwort als `$$` schreiben. Enthält es Leerzeichen oder `#`, die ganze Angabe nach dem Listenstrich in einfache Anführungszeichen setzen.
+   - Hinter `ORA_ADMIN_PASSWORD=` ein eigenes Passwort mit 8 bis 4096 Zeichen eintragen. Eine Neuinstallation startet ohne Passwort nicht. Ein `$` im Passwort als `$$` schreiben. Enthält es Leerzeichen oder `#`, die ganze Angabe nach dem Listenstrich in einfache Anführungszeichen setzen.
    - Unter `volumes` bei `source` die eigenen Host-Pfade eintragen. Die Pfade mit `/DATA/` in der Vorlage sind nur Beispiele. `/music` und `/data` bei `target` sind die Pfade im Container und bleiben so.
 
      ```yaml
@@ -87,6 +87,8 @@ Voraussetzung ist Docker mit dem Compose-Plugin. `sudo docker compose version` m
    - Ist Port 8780 auf dem Host belegt, bei `published` einen anderen eintragen und diesen auch in der Browser-Adresse verwenden. `target` bleibt 8780.
 4. Mit `sudo docker compose up -d` starten. Nach kurzer Zeit muss `sudo docker compose ps` den Status `healthy` zeigen. Falls nicht, hilft `sudo docker compose logs`.
 5. Im Browser `http://<LAN-IP>:8780/` öffnen und mit `admin` und dem eigenen Passwort anmelden.
+
+Die Vorlagen verwenden einen Init-Prozess und verhindern über `no-new-privileges` zusätzliche Rechte beim Start von Programmen. Docker rotiert das Containerprotokoll nach 10 MB und behält bis zu drei Dateien. Wer bereits eine eigene Compose-Datei nutzt, kann diese Einstellungen einzeln übernehmen.
 
 Für Updates im selben Ordner `sudo docker compose pull` und dann `sudo docker compose up -d` ausführen. Konto, Playlists und Einstellungen bleiben im Datenordner erhalten.
 
@@ -108,7 +110,7 @@ Auch die bisherigen Werte für `ORA_ADMIN_USER`, `ORA_ADMIN_PASSWORD`, `ORA_TRUS
 1. Im Repository mit `cp .env.example .env` die lokale Konfiguration anlegen und die folgenden Werte prüfen. Die Host-Pfade darin sind nur Beispiele. Eine vorhandene `.env` behalten.
    - `ORA_MUSIC_HOST_DIR` zeigt auf den Musikordner, z. B. `/srv/music`. Für reine Wiedergabe kann man in `compose.local.yaml` am Musik-Volume `:ro` anhängen.
    - `ORA_DATA_HOST_DIR` enthält SQLite-Datenbank, Cover-Cache und Schlüssel, z. B. `/srv/ora-music/data`.
-   - In `ORA_ADMIN_PASSWORD` ein eigenes Passwort setzen. In der `.env` Werte mit `$` in einfache Anführungszeichen setzen. Alternativ `ORA_ADMIN_PASSWORD_FILE` mit einer eingebundenen Datei verwenden.
+   - In `ORA_ADMIN_PASSWORD` ein eigenes Passwort mit 8 bis 4096 Zeichen setzen. In der `.env` Werte mit `$` in einfache Anführungszeichen setzen. Alternativ `ORA_ADMIN_PASSWORD_FILE` mit einer eingebundenen Datei verwenden.
    - `ORA_TRUSTED_PROXIES` ist in Abschnitt 5 erklärt.
 2. Den Datenordner für UID und GID 1000 anlegen oder `PUID` und `PGID` anpassen. Für einen neuen Datenordner eignet sich `sudo install -d -o 1000 -g 1000 /srv/ora-music/data`. Bei vorhandenen Daten `PUID` und `PGID` auf den bisherigen Besitzer setzen. Für Downloads braucht der Benutzer auch Schreibrechte im Musikordner.
 3. Image bauen (Abschnitt 1) und starten mit `sudo docker compose -f compose.local.yaml up -d`. `sudo docker compose -f compose.local.yaml ps` muss `healthy` zeigen.
@@ -157,7 +159,7 @@ Der Server spielt eigenständig mit mpv. App schließen oder Handy ausschalten b
 ZimaOS ist eine optionale Variante. Dort lässt sich die Vorlage im Dashboard importieren, statt sie auf der Kommandozeile zu starten. Für andere Systeme gilt [Abschnitt 2](#2-docker-compose).
 
 1. Eine private Kopie der [Importvorlage](../zimaos/ora-music.compose.yaml) anlegen und vor dem ersten Start anpassen. Sie ist identisch mit der [`compose.yaml`](../compose.yaml).
-   - Hinter `ORA_ADMIN_PASSWORD=` ein eigenes Passwort eintragen. Eine Neuinstallation startet mit leerem Passwort nicht. In der YAML ein `$` als `$$` schreiben. In einem reinen Passwortfeld das tatsächliche Passwort verwenden.
+   - Hinter `ORA_ADMIN_PASSWORD=` ein eigenes Passwort mit 8 bis 4096 Zeichen eintragen. Eine Neuinstallation startet mit leerem Passwort nicht. In der YAML ein `$` als `$$` schreiben. In einem reinen Passwortfeld das tatsächliche Passwort verwenden.
    - Unter `source` für das Ziel `/music` den eigenen Musikordner eintragen, z. B. `/DATA/Media/Music`.
    - Unter `source` für `/data` den Datenordner angeben, z. B. `/DATA/AppData/ora-music`. Beide Ordner vorher anlegen, falls sie fehlen.
    - `ORA_TRUSTED_PROXIES=` ohne Reverse-Proxy leer lassen (siehe Abschnitt 5).
@@ -209,11 +211,11 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 
 ## 6. Android-App und Android Auto
 
-**Update von 1.4.1 auf 1.4.2**
-Zuerst den Server aktualisieren, dann den Webplayer neu laden und das Update in der Android-App installieren. Damit beide Geräte beim Bearbeiten einer Playlist veraltete Änderungen erkennen, müssen sie den neuen Stand verwenden. Die App kann installiert bleiben.
+**Update von 1.4.2 auf 1.5.0**
+Den Datenordner vor dem Update sichern. Den Server mit demselben Datenordner und denselben Einstellungen aktualisieren, den Webplayer neu laden und das angebotene Update in der Android-App installieren. Die App kann installiert bleiben. Browser-Sitzungen, die bereits 90 Tage alt sind, erfordern eine neue Anmeldung. App-Sitzungen haben diese Frist nicht.
 
 **Installation**
-- `ORA-Music-1.4.2.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
+- `ORA-Music-1.5.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
 - **Einmaliger Wechsel von der Debug-App (bis 1.1.0):** Die alte App hieß intern `app.oramusic.debug`, die neue `app.oramusic`. Android behandelt sie als zwei Apps, deshalb:
   1. Neue APK installieren (die alte bleibt vorerst daneben).
   2. Die neue App öffnen und neu anmelden. Favoriten und Playlists liegen auf dem Server und sind sofort da.
@@ -265,11 +267,13 @@ Zuerst den Server aktualisieren, dann den Webplayer neu laden und das Update in 
 - **Ohne Netz** zeigt die App die heruntergeladene Musik und den Hinweis „Kein Netz – du siehst deine heruntergeladene Musik“. Abspielbar sind dann nur heruntergeladene Titel.
 - **Abmelden** (⋮ → „Abmelden“) löscht alle Downloads vom Handy – vorher fragt die App nach.
 
+Im Player bleiben die Tasten und der Regler sichtbar. In der Liste ist der aktuelle Titel hervorgehoben. Auf kleinen Handys im Querformat kannst du den Textbereich scrollen, um den Interpreten zu sehen.
+
 **Updates über den Server**
 - Die App fragt beim Start und beim Aktualisieren den Server, ob eine neuere Version da ist. Dann erscheint oben **„Update verfügbar“**; ein Tipp auf „Installieren“ lädt die APK (mit Fortschritt) und startet die Installation.
 - Von Hand: ⋮ (oben rechts) → **„Nach Updates suchen“**.
 - Beim **ersten** Update fragt Android, ob ORA Music „Unbekannte Apps installieren“ darf – einmal erlauben und zurück. Danach reicht die Bestätigung im Installationsdialog.
-- Die App prüft Größe und Prüfsumme der geladenen Datei. Android installiert sie nur, wenn sie mit demselben Schlüssel signiert ist wie die installierte App. Die Datei kommt über die angemeldete Verbindung, wie die Musik.
+- Ab Version 1.5.0 prüft die App bei künftigen Updates neben Größe und Prüfsumme auch Paketnamen und Versionscode. Ab Android 9 vergleicht sie außerdem die Signaturzertifikate, sofern Android sie bereitstellt. Android selbst prüft die Signatur bei der Installation. Die Datei kommt über die angemeldete Verbindung, wie die Musik.
 
 **Android Auto**
 - Die App erscheint als Medien-App. Navigation: *Ordner* → z. B. *Remix1* → Titel oder *Alben* → Album → Titel. Tippt man einen Titel an, kommt das ganze Album bzw. der ganze Ordner ab diesem Titel in die Warteschlange; per Lenkrad überspringen.
@@ -281,7 +285,7 @@ Zuerst den Server aktualisieren, dann den Webplayer neu laden und das Update in 
 
 **Selbst bauen**
 
-Für 1.4.2 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
+Für 1.5.0 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
 
 ```sh
 cd android
@@ -298,7 +302,7 @@ ANDROID_HOME=$HOME/android-sdk ./gradlew assembleRelease testReleaseUnitTest --n
 Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installiert werden.
 
 1. Im Browser `http://<LAN-IP>:8780/` öffnen (hinter dem Nginx Proxy Manager `https://<domain>/`).
-2. Mit `ORA_ADMIN_USER` und `ORA_ADMIN_PASSWORD` anmelden. Die Sitzung bleibt 90 Tage gültig.
+2. Mit `ORA_ADMIN_USER` und `ORA_ADMIN_PASSWORD` anmelden. Die Browser-Sitzung läuft 90 Tage nach der Anmeldung ab. Im Anmeldeformular zeigt **Zeigen** das eingegebene Passwort, **Verbergen** blendet es wieder aus.
 3. **Web-Player:** Alben, Ordner, Interpreten, Titel und Suche. Unter **Ordner** sieht man die lokale Musik wie im Dateisystem (z. B. *Remix1* mit seinen Liedern), mit Pfadleiste, „Ordner abspielen“ und Unterordnern. Unten rechts wählt man das Ziel:
    - **Dieser Browser** – der Titel wird in den Browser gestreamt (Vorspulen, Lautstärke, Warteschlange). Nach dem Neuladen geht es an derselben Stelle weiter.
    - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
@@ -319,6 +323,8 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - **Angemeldete Geräte:** alle App- und Browser-Sitzungen mit letzter Nutzung, einzeln abmelden oder „alle anderen abmelden“.
    - **Lautstärke-Ausgleich:** Stand der Messung (gemessen/ausstehend) und zwei Schalter: *Server-Lautsprecher* (gilt ab dem nächsten Titel, auf dem Server gespeichert) und *Dieser Browser* (nur für diesen Browser gespeichert). Der Browser macht zu laute Titel leiser, lauter als die eingestellte Lautstärke wird nichts. Die Android-App hat ihren eigenen Schalter (Abschnitt 6).
    - **iPhone & Subsonic:** Zugang für Subsonic-Apps ein-/ausschalten, Adresse, Benutzer und das eigene Subsonic-Passwort anzeigen und kopieren, neues Passwort erzeugen – siehe Abschnitt 10.
+
+In der Albenansicht zwischen Raster und Liste wechseln. Der Filter zählt passende Alben. Im Player öffnet das Cover eine Großansicht mit Titel, Interpret und Album. Mit Esc zurück zum Player oder über **Warteschlange** zur Liste. Fehlt das Bild, erscheint eine Schallplatte als Platzhalter.
 
 **Passwort vergessen?** In der eigenen `compose.yaml` einen *neuen* Wert für `ORA_ADMIN_PASSWORD` eintragen und den Container mit `sudo docker compose up -d` neu erstellen. Beim lokalen Build steht der Wert in der `.env`. In ZimaOS änderst du ihn in den App-Einstellungen und speicherst. Nur ein geänderter Wert ersetzt das in der Oberfläche gesetzte Passwort und meldet alle Geräte ab. Bleibt der Wert gleich, gilt weiter das zuletzt in der Oberfläche gesetzte Passwort.
 

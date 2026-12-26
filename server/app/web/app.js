@@ -27,7 +27,9 @@
     constructor(detail, code, status) { super(detail); this.code = code; this.status = status; }
   }
 
+  let sessionEpoch = 0;
   async function api(path, { method = 'GET', body } = {}) {
+    const epoch = sessionEpoch;
     const headers = { Accept: 'application/json' };
     if (method !== 'GET' && method !== 'HEAD') headers['X-Ora-Web'] = '1';
     if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -43,6 +45,7 @@
     if (res.status === 204) return null;
     let data = null;
     try { data = await res.json(); } catch { /* keine JSON-Antwort */ }
+    if (epoch !== sessionEpoch) throw new ApiError('Sitzung beendet.', 'UNAUTHORIZED', 401);
     if (!res.ok) {
       const err = new ApiError((data && data.detail) || `Unerwartete Antwort (${res.status}).`,
         (data && data.code) || `HTTP_${res.status}`, res.status);
@@ -84,8 +87,13 @@
     return svg;
   }
 
-  function cover(url) {
-    const blank = () => h('div', { class: 'cover-blank' }, icon('disc'));
+  function cover(url, seed = '') {
+    // Ersatzmotiv ohne Netzabruf. Dasselbe Album behält die Farbe seiner Platte.
+    const blank = () => {
+      let tone = 0;
+      for (const ch of seed || '') tone = (tone * 31 + ch.codePointAt(0)) % 5;
+      return h('div', { class: 'cover-blank', 'data-tone': tone, 'aria-hidden': 'true' }, h('div', { class: 'vinyl' }));
+    };
     if (!url) return blank();
     const img = h('img', { class: 'cover', src: url, alt: '', loading: 'lazy', decoding: 'async' });
     img.addEventListener('error', () => img.replaceWith(blank()), { once: true });
@@ -678,23 +686,25 @@
 
   /* ---------- Player-Leiste ---------- */
 
-  let lastCoverUrl;
   let lastMetadata;
   let lastPlaying = null;
   function renderPlayer() {
+    if ($('#shell').hidden) return;
     const track = currentTrack();
     const playing = isPlaying();
     const unavailable = !track && !isServer() && P.index >= 0 && Boolean(P.queue[P.index]);
     const metadata = track ? JSON.stringify([track.id, track.title, track.artist, track.album, track.cover_url]) : unavailable;
     if (metadata !== lastMetadata) {
       lastMetadata = metadata;
-      $('#now-title').textContent = track ? track.title : unavailable ? 'Titel nicht verfügbar' : 'Nichts in der Wiedergabe';
-      $('#now-artist').textContent = track ? track.artist || track.album || '' : unavailable ? 'Zum erneuten Laden auf Abspielen drücken' : 'Wähle einen Ordner oder Titel';
+      $('#now-title').textContent = track ? track.title : unavailable ? 'Titel nicht verfügbar' : 'Bereit';
+      $('#now-artist').textContent = track ? track.artist || track.album || '' : unavailable ? 'Zum erneuten Laden auf Abspielen drücken' : 'Titel auswählen';
       $('#now-artist').title = track && track.album ? `Album: ${track.album}` : '';
-      const url = track ? track.cover_url : null;
-      if (url !== lastCoverUrl || !$('#now-cover').firstChild) {
-        lastCoverUrl = url;
-        $('#now-cover').replaceChildren(cover(url));
+      const art = $('#now-cover');
+      art.disabled = !track;
+      art.replaceChildren(track ? cover(track.cover_url, track.album_id || track.id) : icon('note'));
+      if (dialog.open && $('#track-detail')) {
+        if (track) renderDetail(track);
+        else closeDialog();
       }
       document.title = track ? `${track.title} – ${track.artist} | ORA Music` : 'ORA Music';
       updateMediaSession(track);
@@ -702,6 +712,7 @@
     }
     if (playing !== lastPlaying) {
       lastPlaying = playing;
+      $('.player').classList.toggle('is-playing', playing);
       toggleBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
       toggleBtn.setAttribute('aria-label', playing ? 'Pausieren' : 'Abspielen');
     }
@@ -847,11 +858,19 @@
       seekto: (details) => seekTo(details.seekTime * 1000),
     };
     for (const [action, handler] of Object.entries(handlers)) {
-      try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* nicht unterstützt */ }
+      try { navigator.mediaSession.setActionHandler(action, (details) => { if (!$('#shell').hidden) handler(details); }); } catch { /* nicht unterstützt */ }
     }
   }
 
   function setupPlayer() {
+    $('#now-cover').addEventListener('click', () => {
+      const track = currentTrack();
+      if (!track) return;
+      const queue = h('a', { class: 'button', href: '#/warteschlange', onclick: closeDialog }, icon('queue'), 'Warteschlange');
+      openDialog('Jetzt läuft', [h('div', { id: 'track-detail', 'aria-live': 'polite' }), queue]);
+      renderDetail(track);
+      $('#dialog-close').focus();
+    });
     toggleBtn.addEventListener('click', toggle);
     $('#btn-next').addEventListener('click', next);
     $('#btn-prev').addEventListener('click', previous);
@@ -925,7 +944,7 @@
 
   function record(album) {
     return h('a', { class: 'record', href: '#/album/' + encodeURIComponent(album.id), 'data-filter': fold(`${album.title} ${album.artist}`) },
-      h('div', { class: 'sleeve' }, cover(album.cover_url)),
+      h('div', { class: 'sleeve' }, cover(album.cover_url, album.id)),
       h('div', { class: 'title', text: album.title }),
       h('div', { class: 'meta' }, h('span', { text: album.artist || '' }), album.year ? h('span', { class: 'year', text: album.year }) : null));
   }
@@ -942,6 +961,14 @@
   /* ---------- Dialog ---------- */
 
   const dialog = $('#dialog');
+
+  function renderDetail(track) {
+    $('#track-detail').replaceChildren(
+      h('div', { class: 'artwork' }, cover(track.cover_url, track.album_id || track.id)),
+      h('h3', { text: track.title }),
+      h('p', { text: [track.artist, track.album].filter(Boolean).join(' · ') }),
+      h('p', { class: 'muted', text: [track.year, track.duration_ms && fmt(track.duration_ms)].filter(Boolean).join(' · ') }));
+  }
 
   function openDialog(title, nodes) {
     $('#dialog-title').textContent = title;
@@ -1112,7 +1139,7 @@
       const row = h('tr', { class: 'row', 'data-id': t.id, onclick: () => play(i) },
         h('td', { class: 'num', text: number(t, i) }),
         h('td', null, h('div', { class: 'cell-track' },
-          h('div', { class: 'thumb' }, cover(t.cover_url)),
+          h('div', { class: 'thumb' }, cover(t.cover_url, t.album_id || t.id)),
           h('div', null,
             h('button', { class: 'play-btn t-title', type: 'button', text: t.title,
               onclick: (event) => { event.stopPropagation(); play(i); } }),
@@ -1310,7 +1337,28 @@
       return [head('Alben'), empty('Noch keine Musik gefunden. Lege Dateien in den Musikordner – sie werden automatisch erkannt (oder unter „Verwaltung“ neu scannen).')];
     }
     const grid = shelf(items);
-    const nothing = h('p', { class: 'empty', hidden: true, text: 'Kein Album passt zum Filter.' });
+    const count = plural(items.length, 'Album', 'Alben');
+    const reset = button('Filter löschen', () => {
+      filter.value = '';
+      filter.dispatchEvent(new Event('input'));
+      filter.focus();
+    });
+    const nothing = h('div', { class: 'empty', hidden: true }, h('p', { text: 'Kein Album passt zum Filter.' }), reset);
+    const layout = h('div', { class: 'layout-switch', role: 'group', 'aria-label': 'Albenansicht' });
+    for (const [mode, label] of [['grid', 'Rasteransicht'], ['list', 'Listenansicht']]) {
+      layout.append(h('button', { type: 'button', 'aria-label': label, title: label, 'data-mode': mode,
+        onclick: () => {
+          changeLayout(mode);
+          try { localStorage.setItem('ora.albums', mode); } catch { /* privater Modus */ }
+        } }, icon(mode)));
+    }
+    function changeLayout(mode) {
+      grid.classList.toggle('as-list', mode === 'list');
+      for (const btn of layout.children) btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
+    }
+    let mode;
+    try { mode = localStorage.getItem('ora.albums'); } catch { /* privater Modus */ }
+    changeLayout(mode === 'list' ? 'list' : 'grid');
     const filter = h('input', { type: 'search', class: 'filter', placeholder: 'Alben filtern', 'aria-label': 'Alben filtern',
       oninput: () => {
         const q = fold(filter.value.trim());
@@ -1321,8 +1369,12 @@
           if (hit) shown += 1;
         }
         nothing.hidden = shown > 0;
+        status.textContent = q ? shown + ' von ' + count : count;
       } });
-    return [head('Alben', plural(items.length, 'Album', 'Alben'), filter), grid, nothing];
+    const heading = head('Alben', count, filter, layout);
+    const status = $('.sub', heading);
+    status.setAttribute('role', 'status');
+    return [heading, grid, nothing];
   }
 
   async function viewAlbum(id) {
@@ -1333,7 +1385,7 @@
     const facts = [album.year, plural(tracks.length, 'Titel', 'Titel'), fmtLong(album.duration_ms)].filter(Boolean);
     return [
       h('div', { class: 'album-head' },
-        h('div', { class: 'sleeve' }, cover(album.cover_url)),
+        h('div', { class: 'sleeve' }, cover(album.cover_url, album.id)),
         h('div', null,
           h('h1', { text: album.title }),
           h('p', { class: 'by' }, h('a', { href: '#/interpret/' + encodeURIComponent(album.artist), text: album.artist })),
@@ -1490,7 +1542,7 @@
 
   async function viewQueue(arg) {
     const where = isServer() ? 'Server-Lautsprecher' : 'dieser Browser';
-    if (!P.queue.length) return [head('Warteschlange', `Wiedergabe über ${where}`), empty('Die Warteschlange ist leer. Wähle einen Ordner oder Titel.')];
+    if (!P.queue.length) return [head('Warteschlange', `Wiedergabe über ${where}`), empty('Die Warteschlange ist leer. Titel auswählen.')];
     const pages = Math.ceil(P.queue.length / PAGE);
     const page = Math.max(1, Math.min(pages, parseInt(arg, 10) || playingPage()));
     queuePage = page;
@@ -2215,7 +2267,17 @@
     return os ? `${browser} auf ${os}` : browser;
   }
 
+  function revealPassword(visible) {
+    $('#login-pass').type = visible ? 'text' : 'password';
+    const control = $('#login-reveal');
+    control.textContent = visible ? 'Verbergen' : 'Zeigen';
+    control.setAttribute('aria-label', visible ? 'Passwort verbergen' : 'Passwort anzeigen');
+  }
+  $('#login-reveal').addEventListener('click', () => revealPassword($('#login-pass').type === 'password'));
+
   function showLogin() {
+    ++sessionEpoch;
+    currentUser = null;
     clearInterval(pollTimer);
     clearInterval(viewTimer);
     pollTimer = viewTimer = null;
@@ -2223,8 +2285,25 @@
     ++loadSeq;
     ++routeToken;
     closeDialog();
-    audio.pause();
+    $('#dialog-body').replaceChildren();
+    $('#dialog-title').textContent = '';
+    view.replaceChildren();
+    $('#search').value = '';
+    savePosition();
     $('#shell').hidden = true;
+    if (!isServer()) P.position = browserPosition();
+    P.pendingSeek = P.sourceTrack = P.server = null;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    cache.clear();
+    stale.clear();
+    lastMetadata = undefined;
+    $('#now-cover').replaceChildren();
+    $('#now-title').textContent = $('#now-artist').textContent = $('#now-artist').title = '';
+    updateMediaSession(null);
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
+    revealPassword(false);
     $('#login').hidden = false;
     $('#login-pass').value = '';
     document.title = 'Anmelden | ORA Music';
@@ -2241,6 +2320,10 @@
       P.serverReason = info.server_speaker.reason;
     } catch { P.serverAvailable = false; }
     updateTargetOption();
+    if ($('#shell').hidden) return;
+    if (started && !isServer() && P.queue.length) {
+      try { await ensureTracks([P.queue[P.index]]); } catch { /* später erneut */ }
+    }
     if (!started) {
       started = true;
       restore();
@@ -2288,8 +2371,6 @@
 
   async function logoutSelf() {
     try { await api('/api/auth/logout', { method: 'POST' }); } catch (err) { if (err.status !== 401) { fail(err); return; } }
-    stopBrowser();
-    currentUser = null;
     showLogin();
     toast('Du bist abgemeldet.');
   }
@@ -2300,7 +2381,12 @@
     const username = $('#login-user').value.trim();
     const password = $('#login-pass').value;
     error.textContent = '';
-    if (!username || !password) { error.textContent = 'Gib Benutzername und Passwort ein.'; return; }
+    if (!username || !password) {
+      error.textContent = 'Gib Benutzername und Passwort ein.';
+      $(username ? '#login-pass' : '#login-user').focus();
+      return;
+    }
+    revealPassword(false);
     const submit = $('#login-form button[type=submit]');
     submit.disabled = true;
     try {

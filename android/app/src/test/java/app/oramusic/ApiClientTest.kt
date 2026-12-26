@@ -55,6 +55,15 @@ class ApiClientTest {
         assertTrue(req.body!!.utf8().contains("\"device_name\":\"Pixel\""))
     }
 
+    @Test fun idsStayOnePathSegment() = runTest {
+        server.enqueue(json(200, """{"id":"t_1","title":"x"}"""))
+        server.enqueue(json(404, "{}"))
+        api.track("t_1/../../auth?x=1")
+        try { api.album("a_1/../x#y"); fail("404 erwartet") } catch (e: ApiException) { assertEquals(404, e.status) }
+        assertEquals("/api/tracks/t_1%2F..%2F..%2Fauth%3Fx%3D1", server.takeRequest().target)
+        assertEquals("/api/albums/a_1%2F..%2Fx%23y", server.takeRequest().target)
+    }
+
     @Test fun noLoginOnPublicHttp() = runTest {
         try {
             api.login("http://server.invalid", "user", "secret", "Phone")

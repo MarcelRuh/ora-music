@@ -15,25 +15,36 @@ enum class Target { DEVICE, SERVER }
 data class Session(val serverUrl: String, val username: String, val token: String)
 
 /**
+ * Oeffnet die verschluesselte Ablage. Der Keystore antwortet direkt nach dem Start gelegentlich kurz
+ * nicht: deshalb zuerst erneut versuchen, erst dann die unlesbare Datei verwerfen und neu anlegen.
+ * null = Keystore nicht nutzbar.
+ */
+internal fun <T : Any> openOrReset(reset: () -> Unit, open: () -> T): T? {
+    fun attempt(): T? = runCatching(open).getOrNull()
+    return attempt() ?: attempt() ?: run {
+        reset()
+        attempt()
+    }
+}
+
+/**
  * Speichert Server-Adresse und Anmelde-Token verschluesselt (Android Keystore).
  * Es gibt keine Zugangsdaten im APK; das Passwort wird nie gespeichert.
  */
-class SessionStore(context: Context) {
+class SessionStore(private val context: Context) {
+    /** Unlesbar (selten, z. B. nach Geraete-Wiederherstellung): verwerfen, danach einmal neu anmelden. */
+    private fun discardFile() { context.deleteSharedPreferences(FILE) }
+
     /** null = Keystore nicht nutzbar; dann nur im Speicher (nie Klartext auf Disk). */
     // Bestehende verschlüsselte Sitzungen bis zur expliziten Datenmigration weiter lesen.
     @Suppress("DEPRECATION")
-    private val prefs: SharedPreferences? = try {
+    @Volatile private var prefs: SharedPreferences? = openOrReset(reset = ::discardFile) {
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         EncryptedSharedPreferences.create(
-            context, "ora_session", key,
+            context, FILE, key,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
-    } catch (e: Exception) {
-        // Keystore defekt (selten, z. B. nach Geraete-Wiederherstellung): verschluesselte Datei verwerfen,
-        // Sitzung nur fluechtig halten -> nach App-Neustart neu anmelden.
-        context.deleteSharedPreferences("ora_session")
-        null
     }
     private val memory = HashMap<String, String>()
 
@@ -42,12 +53,22 @@ class SessionStore(context: Context) {
         context.deleteSharedPreferences("ora_session_fallback")
     }
 
-    private fun getString(k: String): String? = prefs?.getString(k, null) ?: synchronized(memory) { memory[k] }
+    /** Ein nicht entschluesselbarer Wert zaehlt als "nicht gesetzt" (neu anmelden), statt die App zu beenden. */
+    private fun getString(k: String): String? =
+        runCatching { prefs?.getString(k, null) }.getOrNull() ?: synchronized(memory) { memory[k] }
+
     private fun put(vararg kv: Pair<String, String?>) {
         val p = prefs
         if (p != null) {
-            p.edit { kv.forEach { (k, v) -> if (v == null) remove(k) else putString(k, v) } }
-        } else synchronized(memory) {
+            val stored = runCatching { p.edit { kv.forEach { (k, v) -> if (v == null) remove(k) else putString(k, v) } } }
+            if (stored.isSuccess) return
+            // Keystore im Betrieb ausgefallen: nichts Altes (z. B. ein abgemeldetes Token) zuruecklassen
+            val rest = ALL_KEYS.mapNotNull { k -> getString(k)?.let { k to it } }
+            prefs = null
+            discardFile()
+            synchronized(memory) { memory.putAll(rest) }
+        }
+        synchronized(memory) {
             kv.forEach { (k, v) -> if (v == null) memory.remove(k) else memory[k] = v }
         }
     }
@@ -90,9 +111,11 @@ class SessionStore(context: Context) {
     }
 
     private companion object {
+        const val FILE = "ora_session"
         const val KEY_URL = "server_url"
         const val KEY_USER = "username"
         const val KEY_TOKEN = "token"
         const val KEY_TARGET = "target"
+        val ALL_KEYS = listOf(KEY_URL, KEY_USER, KEY_TOKEN, KEY_TARGET)
     }
 }

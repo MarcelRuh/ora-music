@@ -10,11 +10,12 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
 
 from .appupdate import AppRelease
 from .artwork import IMAGE_MIME
-from .core import COOKIE, Problem, Store, missing, search_key
+from .core import COOKIE, WEB_SESSION_DAYS, Problem, Store, missing, search_key
 from .downloads import Downloads
 from .library import ARTISTS, ORDER, TRACKS, TRACK_SORT, Library
 from .loudness import Loudness
@@ -23,7 +24,7 @@ from .playlists import TRACK_ID, Playlists
 from .streaming import needs_transcode, source_info, stream_response, transcode_response
 from .subsonic import install as install_subsonic
 
-VERSION = "1.4.2"
+VERSION = "1.5.0"
 from .watcher import Watcher
 
 
@@ -46,8 +47,45 @@ WEB_FILES = {"app.js": "text/javascript", "app.css": "text/css", "favicon-32.png
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
        "media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; "
        "frame-ancestors 'none'")
-SECURITY = {"Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+DEFAULT_HEADERS = {"Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
+SECURITY = {"Content-Security-Policy": CSP, "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
             "X-Frame-Options": "DENY", "Cache-Control": "no-cache"}
+
+
+LOGIN_BODY_LIMIT = 96 * 1024  # Auch vollständig JSON-maskierte Anmeldedaten zulassen.
+
+
+class ResponseHeaders:
+    """Nur die Header ergänzen, Audio und APK unverändert durchreichen."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        rejected = False
+
+        async def send_headers(message):
+            nonlocal rejected
+            if rejected:
+                return
+            if message["type"] == "http.response.start":
+                # Die Größenbegrenzung antwortet vor dem FastAPI-Fehlerhandler mit Klartext.
+                if message["status"] == 413:
+                    rejected = True
+                    response = JSONResponse({"detail": "Die Anfrage ist zu groß.", "code": "REQUEST_TOO_LARGE"},
+                                            413, headers={**DEFAULT_HEADERS, "Cache-Control": "no-store"})
+                    return await response(scope, receive, send)
+                headers = MutableHeaders(scope=message)
+                for key, value in DEFAULT_HEADERS.items():
+                    headers.setdefault(key, value)
+                if scope["path"].startswith(("/api/", "/rest/")):
+                    headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+
+        await self.app(scope, receive, send_headers)
 
 
 def host(request):
@@ -194,6 +232,8 @@ def create_app():
     app = FastAPI(title="ora-music", version=VERSION, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
+    app.add_middleware(ResponseHeaders)
+
     @app.exception_handler(Problem)
     async def problem(request, exc):
         return JSONResponse({"detail": exc.detail, "code": exc.code}, exc.status, headers=exc.headers)
@@ -238,15 +278,15 @@ def create_app():
         reason = state.player.reason()
         return dict(name="ora-music", version=VERSION, server_speaker=dict(available=reason is None, reason=reason))
 
-    @app.post("/api/auth/login")
+    @app.post("/api/auth/login", max_body_size=LOGIN_BODY_LIMIT)
     def login(body: Login, request: Request):
         return state.store.login(host(request), body.username, body.password, body.device_name)
 
-    @app.post("/api/auth/session")
+    @app.post("/api/auth/session", max_body_size=LOGIN_BODY_LIMIT)
     def web_login(body: Login, request: Request, response: Response):
         result = state.store.login(host(request), body.username, body.password,
                                    body.device_name or "Browser", kind="web")
-        response.set_cookie(COOKIE, result["token"], max_age=90 * 86400, path="/", httponly=True,
+        response.set_cookie(COOKIE, result["token"], max_age=WEB_SESSION_DAYS * 86400, path="/", httponly=True,
                             samesite="lax", secure=request.url.scheme == "https")
         return {"username": result["username"]}
 
@@ -266,7 +306,7 @@ def create_app():
         state.store.revoke_hash(request.state.token_hash)
         return end_session(request, Response(status_code=204))
 
-    @api.post("/auth/password")
+    @api.post("/auth/password", max_body_size=LOGIN_BODY_LIMIT)
     def change_password(body: PasswordChange, request: Request):
         if body.new_password == "bitte-aendern" or not body.new_password.strip():
             raise Problem(422, "WEAK_PASSWORD", "Wähle ein eigenes Passwort mit mindestens 8 Zeichen.")

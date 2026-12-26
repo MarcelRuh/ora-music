@@ -14,7 +14,7 @@
 
 Das fertige Image `ghcr.io/marcelruh/ora-music:latest` gibt es für `linux/amd64` und `linux/arm64`. Du brauchst dafür nur die [`compose.yaml`](compose.yaml).
 
-1. Speichere die Datei in einem eigenen, privaten Ordner. Trage unter `ORA_ADMIN_PASSWORD` ein eigenes Passwort ein. Schreibe ein wörtliches `$` als `$$`.
+1. Speichere die Datei in einem eigenen, privaten Ordner. Trage unter `ORA_ADMIN_PASSWORD` ein eigenes Passwort mit 8 bis 4096 Zeichen ein. Schreibe ein wörtliches `$` als `$$`.
 2. Passe unter `volumes` die beiden `source`-Pfade an vorhandene Ordner auf deinem Server an. Die `target`-Pfade bleiben unverändert.
 
    | Ordner auf dem Server (`source`, Beispiel) | Im Container (`target`) | Inhalt |
@@ -46,6 +46,8 @@ sudo docker compose -f compose.local.yaml ps
 
 Für eine Soundkarte ergänze vor `up` die Option `-f compose.audio.yaml`. Wenn du bereits lokal mit einer älteren `.env` arbeitest, ergänze dort `COMPOSE_FILE=compose.local.yaml` oder gib weiterhin `-f compose.local.yaml` an. Weitere Hinweise zu Build, Audio und Reverse-Proxy findest du in der [Anleitung](docs/ANLEITUNG.md).
 
+**Beim Update auf 1.5.0** den Datenordner sichern, die bisherigen Pfade und Einstellungen beibehalten und zuerst den Server aktualisieren. Abgelaufene Browser-Sitzungen erfordern eine neue Anmeldung. App-Sitzungen bleiben bestehen. Die neue Compose-Vorlage begrenzt die Containerprotokolle auf drei Dateien mit je 10 MB. Die Vorlage muss bei bestehenden Installationen nicht erneut importiert werden.
+
 ## 2. Anmeldung in der Android-App
 
 1. In der Webverwaltung unter **Android-App → APK herunterladen** die signierte App vom Server laden und auf dem Handy installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
@@ -69,6 +71,8 @@ Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und 
 
 - **Ordner (Startseite):** Die Musik so, wie sie auf der Platte liegt – Pfadleiste, Unterordner als Kacheln, Titel darunter. „Ordner abspielen“ spielt alle Titel des Ordners der Reihe nach; Titel ohne Tags erscheinen mit ihrem Dateinamen.
 - Im **Web-Player** kannst du ganze Ordner, Alben oder die gesamte Bibliothek abspielen und mischen. Die Taste `/` öffnet die Suche, die Leertaste pausiert und startet. Die Warteschlange lässt sich über „…“ umsortieren. Der Browser merkt sich die Position. In der Verwaltung kannst du die Streamingqualität für diesen Browser auf 96, 128 oder 192 kbit/s begrenzen. Unten rechts wechselst du zwischen Browser und Server-Lautsprechern. Ein pausierter Titel bleibt beim Wechsel pausiert. „Stoppen“ am Server behält die Warteschlange. Entfernst du den letzten Titel, wird die Liste geleert.
+- Unter **Alben** zwischen Raster und Liste wechseln oder die Auswahl nach Titel und Interpret filtern. Der Browser merkt sich die Ansicht.
+- Das Cover unten im Player öffnet **Jetzt läuft** mit dem Bild in Großansicht. Über den Titel kommst du direkt zur Warteschlange.
 - **Favoriten, Playlists, Zufall/Wiederholen:** Herz bei jedem Titel, eigene Playlists (anlegen, umbenennen, sortieren), Zufall und Wiederholen (aus/alle/Titel) – im Web-Player, in der App und in Android Auto, gespeichert auf dem Server. Hat jemand die Playlist inzwischen bearbeitet, laden Webplayer und Android-App beim Verschieben oder Entfernen die neue Liste und bitten dich, deine Auswahl zu prüfen. In einer Offline-Kopie sind diese Aktionen gesperrt, bis die App die Liste vom Server geladen hat.
 - **Downloads:** YouTube-Videos und ganze Playlists als Audio direkt in einen Ordner laden (z. B. `Remix1/YouTube`), Playlists auf Wunsch in einem eigenen Unterordner. Formate: *Original* (beste Qualität, Opus/M4A ohne Umwandlung), *M4A* oder *MP3*. Der Server übernimmt verfügbare Metadaten und Bilder, auch aus Opus-Dateien. Nach dem Download liest er die Bibliothek automatisch neu ein. Jeder Titel kann sein eigenes Cover haben. Dafür muss der Musikordner beschreibbar sein (Anleitung, Abschnitt 9). **Lade nur Inhalte herunter, die du herunterladen darfst** (eigene Uploads, gemeinfreie oder passend lizenzierte Musik).
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, **Lautstärke-Ausgleich** (Stand der Messung, Schalter für Server-Lautsprecher und diesen Browser), **iPhone & Subsonic** (Zugang ein/aus, Adresse und eigenes Passwort), Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden, **Android-App** (Version auf dem Server und „APK herunterladen“ für die Erstinstallation).

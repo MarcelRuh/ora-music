@@ -274,3 +274,24 @@ Server und Webplayer bestanden alle 137 Tests mit `pytest -W error`, darunter 27
 2. Eine teilweise heruntergeladene Playlist im Flugmodus öffnen. Beim Wiederverbinden prüfen, ob alle Titel wieder erscheinen. Schnell zwei Herzen umschalten und mit dem Webplayer vergleichen.
 3. Das Handy drehen und prüfen, ob der gewählte Tab erhalten bleibt. Nach einem Streamingfehler in Android Auto den nächsten Titel wählen und bei aktivierter Wiedergabe prüfen, ob er startet.
 4. Eine pausierte Wiedergabe mit einem angeschlossenen Server-Lautsprecher übernehmen. Erst „Fortsetzen“ darf hörbare Musik ausgeben.
+
+## Version 1.5.0 vom 26.12.2026
+
+### Automatisch geprüft
+
+Server und Webplayer bestanden alle 148 Tests mit `pytest -W error`, darunter 30 Chromium-Tests.
+
+- Die Browser-Sitzung endet auch auf dem Server 90 Tage nach der Anmeldung. Die Tests unterscheiden Web- und App-Sitzungen und prüfen Passwortvorgaben, Größenlimits für Anmeldedaten und Cache-Vorgaben für sensible Antworten. Grundlage sind die [OWASP-Empfehlungen zur Sitzungsverwaltung](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
+- Der Webplayer behält die gewählte Albenansicht. Die Tests prüfen unter anderem den Filter, die Großansicht beim Titelwechsel und das Abmelden mit laufender Wiedergabe. Anmeldung und Albenansicht wurden zusätzlich in zehn Fensterbreiten von 320 bis 1280 Pixeln geprüft.
+- Beim lokalen Docker-Update von 1.4.2 blieben Browser- und App-Sitzung, Favorit und Playlist einschließlich eines doppelten Eintrags erhalten. Die Testdateien blieben bytegleich. Streaming und APK-Download erforderten eine Anmeldung. Alle vier Compose-Varianten bestanden die Konfigurationsprüfung.
+- Android bestand in Debug und Release jeweils 158 Unit-Tests. Beide Lint-Berichte waren ohne Befund. Die signierte `ORA-Music-1.5.0.apk` hat den Paketnamen `app.oramusic`, Versionscode 8 und dasselbe Signaturzertifikat wie 1.4.2. Größe 18631742 Bytes, SHA-256 `c11cd64a3773b467526e1bf0475310db3ffb5563b0b65276f795401001be5713`.
+
+Die Android-Ansichten wurden mit Platzhalterbildern gerendert und auch mit großer Schrift, bei 360 × 640 und im Querformat geprüft. Die Android-Tests decken unter anderem die Update-Metadaten, beschädigte Sitzungen und die Titelauswahl in Android Auto ab.
+
+### Noch am Gerät zu prüfen
+
+1. Auf einem NAS den Datenordner sichern und den Server aktualisieren. In der App das Update von 1.4.2 installieren. Vorhandene Downloads und Cover im Flugmodus prüfen.
+2. Lange Titel und große Systemschrift mit TalkBack prüfen. Zwischen Mini-Player, Warteschlange und laufendem Titel wechseln.
+3. Wiedergabe in Android Auto nach einem Netzwechsel sowie die Übergabe an einen angeschlossenen Server-Lautsprecher prüfen.
+
+Die Sicherheitsprüfung umfasste Quellcode, Konfiguration und Funktionstests mit isolierten Testdaten. Ein externer Penetrationstest und eine vollständige Prüfung der Barrierefreiheit stehen aus.

@@ -110,6 +110,9 @@ def test_song_image_in_rows_and_player(page):
     now = page.locator("#now-cover img")
     pw.expect(now).to_have_attribute("src", url)
     pw.expect(now).to_have_js_property("naturalWidth", 64)
+    page.locator("#now-cover").click()
+    pw.expect(page.locator("#track-detail img")).to_have_attribute("src", url)
+    assert page.locator("#dialog-body").evaluate("el => el.scrollWidth <= el.clientWidth")
 
 
 def test_compact_navigation(page):
@@ -519,3 +522,55 @@ def test_rapid_server_queue_edits(request, monkeypatch):
     pw.expect(remove).to_have_count(2)
     remove.evaluate_all("buttons => { buttons[0].click(); buttons[1].click(); }")
     pw.expect(tab.locator("#view .empty")).to_contain_text("Warteschlange ist leer")
+
+
+def test_large_artwork_and_signout(page):
+    page.locator(".play-btn").click()
+    page.locator("#now-cover").click(timeout=4000)
+    detail = page.get_by_role("dialog", name="Jetzt läuft")
+    pw.expect(detail).to_contain_text(TITLE)
+    pw.expect(detail.locator(".vinyl")).to_be_visible()
+    page.keyboard.press("Escape")
+    pw.expect(page.locator("#now-cover")).to_be_focused()
+    page.goto("/#/verwaltung")
+    page.get_by_role("button", name="Abmelden", exact=True).first.click(timeout=4000)
+    pw.expect(page.locator("#login")).to_be_visible()
+    assert page.locator("#view").inner_html() == ""
+    assert page.locator("#dialog-body").inner_html() == ""
+    assert page.locator("audio").get_attribute("src") is None
+    assert page.evaluate("() => !navigator.mediaSession?.metadata")
+    page.locator("#login-pass").fill("Test")
+    page.get_by_role("button", name="Passwort anzeigen").click(timeout=4000)
+    pw.expect(page.locator("#login-pass")).to_have_attribute("type", "text")
+    page.get_by_role("button", name="Passwort verbergen").click()
+    pw.expect(page.locator("#login-pass")).to_have_attribute("type", "password")
+
+
+def test_album_layout_and_filter_reset(page):
+    page.goto("/#/alben")
+    page.set_viewport_size({"width": 320, "height": 720})
+    switch = page.get_by_role("button", name="Listenansicht")
+    switch.click(timeout=4000)
+    page.reload()
+    pw.expect(switch).to_have_attribute("aria-pressed", "true")
+    assert page.locator("#view").evaluate("el => el.scrollWidth <= el.clientWidth")
+    field = page.get_by_role("searchbox", name="Alben filtern")
+    field.fill("Kein Album")
+    pw.expect(page.locator("#view [role=status]")).to_contain_text("0 von 1")
+    page.get_by_role("button", name="Filter löschen").click()
+    pw.expect(field).to_be_focused()
+    pw.expect(page.locator(".shelf .record")).to_be_visible()
+
+
+def test_session_ended_and_login_again(page, env):
+    page.locator(".play-btn").click()
+    pw.expect(page.locator("#now-title")).to_have_text(TITLE)
+    assert page.request.post("/api/auth/logout", headers={"X-Ora-Web": "1"}).status == 204
+    page.goto("/#/favoriten")
+    pw.expect(page.locator("#login")).to_be_visible()
+    pw.expect(page.locator("#now-title")).to_be_empty()
+    assert page.locator("audio").get_attribute("src") is None
+    page.fill("#login-pass", env[2])
+    page.click("#login-form button[type=submit]")
+    pw.expect(page.locator("#now-title")).to_have_text(TITLE)
+    assert page.locator("audio").evaluate("el => el.paused")

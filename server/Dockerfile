@@ -1,7 +1,7 @@
-FROM python:3.12.12-slim-bookworm
+FROM python:3.12-slim-bookworm
 LABEL org.opencontainers.image.title="ORA Music" \
       org.opencontainers.image.description="Selbst gehosteter Musikserver mit Webplayer, Android-App, Android Auto und Subsonic." \
-      org.opencontainers.image.version="1.4.2"
+      org.opencontainers.image.version="1.5.0"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends mpv libasound2 alsa-utils ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
@@ -12,7 +12,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 # YouTube ändert sich oft: yt-dlp bei jedem Image-Bau (auch beim wöchentlichen) auf den neuesten Stand bringen.
 ARG YTDLP_REFRESH=0
-RUN echo "yt-dlp refresh ${YTDLP_REFRESH}" && pip install --no-cache-dir -U "yt-dlp[default,deno]" && yt-dlp --version
+RUN echo "yt-dlp refresh ${YTDLP_REFRESH}" && pip install --no-cache-dir -U "yt-dlp[default,deno]" && pip check && yt-dlp --version
 COPY app/ app/
 # Android-App fuer Updates ueber den Server (siehe apk/README.md)
 COPY apk/ apk/

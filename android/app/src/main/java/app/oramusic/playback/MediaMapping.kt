@@ -28,12 +28,14 @@ object BrowseIds {
     const val EXTRA_GAIN = "ora.gain"
 
     private val TRACK_ID = Regex("^t_[0-9a-f]{64}$")
+    private val ALBUM_ID = Regex("^a_[0-9A-Za-z_-]{1,128}$")
     private val PLAYLIST_ID = Regex("^p_[0-9a-f]{16}$")
 
     fun isTrack(id: String) = id.startsWith("t_")
     /** Streng: nur echte Titel-IDs des Servers (t_ + SHA-256) werden abgespielt. */
     fun isValidTrackId(id: String) = TRACK_ID.matches(id)
-    fun isAlbum(id: String) = id.startsWith("a_")
+    /** IDs kommen auch von anderen Apps: nur einfache Zeichen, nie Pfade oder Abfragen. */
+    fun isAlbum(id: String) = ALBUM_ID.matches(id)
 
     /** "folders" ist der Musikordner selbst, "folder:<pfad>" ein Unterordner. */
     fun isFolder(id: String) = id == FOLDERS || id.startsWith(FOLDER_PREFIX)
@@ -91,9 +93,16 @@ object QueueLogic {
 
     /** Treffer des genannten Interpreten zuerst; ohne Interpret bleibt die Reihenfolge. */
     fun preferArtist(tracks: List<Track>, artist: String?): List<Track> {
-        val a = artist?.trim().orEmpty()
+        val a = artist?.trim()?.take(MAX_QUERY).orEmpty()
         if (a.isEmpty()) return tracks
         return tracks.sortedByDescending { it.artist?.contains(a, ignoreCase = true) == true }
+    }
+
+    /** Eine Seite der Liste; unsinnige Angaben (negativ, hinter dem Ende) ergeben eine leere Seite. */
+    fun <T> pageOf(items: List<T>, page: Int, pageSize: Int): List<T> {
+        val from = page.toLong() * pageSize
+        if (page < 0 || pageSize <= 0 || from >= items.size) return emptyList()
+        return items.drop(from.toInt()).take(pageSize)
     }
 
     private const val MAX_QUERY = 200

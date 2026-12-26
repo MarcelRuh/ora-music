@@ -3,11 +3,13 @@ package app.oramusic.update
 import app.oramusic.bestEffort
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.net.toUri
 import app.oramusic.BuildConfig
 import app.oramusic.OraApp
@@ -96,7 +98,7 @@ class AppUpdater(private val app: OraApp) {
         val next = try {
             val r = app.api.appLatest()
             if (r.versionCode > BuildConfig.VERSION_CODE) {
-                State.Available(r)
+                if (ReleaseCheck.isPlausible(r)) State.Available(r) else State.Failed(null, BAD_RELEASE)
             } else {
                 withContext(Dispatchers.IO) { updateDir.deleteRecursively() }
                 State.UpToDate
@@ -150,7 +152,10 @@ class AppUpdater(private val app: OraApp) {
                 val file = download(release)
                 awaitingConfirmation = false
                 _state.value = State.Installing(release)
-                withContext(Dispatchers.IO) { commit(file) }
+                withContext(Dispatchers.IO) {
+                    verify(file, release)
+                    commit(file)
+                }
             } catch (e: Exception) {
                 _state.value = State.Failed(release, failureText(e))
             }
@@ -209,6 +214,18 @@ class AppUpdater(private val app: OraApp) {
         // Schon vollstaendig geladen (z. B. Installation abgebrochen): nicht noch einmal laden
         if (ApkFile.matches(target, release.size, release.sha256)) return@withContext target
         val part = File(dir, fileName(release) + ".part")
+        try {
+            fetch(base, release, part)
+            target.delete()
+            if (!part.renameTo(target)) throw UpdateException("Update konnte nicht gespeichert werden.")
+        } finally {
+            part.delete() // abgebrochene Downloads belegen keinen Speicher
+        }
+        target
+    }
+
+    /** Laedt die APK nach [part]; sie muss genau der Ankuendigung (Groesse und SHA-256) entsprechen. */
+    private fun fetch(base: String, release: AppRelease, part: File) {
         val request = Request.Builder().url(base.trimEnd('/') + "/api/app/apk").get().build()
         app.mediaHttp.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) throw UpdateException("Download fehlgeschlagen (HTTP ${resp.code}).")
@@ -238,13 +255,49 @@ class AppUpdater(private val app: OraApp) {
             }
             val hash = ApkFile.hex(digest.digest())
             if (done != release.size || !hash.equals(release.sha256, ignoreCase = true)) {
-                part.delete()
                 throw UpdateException("Die heruntergeladene Datei ist beschädigt. Bitte erneut versuchen.")
             }
         }
-        target.delete()
-        if (!part.renameTo(target)) throw UpdateException("Update konnte nicht gespeichert werden.")
-        target
+    }
+
+    /** Die APK selbst muss ORA Music in der angekuendigten Version sein, bevor Android sie bekommt. */
+    private fun verify(file: File, release: AppRelease) {
+        val pm = app.packageManager
+        val apk = pm.archiveInfo(file.path)
+        val problem = ReleaseCheck.apkProblem(
+            packageName = apk?.packageName,
+            versionCode = apk?.let(PackageInfoCompat::getLongVersionCode) ?: 0,
+            certificates = apk?.certificates(history = true).orEmpty(),
+            ownPackage = app.packageName,
+            announcedVersion = release.versionCode,
+            ownCertificates = runCatching { pm.ownInfo(app.packageName).certificates(history = false) }.getOrDefault(emptySet()),
+        ) ?: return
+        file.delete() // beim naechsten Versuch neu laden
+        throw UpdateException(problem)
+    }
+
+    private fun PackageManager.archiveInfo(path: String): PackageInfo? = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES)
+        else -> getPackageArchiveInfo(path, 0)
+    }
+
+    private fun PackageManager.ownInfo(name: String): PackageInfo = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            getPackageInfo(name, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES)
+        else -> getPackageInfo(name, 0)
+    }
+
+    /** SHA-256 der Signaturzertifikate; leer, wenn Android sie nicht nennt (vor Android 9). */
+    private fun PackageInfo.certificates(history: Boolean): Set<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return emptySet()
+        val info = signingInfo ?: return emptySet()
+        val signers = if (history && !info.hasMultipleSigners()) info.signingCertificateHistory else info.apkContentsSigners
+        return signers.orEmpty().mapTo(HashSet()) {
+            ApkFile.hex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray()))
+        }
     }
 
     private fun commit(file: File) {
@@ -287,6 +340,7 @@ class AppUpdater(private val app: OraApp) {
 
     companion object {
         const val NO_RELEASE = "Auf dem Server liegt keine App-Version."
+        private const val BAD_RELEASE = "Die Angaben zum Update auf dem Server sind ungültig."
         private const val CHECK_INTERVAL_MS = 30 * 60 * 1000L
         private const val CONFIRM_GRACE_MS = 2_000L
         const val NO_SESSION = -1
@@ -319,6 +373,35 @@ class AppUpdater(private val app: OraApp) {
 
 /** Fehler mit fertigem Hinweistext fuer die Oberflaeche. */
 internal class UpdateException(message: String) : IOException(message)
+
+/** Angaben des Servers und Inhalt der APK pruefen, bevor etwas geladen oder installiert wird. */
+internal object ReleaseCheck {
+    /** Weit ueber der echten Groesse; schuetzt nur vor einem vollgeschriebenen Handy. */
+    const val MAX_SIZE = 512L * 1024 * 1024
+    private val SHA256 = Regex("[0-9a-fA-F]{64}")
+
+    fun isPlausible(r: AppRelease): Boolean = r.size in 1..MAX_SIZE && SHA256.matches(r.sha256)
+
+    /**
+     * Hinweistext, wenn die APK nicht zu dieser App gehoert, sonst null. Die Signatur prueft Android bei
+     * der Installation selbst verbindlich; hier geht es um eine fruehe, verstaendliche Meldung.
+     */
+    fun apkProblem(
+        packageName: String?,
+        versionCode: Long,
+        certificates: Set<String>,
+        ownPackage: String,
+        announcedVersion: Int,
+        ownCertificates: Set<String>,
+    ): String? = when {
+        packageName == null -> "Die Installationsdatei ist nicht lesbar. Bitte erneut versuchen."
+        packageName != ownPackage -> "Auf dem Server liegt eine andere App als ORA Music."
+        versionCode != announcedVersion.toLong() -> "Die Installationsdatei hat eine andere Version als angekündigt."
+        certificates.isNotEmpty() && ownCertificates.isNotEmpty() && certificates.none(ownCertificates::contains) ->
+            "Die neue Version ist anders signiert als die installierte App."
+        else -> null
+    }
+}
 
 /** Pruefung der geladenen APK gegen Groesse und SHA-256 vom Server. */
 internal object ApkFile {

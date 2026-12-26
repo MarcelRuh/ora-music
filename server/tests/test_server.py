@@ -178,7 +178,7 @@ def test_proxy_login_throttle(env, trusted):
             assert r.status_code == expected
 
 
-@pytest.mark.parametrize("password", ["", "bitte-aendern"])
+@pytest.mark.parametrize("password", ["", "bitte-aendern", "kurz", " " * 12, pytest.param("p" * 4097, id="too-long")])
 def test_initial_password(env, monkeypatch, password):
     monkeypatch.setenv("ORA_ADMIN_PASSWORD", password)
     with pytest.raises(RuntimeError, match="ORA_ADMIN_PASSWORD"), TestClient(create_app()):
@@ -312,3 +312,59 @@ def test_folders(client, env, auth):
     for bad in ("../etc", "Remix1/../x", "a//b"):
         assert client.get("/api/folders", params={"path": bad}, headers=auth).status_code == 422
     assert client.get("/api/folders").status_code == 401
+
+
+def test_web_session_lifetime_and_app_login(client, auth, env):
+    login = web_login(client, env[2])
+    assert "Max-Age=7776000" in login.headers["set-cookie"]
+    with client.app.state.store.db() as db:
+        db.execute("UPDATE tokens SET created_at=datetime('now', '-89 days')")
+    assert client.get("/api/auth/me").status_code == 200
+    with client.app.state.store.db() as db:
+        db.execute("UPDATE tokens SET created_at=datetime('now', '-91 days')")
+    assert client.get("/api/auth/me").status_code == 401
+    sessions = client.get("/api/auth/sessions", headers=auth).json()["items"]
+    assert [item["kind"] for item in sessions] == ["app"]
+
+
+def test_private_responses(client, env):
+    for response in (client.get("/api/auth/me"), web_login(client, env[2]), client.get("/api/tracks"),
+                     client.get("/api/auth/sessions"), client.get("/rest/ping.view")):
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_login_body_limit(client):
+    for route in ("/api/auth/login", "/api/auth/session"):
+        response = client.post(route, json={"username": "admin", "password": "a" * 100000})
+        assert response.status_code == 413
+        assert response.json()["code"] == "REQUEST_TOO_LARGE"
+
+
+def test_legacy_password_and_secret_file(env, monkeypatch, tmp_path):
+    # Einen Stand vor Einführung der Mindestlänge nachbilden.
+    with TestClient(create_app()) as c:
+        store = c.app.state.store
+        with store.db() as db:
+            store._set_password(db, "alt")
+            db.execute("DELETE FROM private_state WHERE key='admin_env'")
+    secret = tmp_path / "secret"
+    monkeypatch.setenv("ORA_ADMIN_PASSWORD_FILE", str(secret))
+    secret.write_text("alt\n")
+    with TestClient(create_app()) as c:
+        web_login(c, "alt")
+    secret.write_text("neu\n")
+    with pytest.raises(RuntimeError, match="ORA_ADMIN_PASSWORD"), TestClient(create_app()):
+        pass
+    secret.write_text(env[2] + "\n")
+    with TestClient(create_app()) as c:
+        web_login(c, env[2])
+
+
+def test_admin_name_change_with_same_secret(env, monkeypatch):
+    with TestClient(create_app()) as c:
+        web_login(c, env[2])
+    monkeypatch.setenv("ORA_ADMIN_USER", "musik")
+    with TestClient(create_app()) as c:
+        assert c.post("/api/auth/login", json=dict(username="musik", password=env[2])).status_code == 200

@@ -519,19 +519,13 @@ class PlaybackService : MediaLibraryService() {
                     val local: () -> List<MediaItem>? = {
                         app.offline.downloadedTracks().takeIf { it.isNotEmpty() }?.let { t ->
                             browsed.remember(parentId, t)
-                            pageOf(t.map { it.toSafeMediaItem(b) }, page, pageSize)
+                            QueueLogic.pageOf(t.map { it.toSafeMediaItem(b) }, page, pageSize)
                         }
                     }
                     return@future LibraryResult.ofItemList(orOffline(local) { allTracksPage(b, page, pageSize) }, params)
                 }
                 val items: List<MediaItem> = when {
-                    parentId == BrowseIds.ROOT -> listOf(
-                        folderItem(BrowseIds.FOLDERS, "Ordner", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listStyle = true),
-                        folderItem(BrowseIds.ALBUMS, "Alben", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
-                        // Auto zeigt hoechstens 4 Reiter: Favoriten liegen deshalb unter "Playlists"
-                        folderItem(BrowseIds.PLAYLISTS, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, listStyle = true),
-                        folderItem(BrowseIds.TRACKS, "Alle Titel", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-                    )
+                    parentId == BrowseIds.ROOT -> rootTabs()
                     parentId == BrowseIds.ALBUMS -> orOffline({ app.offline.albums().takeIf { it.isNotEmpty() } }) { api.albums() }
                         .map { it.toMediaItem(b) }
                     parentId == BrowseIds.PLAYLISTS -> {
@@ -571,7 +565,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                     else -> emptyList()
                 }
-                LibraryResult.ofItemList(pageOf(items, page, pageSize), params)
+                LibraryResult.ofItemList(QueueLogic.pageOf(items, page, pageSize), params)
             } catch (e: ApiException) {
                 LibraryResult.ofError(errorCode(e))
             }
@@ -580,7 +574,7 @@ class PlaybackService : MediaLibraryService() {
         /** "Alle Titel" seitenweise vom Server holen (Auto fragt oft mit sehr grosser pageSize). */
         private suspend fun allTracksPage(b: String, page: Int, pageSize: Int): List<MediaItem> {
             val size = pageSize.coerceIn(1, MAX_ALL)
-            var offset = page.toLong() * pageSize.toLong()
+            var offset = page.coerceAtLeast(0).toLong() * pageSize.coerceAtLeast(1).toLong()
             val out = ArrayList<Track>()
             while (out.size < size) {
                 val chunk = api.tracks(limit = minOf(500, size - out.size), offset = offset).items
@@ -592,11 +586,13 @@ class PlaybackService : MediaLibraryService() {
             return out.map { it.toSafeMediaItem(b) }
         }
 
-        private fun pageOf(items: List<MediaItem>, page: Int, pageSize: Int): List<MediaItem> {
-            val from = page.toLong() * pageSize.toLong()
-            if (from >= items.size) return emptyList()
-            return items.drop(from.toInt()).take(pageSize)
-        }
+        /** Reiter in Android Auto (hoechstens 4: Favoriten und Downloads liegen unter "Playlists"). */
+        private fun rootTabs(): List<MediaItem> = listOf(
+            folderItem(BrowseIds.FOLDERS, "Ordner", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listStyle = true),
+            folderItem(BrowseIds.ALBUMS, "Alben", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
+            folderItem(BrowseIds.PLAYLISTS, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, listStyle = true),
+            folderItem(BrowseIds.TRACKS, "Alle Titel", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
+        )
 
         override fun onGetItem(
             session: MediaLibrarySession,
@@ -613,9 +609,8 @@ class PlaybackService : MediaLibraryService() {
                     mediaId == BrowseIds.DOWNLOADS -> LibraryResult.ofItem(
                         folderItem(mediaId, "Heruntergeladen", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true), null,
                     )
-                    mediaId == BrowseIds.PLAYLISTS -> LibraryResult.ofItem(
-                        folderItem(mediaId, "Playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, listStyle = true), null,
-                    )
+                    mediaId == BrowseIds.ALBUMS || mediaId == BrowseIds.TRACKS || mediaId == BrowseIds.PLAYLISTS ->
+                        LibraryResult.ofItem(rootTabs().first { it.mediaId == mediaId }, null)
                     mediaId == BrowseIds.FAVORITES -> LibraryResult.ofItem(
                         folderItem(mediaId, "Favoriten", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true), null,
                     )
@@ -668,7 +663,7 @@ class PlaybackService : MediaLibraryService() {
                 val found = lastSearch.get(b, query) ?: searchTracks(query).also { lastSearch.put(b, query, it) }
                 browsed.remember("search", found)
                 val items = found.map { it.toSafeMediaItem(b) }
-                LibraryResult.ofItemList(pageOf(items, page, pageSize), params)
+                LibraryResult.ofItemList(QueueLogic.pageOf(items, page, pageSize), params)
             } catch (e: ApiException) {
                 LibraryResult.ofError(errorCode(e))
             }

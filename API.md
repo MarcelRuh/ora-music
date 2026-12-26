@@ -5,25 +5,27 @@ Alle JSON-Antworten UTF-8, Feldnamen snake_case. Zeiten immer in Millisekunden (
 Fehler: HTTP-Status + `{"detail": "<deutscher Klartext>", "code": "<MASCHINEN_CODE>"}`.
 
 ## Authentifizierung
-- `Authorization: Bearer <token>` für alle `/api/*`-Routen außer: `/api/info`, `/api/auth/login`,
+- `Authorization: Bearer <token>` für alle `/api/*`-Routen außer `/api/info`, `/api/auth/login`, `/api/auth/session`,
   `/api/covers/*` (nur mit gültiger `sig`, s. u.).
 - Ohne/mit ungültigem Token → `401 {"detail":"Anmeldung erforderlich","code":"UNAUTHORIZED"}` + `WWW-Authenticate: Bearer`.
-- Token: 32 Byte zufällig (urlsafe), in der DB nur als SHA-256-Hash gespeichert, gültig bis Logout (kein Ablauf nötig).
+- App-Tokens enthalten 32 zufällige Bytes (URL-sicher) und liegen nur als SHA-256-Hash in der Datenbank. Sie gelten bis zur Abmeldung oder zum Widerruf.
+- Anmeldung und Passwortwechsel akzeptieren bis zu 96 KiB JSON pro Anfrage. Bei Überschreitung antwortet ORA mit `413 REQUEST_TOO_LARGE`. Für neue Passwörter gelten 8 bis 4096 Zeichen, reine Leerzeichen sind ungültig.
+- API- und Subsonic-Antworten erhalten standardmäßig `Cache-Control: no-store`. Explizite Cache-Regeln etwa für signierte Cover bleiben erhalten.
 - Admin-Konto: Benutzername `ORA_ADMIN_USER` (Default `admin`); Passwort beim ersten Start aus `ORA_ADMIN_PASSWORD`
-  (oder `ORA_ADMIN_PASSWORD_FILE`) als scrypt/argon2-Hash in die DB übernommen. Später reicht die DB; ist die Variable
+  (oder `ORA_ADMIN_PASSWORD_FILE`) als scrypt-Hash in die DB übernommen. Später reicht die DB; ist die Variable
   gesetzt und weicht ab, wird der Hash aktualisiert. Passwörter/Tokens NIE loggen. Uvicorn-Access-Log darf keine Query-`sig` loggen
   (Access-Log aus oder eigener Filter).
 - Login-Bremse: nach 5 Fehlversuchen pro Client-IP 60 s Sperre → 429.
 - **Browser-Sitzung (Web-Oberfläche):** `POST /api/auth/session` setzt das Cookie `ora_session` (HttpOnly, SameSite=Lax,
-  90 Tage, `Secure` bei https). Mit Cookie authentifizierte Anfragen außer GET/HEAD brauchen zusätzlich den Header
+  90 Tage ab Anmeldung, auch serverseitig durchgesetzt, `Secure` bei HTTPS). Mit Cookie authentifizierte Anfragen außer GET/HEAD brauchen zusätzlich den Header
   `X-Ora-Web: 1`, sonst `403 CSRF_CHECK_FAILED`. Ein mitgeschickter Bearer-Token hat immer Vorrang vor dem Cookie.
-- Passwort zurücksetzen: neuen Wert in `ORA_ADMIN_PASSWORD` setzen und Container neu starten – nur ein *geänderter*
+- Passwort zurücksetzen: neuen Wert in `ORA_ADMIN_PASSWORD` setzen und Container neu erstellen. Nur ein *geänderter*
   Umgebungswert überschreibt das in der Oberfläche gesetzte Passwort und meldet alle Geräte ab.
 
 | Methode | Pfad | Body | Antwort |
 |---|---|---|---|
 | GET | `/healthz` | – | `{"status":"ok"}` (ohne Auth, für Docker-Healthcheck) |
-| GET | `/api/info` | – | `{"name":"ora-music","version":"1.4.2","server_speaker":{"available":bool,"reason":str\|null}}` |
+| GET | `/api/info` | – | `{"name":"ora-music","version":"1.5.0","server_speaker":{"available":bool,"reason":str\|null}}` |
 | POST | `/api/auth/login` | `{"username","password","device_name"?}` | `{"token","username"}` · falsch → 401 `BAD_CREDENTIALS` |
 | POST | `/api/auth/logout` | – | `204` (Token widerrufen) |
 | GET | `/api/auth/me` | – | `{"username"}` |
@@ -172,10 +174,10 @@ Umgebung: `ORA_DOWNLOAD_UMASK` (Default `022`), `ORA_MUSIC_CHOWN` (Default `fals
 ## Android-App (Updates über den Server)
 | Methode | Pfad | Antwort |
 |---|---|---|
-| GET | `/api/app/latest` | `{"version_code":7,"version_name":"1.4.2","size":18598798,"sha256":"…"}` |
+| GET | `/api/app/latest` | `{"version_code":8,"version_name":"1.5.0","size":18631742,"sha256":"…"}` |
 | GET | `/api/app/apk` | APK (`application/vnd.android.package-archive`, Dateiname `ORA-Music-<version>.apk`, `Cache-Control: no-store`) |
 
-Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 401. Die App vergleicht `version_code` mit ihrer eigenen Version und prüft nach dem Laden Größe und `sha256`.
+Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 401. Die App vergleicht `version_code` mit ihrer eigenen Version und prüft nach dem Laden Größe und `sha256`. Ab 1.5.0 akzeptiert sie Updates bis 512 MiB und prüft vor der Installation Paketname, Versionscode und verfügbare Signaturzertifikate.
 
 Quelle: `ora-music.apk` + `release.json` in `ORA_APK_DIR` (Default: `server/apk/` im Image, siehe `server/apk/README.md`). Neue Dateien werden ohne Neustart erkannt. Fehler: 404 `NO_APP_RELEASE`, wenn keine APK da ist, `release.json` fehlt oder ungültig ist oder die Prüfsumme nicht passt.
 

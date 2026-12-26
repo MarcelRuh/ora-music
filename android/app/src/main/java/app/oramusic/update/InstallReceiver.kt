@@ -12,7 +12,7 @@ class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val updater = (context.applicationContext as OraApp).updater
         if (updater.isOutdated(intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, AppUpdater.NO_SESSION))) return
-        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+        when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 // Android zeigt die Bestaetigung "Diese App aktualisieren?" an.
                 val confirm: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -32,15 +32,20 @@ class InstallReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> updater.onInstallResult(true, null)
             PackageInstaller.STATUS_FAILURE_ABORTED -> updater.onInstallResult(false, null)
-            PackageInstaller.STATUS_FAILURE_STORAGE -> updater.onInstallResult(false, "Zu wenig Speicherplatz auf dem Handy.")
-            PackageInstaller.STATUS_FAILURE_BLOCKED -> updater.onInstallResult(false, "Das Handy hat die Installation blockiert.")
+            else -> updater.onInstallResult(false, failureText(status))
+        }
+    }
+
+    internal companion object {
+        /** Eigener Text je Status: die Systemmeldung ist englisch und nennt interne Details. */
+        fun failureText(status: Int): String = when (status) {
+            PackageInstaller.STATUS_FAILURE_STORAGE -> "Zu wenig Speicherplatz auf dem Handy."
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> "Das Handy hat die Installation blockiert."
             PackageInstaller.STATUS_FAILURE_CONFLICT ->
-                updater.onInstallResult(false, "Die neue Version passt nicht zur installierten App (andere Signatur oder älter).")
-            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> updater.onInstallResult(false, "Die neue Version läuft auf diesem Handy nicht.")
-            else -> updater.onInstallResult(
-                false,
-                intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)?.takeIf { it.isNotBlank() } ?: "Installation fehlgeschlagen.",
-            )
+                "Die neue Version passt nicht zur installierten App (andere Signatur oder älter)."
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "Die neue Version läuft auf diesem Handy nicht."
+            PackageInstaller.STATUS_FAILURE_INVALID -> "Die Installationsdatei ist ungültig. Bitte erneut versuchen."
+            else -> "Installation fehlgeschlagen. Bitte erneut versuchen."
         }
     }
 }

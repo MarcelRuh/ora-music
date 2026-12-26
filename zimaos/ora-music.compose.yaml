@@ -1,5 +1,5 @@
 # ORA Music mit Docker Compose (Linux auf amd64 oder arm64). Keine .env und kein Build nötig.
-# Vor dem ersten Start das Passwort lokal eintragen und beide source-Pfade an
+# Vor dem ersten Start ein Passwort mit 8 bis 4096 Zeichen lokal eintragen und beide source-Pfade an
 # vorhandene Ordner auf dem Host anpassen. Die Pfade unter /DATA sind Beispiele.
 # Bei Updates die bisherigen Einstellungen und insbesondere den Datenordner beibehalten.
 # Für den lokalen Build mit .env gibt es compose.local.yaml.
@@ -26,6 +26,14 @@ services:
         published: "8780"
         target: 8780
     restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - source: /DATA/Media/Music
         target: /music

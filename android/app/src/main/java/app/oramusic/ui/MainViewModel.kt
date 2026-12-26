@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import androidx.media3.common.util.Util
 
 /** Anzeige fuer Downloads, deren Angaben verloren gingen. */
 const val UNKNOWN_TITLE = "Unbekannter Titel"
@@ -723,10 +724,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             serverCommand("toggle")
         } else {
             val c = controller ?: return
-            if (c.isPlaying) c.pause() else {
-                if (c.playbackState == Player.STATE_IDLE) c.prepare()
-                c.play()
-            }
+            // Auch waehrend des Ladens anhalten koennen; am Ende der Liste beginnt der Titel von vorn
+            if (Util.shouldShowPlayButton(c)) Util.handlePlayButtonAction(c) else Util.handlePauseButtonAction(c)
         }
     }
 
@@ -881,7 +880,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             album = md.albumTitle?.toString(),
             coverUrl = md.artworkUri?.toString(),
             isPlaying = c.isPlaying,
-            isBuffering = c.playbackState == Player.STATE_BUFFERING,
+            isBuffering = c.playbackState == Player.STATE_BUFFERING && c.playWhenReady,
             positionMs = c.currentPosition.coerceAtLeast(0),
             durationMs = c.duration.takeIf { it > 0 } ?: 0,
             hasNext = c.hasNextMediaItem(),
