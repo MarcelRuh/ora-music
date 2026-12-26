@@ -13,7 +13,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.oramusic.data.Session
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -51,6 +53,9 @@ class AppScreensTest {
     }
 
     @Test fun olderServerStillWorksForAdmins() {
+        // Nach einer Abmeldung sind Adresse und Benutzername vorausgefüllt.
+        ApplicationProvider.getApplicationContext<OraApp>().sessions
+            .save(Session("http://127.0.0.1:1234", "vorher", "test-token"))
         run(FakeServer(modern = false)) {
             robot.waitFor(hasText("Erstes Album"))
             compose.onNode(hasText("Zufallsmix")).assertDoesNotExist()

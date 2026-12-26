@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import app.oramusic.data.Target
@@ -27,8 +28,8 @@ class AppRobot(private val compose: ComposeTestRule) {
 
     fun login(url: String) {
         waitFor(hasText("Server-Adresse"))
-        field("Server-Adresse").performTextInput(url)
-        field("Benutzername").performTextInput("mia")
+        field("Server-Adresse").performTextReplacement(url)
+        field("Benutzername").performTextReplacement("mia")
         field("Passwort").performTextInput("geheim")
         compose.onNode(hasText("Anmelden")).performScrollTo().performClick()
         waitFor(hasText("Start"))
