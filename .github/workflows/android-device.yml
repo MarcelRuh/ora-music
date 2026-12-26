@@ -32,9 +32,14 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           image="system-images;android-35;default;x86_64"
           "$sdk/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" "platform-tools" "emulator" "$image"
-          echo no | "$sdk/avdmanager" create avd --name ora_test --package "$image" --device pixel_6
+          echo no | "$sdk/avdmanager" create avd --name ora_test --package "$image" --device pixel_6 --path "$ANDROID_AVD_HOME/ora_test.avd"
+          test -s "$ANDROID_AVD_HOME/ora_test.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx ora_test
       - name: Debug-App und Gerätetests bauen
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Tests auf Android 15 ausführen
@@ -43,10 +48,14 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -avd ora_test -no-window -gpu swiftshader_indirect -no-audio -no-snapshot -no-boot-anim -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done' || {
-            tail -60 "$RUNNER_TEMP/emulator.log"
-            exit 1
-          }
+          deadline=$((SECONDS + 300))
+          until timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
+            if (( SECONDS >= deadline )) || ! kill -0 "$pid" 2>/dev/null; then
+              tail -60 "$RUNNER_TEMP/emulator.log"
+              exit 1
+            fi
+            sleep 3
+          done
           adb shell input keyevent 82
           for key in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$key" 0
