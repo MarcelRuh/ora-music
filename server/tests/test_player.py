@@ -266,3 +266,27 @@ def test_paused_start_and_clear_queue(client, auth, env, monkeypatch):
     assert not cleared["queue"] and cleared["queue_version"] != stopped["queue_version"]
     assert player.store.get("queue")[0] == []
     assert client.post(url + "resume", headers=auth).json()["track"] is None
+
+
+def test_listening_history_during_rescan(client, auth, env, monkeypatch):
+    player = client.app.state.player
+    player.mpv.close()
+    monkeypatch.setattr(player, "mpv", FakeMpv())
+    monkeypatch.setattr(player, "reason", lambda: None)
+    song = audio_file(env[0] / "A.flac")
+    client.post("/api/library/rescan", headers=auth)
+    tid = client.get("/api/tracks", headers=auth).json()["items"][0]["id"]
+    url = "/api/player/"
+    body = {"track_ids": [tid], "start_paused": True}
+    assert client.post(url + "play", headers=auth, json=body).is_success
+    assert not client.get("/api/home", headers=auth).json()["recent"]
+    for cmd in ("resume", "pause", "resume"):
+        assert client.post(url + cmd, headers=auth).is_success
+    with player.store.db() as db:
+        assert db.execute("SELECT COUNT(*) FROM history").fetchone()[0] == 1
+    assert client.post(url + "play", headers=auth, json=body).is_success
+    song.unlink()
+    assert client.post("/api/library/rescan", headers=auth).is_success
+    assert client.post("/api/history", headers=auth, json={"track_id": tid}).status_code == 404
+    # mpv hat die Datei schon geöffnet. Die Statistik darf den Start nicht verhindern.
+    assert client.post(url + "resume", headers=auth).is_success

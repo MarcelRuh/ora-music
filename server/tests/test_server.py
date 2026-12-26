@@ -214,7 +214,7 @@ def test_cookie_session(client, env):
     cookie = r.headers["set-cookie"]
     assert "ora_session=" in cookie and "HttpOnly" in cookie and "SameSite=lax" in cookie
     assert "Max-Age=7776000" in cookie and "Secure" not in cookie and "token" not in r.json()
-    assert client.get("/api/auth/me").json() == {"username": "admin"}
+    assert client.get("/api/auth/me").json() == {"username": "admin", "role": "admin"}
     assert client.post("/api/library/rescan").status_code == 403
     assert client.post("/api/library/rescan").json()["code"] == "CSRF_CHECK_FAILED"
     assert client.post("/api/library/rescan", headers=WEB).json()["added"] == 1

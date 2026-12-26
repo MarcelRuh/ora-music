@@ -2,6 +2,8 @@ package app.oramusic
 
 import app.oramusic.data.ApiClient
 import app.oramusic.data.ApiException
+import app.oramusic.data.HandoffState
+import app.oramusic.data.MixMode
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ProtocolException
@@ -424,5 +426,93 @@ class ApiClientTest {
             server.enqueue(json(code, "{}"))
             try { api.rescan(); fail("erwartet ApiException") } catch (e: ApiException) { assertEquals(code, e.status) }
         }
+    }
+
+    // ---------- Server 2.0 ----------
+
+    @Test fun roleComesFromServerAndMissingRoleMeansFullAccount() = runTest {
+        server.enqueue(json(200, """{"username":"kind","role":"listener"}"""))
+        server.enqueue(json(200, """{"username":"marcel","role":"admin"}"""))
+        server.enqueue(json(200, """{"username":"marcel"}"""))
+        assertTrue(api.me()!!.isListener)
+        assertFalse(api.me()!!.isListener)
+        assertFalse(api.me()!!.isListener)
+    }
+
+    @Test fun roleIsCheckedWithTheNewTokenBeforeTheSessionIsStored() = runTest {
+        token = "alt"
+        server.enqueue(json(200, """{"username":"kind","role":"listener"}"""))
+        api.me(server.url("/").toString().trimEnd('/'), token = "neu")
+        val req = server.takeRequest()
+        assertEquals("/api/auth/me", req.target)
+        assertEquals(listOf("Bearer neu"), req.headers.values("Authorization"))
+    }
+
+    @Test fun olderServersWithoutNewCallsAreNotAnError() = runTest {
+        for (code in listOf(404, 405)) {
+            repeat(7) { server.enqueue(json(code, """{"detail":"Not Found"}""")) }
+            assertNull(api.me())
+            assertNull(api.home())
+            assertNull(api.stats("2026"))
+            assertNull(api.mix(MixMode.RANDOM))
+            assertNull(api.handoff())
+            assertFalse(api.addHistory("t_1"))
+            assertFalse(api.saveHandoff(HandoffState(listOf("t_1"))))
+        }
+    }
+
+    @Test fun otherFailuresOfNewCallsStayVisible() = runTest {
+        server.enqueue(json(401, """{"detail":"x","code":"UNAUTHORIZED"}"""))
+        try { api.home(); fail("erwartet ApiException") } catch (e: ApiException) { assertTrue(e.isUnauthorized) }
+        server.enqueue(json(200, "<html>Anmeldeseite</html>"))
+        try { api.home(); fail("erwartet ApiException") } catch (e: ApiException) { assertTrue(e.isNetwork) }
+    }
+
+    @Test fun homeAndStatsAreRead() = runTest {
+        val t = """{"id":"t_1","title":"Eins"}"""
+        server.enqueue(json(200, """{"recent":[$t],"newest":[],"favorites":[$t],"albums":[{"id":"a_1","title":"A"}]}"""))
+        server.enqueue(json(200, """{"period":"2026-12","plays":7,"tracks":3,"minutes":21,"top":[$t]}"""))
+        val home = api.home()!!
+        assertEquals(listOf("Eins"), home.recent.map { it.title })
+        assertEquals(1, home.albums.size)
+        val stats = api.stats("2026-12")!!
+        assertEquals(listOf(7, 3, 21), listOf(stats.plays, stats.tracks, stats.minutes))
+        server.takeRequest()
+        assertEquals("/api/stats?period=2026-12", server.takeRequest().target)
+    }
+
+    @Test fun mixFiltersAreOptionalAndEncoded() = runTest {
+        repeat(2) { server.enqueue(json(200, """{"items":[]}""")) }
+        api.mix(MixMode.FREQUENT, genre = " ")
+        api.mix(MixMode.RANDOM, 2020, "R&B Soul")
+        assertEquals("/api/mix?mode=frequent", server.takeRequest().target)
+        assertEquals("/api/mix?mode=random&year=2020&genre=R%26B+Soul", server.takeRequest().target)
+    }
+
+    @Test fun historyNamesTheTrack() = runTest {
+        server.enqueue(json(200, """{"ok":true}"""))
+        assertTrue(api.addHistory("t_1"))
+        val req = server.takeRequest()
+        assertEquals("POST /api/history", "${req.method} ${req.target}")
+        assertEquals("""{"track_id":"t_1"}""", req.body!!.utf8())
+    }
+
+    @Test fun deletedTrackIsNotMistakenForAnOldServer() = runTest {
+        server.enqueue(json(404, """{"detail":"Not Found","code":"HTTP_ERROR"}"""))
+        assertFalse(api.addHistory("t_1"))
+        server.enqueue(json(404, """{"detail":"Titel nicht gefunden","code":"NOT_FOUND"}"""))
+        assertThrows(ApiException::class.java) { kotlinx.coroutines.runBlocking { api.addHistory("t_1") } }
+    }
+
+    @Test fun handoffKeepsDuplicatesAndOmitsServerTime() = runTest {
+        server.enqueue(json(200, """{"ok":true}"""))
+        server.enqueue(json(200, """{"state":null}"""))
+        server.enqueue(json(200, """{"state":{"track_ids":["a","a"],"index":1,"position_ms":5,"device":"Pixel","updated_at":"2026-12-26T10:00:00Z"}}"""))
+        assertTrue(api.saveHandoff(HandoffState(listOf("a", "a"), 1, 5, "Pixel", updatedAt = "alt")))
+        val req = server.takeRequest()
+        assertEquals("PUT /api/handoff", "${req.method} ${req.target}")
+        assertEquals("""{"track_ids":["a","a"],"index":1,"position_ms":5,"device":"Pixel"}""", req.body!!.utf8())
+        assertNull(api.handoff())
+        assertEquals(HandoffState(listOf("a", "a"), 1, 5, "Pixel", "2026-12-26T10:00:00Z"), api.handoff())
     }
 }

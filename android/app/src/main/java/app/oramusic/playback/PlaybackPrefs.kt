@@ -1,6 +1,7 @@
 package app.oramusic.playback
 
 import android.content.Context
+import android.os.Build
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,7 +13,7 @@ enum class DataSaver { OFF, MOBILE, ALWAYS }
 
 /**
  * Wiedergabe-Einstellungen auf dem Handy (nicht geheim, deshalb normale SharedPreferences):
- * Lautstaerke angleichen, Datensparmodus und dessen Qualitaet.
+ * Lautstaerke angleichen, Überblendung, Datensparmodus und dessen Qualitaet.
  */
 class PlaybackPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("ora_prefs", Context.MODE_PRIVATE)
@@ -27,6 +28,23 @@ class PlaybackPrefs(context: Context) {
 
     private val _kbps = MutableStateFlow(PlaybackTuning.snapKbps(prefs.getInt(KEY_KBPS, PlaybackTuning.DEFAULT_KBPS)))
     val kbps: StateFlow<Int> = _kbps.asStateFlow()
+
+    private val _crossfade = MutableStateFlow(Crossfade.snap(prefs.getInt(KEY_CROSSFADE, 0)))
+    /** Überblendung zwischen Titeln in Sekunden, 0 = nahtlos ohne Überblendung. */
+    val crossfade: StateFlow<Int> = _crossfade.asStateFlow()
+
+    /** So heißt dieses Gerät beim Fortsetzen auf einem anderen Gerät. */
+    val device: String by lazy {
+        val tag = prefs.getString(KEY_DEVICE_TAG, null)
+            ?: "%04x".format(kotlin.random.Random.nextInt(0x10000)).also { prefs.edit { putString(KEY_DEVICE_TAG, it) } }
+        DeviceLabel.make(Build.MODEL.orEmpty(), tag)
+    }
+
+    fun setCrossfade(seconds: Int) {
+        val v = Crossfade.snap(seconds)
+        prefs.edit { putInt(KEY_CROSSFADE, v) }
+        _crossfade.value = v
+    }
 
     fun setNormalize(on: Boolean) {
         prefs.edit { putBoolean(KEY_NORMALIZE, on) }
@@ -46,6 +64,8 @@ class PlaybackPrefs(context: Context) {
 
     private companion object {
         const val KEY_NORMALIZE = "normalize"
+        const val KEY_CROSSFADE = "crossfade"
+        const val KEY_DEVICE_TAG = "device_tag"
         const val KEY_SAVER = "data_saver"
         const val KEY_KBPS = "data_saver_kbps"
     }

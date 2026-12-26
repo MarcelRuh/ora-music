@@ -5,12 +5,13 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const SVG = 'http://www.w3.org/2000/svg';
   const view = $('#view');
-  const audio = $('#audio');
+  let audio = $('#audio');
   const seek = $('#seek');
   const volume = $('#volume');
   const targetSelect = $('#target');
   const toggleBtn = $('#btn-toggle');
-  const STORE_KEY = 'ora.player';
+  let isAdmin = false;
+  let STORE_KEY = 'ora.player';
   const NORMALIZE_KEY = 'ora.normalize';
   const BITRATE_KEY = 'ora.bitrate';
   const BITRATES = [0, 96, 128, 192];
@@ -31,6 +32,7 @@
   async function api(path, { method = 'GET', body } = {}) {
     const epoch = sessionEpoch;
     const headers = { Accept: 'application/json' };
+    if (currentUser) headers['X-Ora-User'] = encodeURIComponent(currentUser);
     if (method !== 'GET' && method !== 'HEAD') headers['X-Ora-Web'] = '1';
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let res;
@@ -42,6 +44,7 @@
     } catch {
       throw new ApiError('Der Server ist gerade nicht erreichbar.', 'NETWORK', 0);
     }
+    if (epoch !== sessionEpoch) throw new ApiError('Sitzung beendet.', 'UNAUTHORIZED', 401);
     if (res.status === 204) return null;
     let data = null;
     try { data = await res.json(); } catch { /* keine JSON-Antwort */ }
@@ -375,6 +378,7 @@
     P.pendingSeek = startMs > 0 ? startMs : null;
     const source = new URL(track.stream_url, location.origin);
     if (browserBitrate) source.searchParams.set('bitrate', browserBitrate);
+    cancelTransition();
     P.sourceTrack = track;
     audio.src = source.href;
     applyVolume();
@@ -390,6 +394,8 @@
   }
 
   function stopBrowser() {
+    cancelTransition();
+    sleep(0);
     ++loadSeq;
     P.pendingSeek = null;
     P.sourceTrack = null;
@@ -574,6 +580,7 @@
   async function seekTo(ms) {
     try {
       if (isServer()) { setServer(await api('/api/player/seek', { method: 'POST', body: { position_ms: Math.round(ms) } })); return; }
+      cancelTransition();
       if (hasSource() && audio.readyState === 0) P.pendingSeek = ms;
       else if (hasSource()) audio.currentTime = ms / 1000;
       else P.position = ms;
@@ -605,9 +612,13 @@
 
   /* Lautstärke im Browser: gemessene Lautheit (gain_db) nur absenken – nie über 100 % */
   function applyVolume() {
-    const track = currentTrack();
-    const gain = normalizeBrowser && track && typeof track.gain_db === 'number' ? Math.min(0, track.gain_db) : 0;
-    audio.volume = Math.max(0, Math.min(1, (P.volume / 100) * 10 ** (gain / 20)));
+    function level(track) {
+      const gain = normalizeBrowser && track && typeof track.gain_db === 'number' ? Math.min(0, track.gain_db) : 0;
+      return Math.max(0, Math.min(1, (P.volume / 100) * sleepGain * 10 ** (gain / 20)));
+    }
+    const ratio = standby?.ratio || 0;
+    audio.volume = level(currentTrack()) * (1 - ratio);
+    if (standby?.media) standby.media.volume = level(standby.track) * ratio;
   }
 
   async function switchTarget(target) {
@@ -702,6 +713,7 @@
       const art = $('#now-cover');
       art.disabled = !track;
       art.replaceChildren(track ? cover(track.cover_url, track.album_id || track.id) : icon('note'));
+      tint(art);
       if (dialog.open && $('#track-detail')) {
         if (track) renderDetail(track);
         else closeDialog();
@@ -712,6 +724,10 @@
     }
     if (playing !== lastPlaying) {
       lastPlaying = playing;
+      if ($('#full-toggle')) {
+        $('#full-toggle').replaceChildren(icon(playing ? 'pause' : 'play'));
+        $('#full-toggle').setAttribute('aria-label', playing ? 'Pausieren' : 'Abspielen');
+      }
       $('.player').classList.toggle('is-playing', playing);
       toggleBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
       toggleBtn.setAttribute('aria-label', playing ? 'Pausieren' : 'Abspielen');
@@ -862,12 +878,266 @@
     }
   }
 
+  /* Browser-Wiedergabe. Die nächste Quelle wird nur für aktivierte Übergänge vorbereitet. */
+  let blend = -1, standby, handoffBusy = false, pendingShare = null, lastShare = 0;
+  let sleepEnd = 0, sleepGain = 1, timerHandle, transitionHandle, lastStart;
+  function sharePosition() {
+    if (!currentUser || isServer() || !hasSource() || audio.ended || !P.queue.length ||
+        P.queue.length > 10000 || !P.sourceTrack || P.sourceTrack.id !== P.queue[P.index]) return;
+    try {
+      if (localStorage.getItem(STORE_KEY) !== lastSaved) return;
+    } catch { /* privater Modus */ }
+    lastShare = Date.now();
+    pendingShare = { track_ids: P.queue.slice(), index: P.index,
+      position_ms: Math.max(0, Math.round(browserPosition())), device: browserName() };
+    if (handoffBusy) return;
+    async function send() {
+      handoffBusy = true;
+      try {
+        while (pendingShare) {
+          const body = pendingShare;
+          pendingShare = null;
+          await api('/api/handoff', { method: 'PUT', body }).catch(() => {});
+        }
+      } finally { handoffBusy = false; }
+    }
+    send();
+  }
+
+  function onPlaying() {
+    if (!currentUser || isServer() || !P.sourceTrack || audio.paused) return;
+    if (lastStart !== loadSeq) {
+      lastStart = loadSeq;
+      api('/api/history', { method: 'POST', body: { track_id: P.sourceTrack.id } }).catch(() => {});
+    }
+    sharePosition();
+    prepareNext();
+  }
+
+  function sleep(minutes) {
+    clearInterval(timerHandle);
+    sleepEnd = minutes ? Date.now() + minutes * 60000 : 0;
+    sleepGain = 1;
+    function tick() {
+      const remaining = sleepEnd - Date.now();
+      if (sleepEnd && remaining <= 0) {
+        audio.pause();
+        sleep(0);
+        toast('Sleep-Timer beendet.');
+        return;
+      }
+      const gain = sleepEnd ? Math.min(1, remaining / 15000) : 1;
+      if (gain !== sleepGain) { sleepGain = gain; applyVolume(); }
+      const status = $('#timer-status');
+      const text = sleepEnd ? 'Noch ' + Math.ceil(remaining / 60000) + ' Min. · 15 Sekunden Ausblenden' : '';
+      if (status && status.textContent !== text) status.textContent = text;
+      if (!sleepEnd && $('#sleep')) $('#sleep').value = '0';
+    }
+    tick();
+    applyVolume();
+    if (minutes) timerHandle = setInterval(tick, 200);
+  }
+  function nextIndex() {
+    if (P.repeat === 'one') return -1;
+    if (P.index + 1 < P.queue.length) return P.index + 1;
+    return P.repeat === 'all' && P.queue.length ? 0 : -1;
+  }
+  function cancelTransition() {
+    clearInterval(transitionHandle);
+    if (!standby) return;
+    const old = standby;
+    standby = null;
+    if (old.media) {
+      old.media.pause();
+      old.media.removeAttribute('src');
+      old.media.load();
+    }
+    applyVolume();
+  }
+  function eligible(candidate) {
+    return candidate && candidate.index === nextIndex() && P.queue[candidate.index] === candidate.id &&
+      !isServer() && blend >= 0 && candidate.seq === loadSeq;
+  }
+  function fadeTick() {
+    if (!eligible(standby) || audio.paused || audio.seeking) { cancelTransition(); return; }
+    const { media } = standby;
+    const left = audio.duration - audio.currentTime;
+    const overlap = Math.min(blend, audio.duration / 2, media.duration / 2);
+    if (overlap > 0 && left <= overlap && media.readyState >= 2 && !standby.started) {
+      standby.started = true;
+      const upcoming = standby;
+      media.play().catch(() => { if (standby === upcoming) cancelTransition(); });
+    }
+    if (standby.started && overlap > 0 && !media.paused && !media.ended && media.readyState >= 2) {
+      standby.ratio = Math.min(1, Math.max(0, 1 - left / overlap));
+      applyVolume();
+    }
+  }
+  async function prepareNext() {
+    if (eligible(standby)) return;
+    cancelTransition();
+    const index = nextIndex();
+    if (index < 0 || !isPlaying() || isServer() || blend < 0) return;
+    const prepared = standby = { index, id: P.queue[index], seq: loadSeq, ratio: 0 };
+    try {
+      await ensureTracks([prepared.id]);
+      if (standby !== prepared || !eligible(prepared)) return;
+      const t = prepared.track = cache.get(prepared.id);
+      if (!t) return;
+      const media = prepared.media = new Audio();
+      media.preload = 'auto';
+      media.volume = 0;
+      const source = new URL(t.stream_url, location.origin);
+      if (browserBitrate) source.searchParams.set('bitrate', browserBitrate);
+      media.src = source.href;
+      media.addEventListener('error', () => { if (standby === prepared) cancelTransition(); });
+      if (blend > 0) transitionHandle = setInterval(fadeTick, 50);
+    } catch { if (standby === prepared) cancelTransition(); }
+  }
+  function promoteNext() {
+    if (!eligible(standby) || !standby.media || standby.media.readyState < 2 || standby.media.ended) return false;
+    const { media, track, index } = standby;
+    clearInterval(transitionHandle);
+    standby = null;
+    ++loadSeq;
+    audio.replaceWith(media);
+    audio = media;
+    audio.id = 'audio';
+    P.position = 0;
+    P.pendingSeek = null;
+    P.sourceTrack = track;
+    P.index = index;
+    bindAudio(audio);
+    applyVolume();
+    savePosition();
+    queueChanged();
+    renderPlayer();
+    if (audio.paused) audio.play().catch(() => toast('Zum Fortsetzen auf Abspielen drücken.'));
+    else onPlaying();
+    return true;
+  }
+
+  function tint(art) {
+    document.documentElement.style.removeProperty('--album-tint');
+    const img = $('img', art);
+    if (!img) return;
+    const sample = () => {
+      if (!art.contains(img) || !img.naturalWidth) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 8;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, 8, 8);
+      const data = ctx.getImageData(0, 0, 8, 8).data;
+      let best = -1, color;
+      for (let i = 0; i < data.length; i += 4) {
+        const rgb = data.slice(i, i + 3);
+        const score = Math.max(...rgb) - Math.min(...rgb) + Math.max(...rgb) / 4;
+        if (score > best) { best = score; color = rgb.join(' '); }
+      }
+      document.documentElement.style.setProperty('--album-tint', color);
+    };
+    if (img.complete) sample(); else img.addEventListener('load', sample, { once: true });
+  }
+  function swipe(el, move) {
+    let start = null;
+    el.addEventListener('touchstart', e => {
+      start = e.touches.length === 1 ? e.touches[0] : null;
+    }, { passive: true });
+    el.addEventListener('touchcancel', () => { start = null; });
+    el.addEventListener('touchend', e => {
+      if (!start || !e.changedTouches.length) return;
+      const dx = e.changedTouches[0].clientX - start.clientX;
+      const dy = e.changedTouches[0].clientY - start.clientY;
+      start = null;
+      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+      if (e.cancelable) e.preventDefault();
+      move(dx < 0);
+    }, { passive: false });
+  }
+  function fullControls(queue) {
+    const buttons = h('div', { class: 'buttons' },
+      button('Zurück', previous, { iconName: 'prev' }),
+      h('button', { type: 'button', class: 'icon play', id: 'full-toggle', onclick: toggle,
+        'aria-label': isPlaying() ? 'Pausieren' : 'Abspielen' }, icon(isPlaying() ? 'pause' : 'play')),
+      button('Weiter', next, { iconName: 'next' }));
+    if (isServer()) return [buttons, queue];
+    const mins = sleepEnd ? Math.ceil((sleepEnd - Date.now()) / 60000) : 0;
+    const timer = choices('sleep', [[0, 'Aus'], ...[...new Set([5, 15, 30, 45, 60, 90, ...(mins ? [mins] : [])])]
+      .map(m => [m, m + ' Min.'])], mins);
+    timer.onchange = () => sleep(Number(timer.value));
+    const fade = choices('blend', [[-1, 'Standard'], [0, 'Vorab laden'], [2, '2 s überblenden'],
+      [3, '3 s überblenden'], [5, '5 s überblenden'], [8, '8 s überblenden']], blend);
+    fade.onchange = () => {
+      blend = Number(fade.value);
+      try { localStorage.setItem('ora.blend', fade.value); } catch { /* privater Modus */ }
+      cancelTransition();
+      prepareNext();
+    };
+    return [buttons, h('div', { class: 'fields' }, field('Sleep-Timer', timer), field('Übergang', fade)),
+      h('p', { class: 'note', id: 'timer-status', role: 'status' }), queue];
+  }
+
+  function bindAudio(el) {
+    el.addEventListener('loadedmetadata', () => {
+      if (P.pendingSeek != null) {
+        try { audio.currentTime = P.pendingSeek / 1000; } catch { /* nicht seekbar */ }
+        P.pendingSeek = null;
+      }
+      renderPlayer();
+    });
+    let lastSave = 0;
+    el.addEventListener('timeupdate', () => {
+      if (!P.dragging) renderPlayer();
+      if (isPlaying() && Date.now() - lastShare > 15000) sharePosition();
+      if (Date.now() - lastSave > 5000) { lastSave = Date.now(); savePosition(); }
+    });
+    el.addEventListener('playing', onPlaying);
+    el.addEventListener('seeking', cancelTransition);
+    el.addEventListener('seeked', () => {
+      if (!el.paused) prepareNext();
+      else if (hasSource() && !isServer() && el.currentTime > 0) { savePosition(); sharePosition(); }
+    });
+    el.addEventListener('pause', () => {
+      if (el.ended) return;
+      cancelTransition();
+      savePosition();
+      sharePosition();
+    });
+    for (const type of ['play', 'pause', 'durationchange']) el.addEventListener(type, renderPlayer);
+    el.addEventListener('ended', () => {
+      if (isServer() || !hasSource() || promoteNext()) return;
+      cancelTransition();
+      if (P.repeat === 'one') { lastStart = null; audio.currentTime = 0; audio.play().catch(() => {}); return; }
+      if (P.index < P.queue.length - 1 || (P.repeat === 'all' && P.queue.length)) next({ automatic: true });
+      else { audio.currentTime = 0; audio.pause(); P.position = 0; savePosition(); renderPlayer(); }
+    });
+    el.addEventListener('error', () => {
+      if (!hasSource() || isServer()) return;
+      const code = audio.error ? audio.error.code : 0;
+      const reduced = new URL(audio.src).searchParams.has('bitrate');
+      const detail = reduced ? 'Der Sparstream ist nicht verfügbar. Versuche es erneut oder wähle in der Verwaltung die Originalqualität.'
+        : code === 4 ? 'Der Titel ist nicht erreichbar oder der Browser unterstützt das Format nicht.' : 'Der Titel konnte nicht geladen werden.';
+      toast(detail, true);
+      renderPlayer();
+    });
+
+  }
+
   function setupPlayer() {
     $('#now-cover').addEventListener('click', () => {
       const track = currentTrack();
       if (!track) return;
       const queue = h('a', { class: 'button', href: '#/warteschlange', onclick: closeDialog }, icon('queue'), 'Warteschlange');
-      openDialog('Jetzt läuft', [h('div', { id: 'track-detail', 'aria-live': 'polite' }), queue]);
+      openDialog('Jetzt läuft', [h('div', { id: 'track-detail', 'aria-live': 'polite' }), ...fullControls(queue)]);
+      swipe($('#track-detail'), left => left ? next() : previous());
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches && dialog.animate) {
+        const a = $('#now-cover').getBoundingClientRect(), b = dialog.getBoundingClientRect();
+        const dx = a.left + a.width / 2 - b.left - b.width / 2;
+        const dy = a.top + a.height / 2 - b.top - b.height / 2;
+        dialog.animate([{ transform: 'translate(' + dx + 'px,' + dy + 'px) scale(.12)', opacity: .25 },
+          { transform: 'none', opacity: 1 }], { duration: 280, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      }
       renderDetail(track);
       $('#dialog-close').focus();
     });
@@ -891,35 +1161,12 @@
     volume.addEventListener('input', () => { setFill(volume); changeVolume(Number(volume.value)); });
     targetSelect.addEventListener('change', () => switchTarget(targetSelect.value));
 
-    audio.addEventListener('loadedmetadata', () => {
-      if (P.pendingSeek != null) {
-        try { audio.currentTime = P.pendingSeek / 1000; } catch { /* nicht seekbar */ }
-        P.pendingSeek = null;
-      }
-      renderPlayer();
-    });
-    let lastSave = 0;
-    audio.addEventListener('timeupdate', () => {
-      if (!P.dragging) renderPlayer();
-      if (Date.now() - lastSave > 5000) { lastSave = Date.now(); savePosition(); }
-    });
-    audio.addEventListener('pause', savePosition);
-    for (const type of ['play', 'pause', 'durationchange']) audio.addEventListener(type, renderPlayer);
-    audio.addEventListener('ended', () => {
-      if (isServer()) return;
-      if (P.repeat === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
-      if (P.index < P.queue.length - 1 || (P.repeat === 'all' && P.queue.length)) next({ automatic: true });
-      else { audio.currentTime = 0; audio.pause(); P.position = 0; savePosition(); renderPlayer(); }
-    });
-    audio.addEventListener('error', () => {
-      if (!hasSource() || isServer()) return;
-      const code = audio.error ? audio.error.code : 0;
-      const reduced = new URL(audio.src).searchParams.has('bitrate');
-      const detail = reduced ? 'Der Sparstream ist nicht verfügbar. Versuche es erneut oder wähle in der Verwaltung die Originalqualität.'
-        : code === 4 ? 'Der Titel ist nicht erreichbar oder der Browser unterstützt das Format nicht.' : 'Der Titel konnte nicht geladen werden.';
-      toast(detail, true);
-      renderPlayer();
-    });
+    bindAudio(audio);
+    swipe($('.now'), left => left ? next() : previous());
+    try {
+      const v = localStorage.getItem('ora.blend');
+      if (v !== null && [0, 2, 3, 5, 8].includes(+v)) blend = +v;
+    } catch { /* privater Modus */ }
 
     document.addEventListener('keydown', (event) => {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
@@ -934,7 +1181,12 @@
       event.preventDefault();
       toggle();
     });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        poll();
+        if (currentRoute === 'start' && !dialog.open && !isPlaying()) route({ quiet: true });
+      } else if (isPlaying() && !isServer()) sharePosition();
+    });
     window.addEventListener('pagehide', savePosition);
     setInterval(() => { if (isServer() && !P.dragging) renderPlayer(); }, 500);
     setupMediaSession();
@@ -1088,6 +1340,7 @@
       ['plus', 'Zur Playlist hinzufügen …', () => pickPlaylist([t.id])],
       [t.favorite ? 'heart-fill' : 'heart', t.favorite ? 'Aus den Favoriten entfernen' : 'Zu den Favoriten', () => favBtn.click()],
       t.album_id ? ['disc', 'Zum Album', () => { location.hash = '#/album/' + encodeURIComponent(t.album_id); }] : null,
+      isAdmin ? ['note', 'Titel bearbeiten', () => editTrack(t)] : null,
       ...extra,
     ].filter(Boolean);
     openDialog(t.title, [
@@ -1148,7 +1401,15 @@
           onclick: (event) => event.stopPropagation() })) : null,
         h('td', { class: 'dur', text: fmt(t.duration_ms) }),
         h('td', { class: 'ops' }, ops));
-      if (queue) row.dataset.queue = String(i);
+      if (queue) {
+        row.dataset.queue = String(i);
+        const snapshot = P.queue;
+        swipe(row, left => {
+          if (P.queue !== snapshot) return;
+          const target = left ? i + 1 : i - 1;
+          if (target >= 0 && target < snapshot.length) moveInQueue(i, target);
+        });
+      }
       return row;
     });
     return h('table', { class: album ? 'tracks with-album' : 'tracks' },
@@ -1567,13 +1828,252 @@
   let viewTimer = null;
   const SCAN_STEPS = [[0, 'Aus'], [60, 'jede Minute'], [120, 'alle 2 Minuten'], [300, 'alle 5 Minuten'], [900, 'alle 15 Minuten'], [3600, 'jede Stunde']];
 
+  const linkTo = (href, text) => h('a', { class: 'button', href, text });
+  const field = (label, el) => h('label', { class: 'control' }, label, el);
+  function action(label, work, options) {
+    const btn = button(label, null, options);
+    btn.addEventListener('click', busy(btn, work));
+    return btn;
+  }
+  function submitForm(form, fn) {
+    const alert = h('p', { class: 'form-error', role: 'alert' });
+    form.append(alert);
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = $('button[type=submit]', form);
+      if (btn.disabled) return;
+      alert.textContent = '';
+      btn.disabled = true;
+      try { await fn(); } catch (err) { alert.textContent = err.message; } finally { btn.disabled = false; }
+    });
+    return form;
+  }
+  const submitButton = text => h('button', { type: 'submit', class: 'button primary', text });
+  function section(title, content) {
+    return h('section', { class: 'collection' }, h('h2', { text: title }), content);
+  }
+  function songs(tracks) {
+    if (!tracks.length) return empty('Keine passenden Titel.');
+    const ids = remember(tracks).map(t => t.id);
+    return trackTable(tracks, { play: i => playQueue(ids, i) });
+  }
+  async function viewStart() {
+    const [data, { state }] = await Promise.all([api('/api/home'), api('/api/handoff')]);
+    const nodes = [head('Hallo, ' + currentUser, 'Deine Musik', linkTo('#/mixe', 'Intelligente Mixe'),
+      linkTo('#/rueckblick', 'Rückblick'))];
+    let track = null;
+    if (state) {
+      const tid = state.track_ids[state.index];
+      await ensureTracks([tid]);
+      track = cache.get(tid);
+    }
+    const featured = track || data.recent[0] || data.newest[0];
+    if (!featured) return [...nodes, empty('Noch keine Musik. Sobald der Server Titel gefunden hat, erscheinen sie hier.')];
+    remember([featured]);
+    const resume = action(track ? 'Weiterhören' : 'Abspielen', async () => {
+      if (!track) return playQueue((data.recent.length ? data.recent : data.newest).map(t => t.id));
+      const latest = (await api('/api/handoff')).state;
+      if (!latest || latest.track_ids[latest.index] !== track.id) {
+        toast('Die Wiedergabe hat sich geändert. Prüfe den neuen Titel.');
+        return route();
+      }
+      if (isServer()) return serverPlay(latest.track_ids, latest.index, latest.position_ms, false);
+      await loadBrowser(latest.index, latest.position_ms, true, { queue: latest.track_ids, order: null });
+    }, { primary: true, iconName: 'play' });
+    resume.classList.add('start-play');
+    nodes.push(h('section', { class: 'feature' },
+      h('div', { class: 'artwork' }, cover(featured.cover_url, featured.id)),
+      h('div', { class: 'feature-copy' },
+        h('p', { class: 'eyebrow', text: track ? state.device + ' · ' + fmt(state.position_ms) + ' / ' + fmt(track.duration_ms)
+          : data.recent.length ? 'Zuletzt gespielt' : 'Neu in deiner Sammlung' }),
+        h('h2', { text: featured.title }), h('p', { text: featured.artist }), resume)));
+    if (data.recent.length) nodes.push(section('Zuletzt gehört', songs(data.recent.slice(0, 5))));
+    if (data.albums.length) nodes.push(section('Lieblingsalben', shelf(data.albums)));
+    nodes.push(section('Neu hinzugefügt', songs(data.newest)));
+    return nodes;
+  }
+
+  function choices(id, values, selected) {
+    const el = h('select', { id }, values.map(([value, text]) => h('option', { value, text })));
+    if (selected !== undefined) el.value = String(selected);
+    return el;
+  }
+
+  async function viewMixes(mid) {
+    const { items } = await api('/api/mixes');
+    const chosen = items.find(m => m.id === mid);
+    const mode = choices('mix-mode', [['random', 'Zufällig'], ['unplayed', 'Noch nie gehört'],
+      ['recent', 'Zuletzt gehört'], ['frequent', 'Oft gehört']], chosen?.mode);
+    const year = h('input', { type: 'number', min: 1, max: 9999, placeholder: 'Alle', value: chosen?.year });
+    const genre = h('input', { maxlength: 150, placeholder: 'Alle', value: chosen?.genre });
+    const name = h('input', { id: 'mix-name', required: true, maxlength: 100, placeholder: 'Mein Mix' });
+    const result = h('div', { 'aria-live': 'polite' });
+    const rule = () => ({ mode: mode.value, ...(year.value ? { year: Number(year.value) } : {}),
+      ...(genre.value.trim() ? { genre: genre.value.trim() } : {}) });
+    let generation = 0;
+    async function refresh() {
+      const seq = ++generation;
+      const selection = (await api('/api/mix?' + new URLSearchParams(rule()))).items;
+      if (generation !== seq) return;
+      result.replaceChildren(h('div', { class: 'actions' }, selection.length ?
+        libraryActions(selection.map(t => t.id)) : null), songs(selection));
+    }
+    const form = submitForm(h('form', { class: 'panel' },
+      h('div', { class: 'fields' }, field('Auswahl', mode), field('Jahr', year), field('Genre', genre),
+        action('Anzeigen', refresh)),
+      h('div', { class: 'fields' }, field('Als neuen Mix speichern', name), submitButton('Mix speichern'))),
+    async () => {
+      const saved = await api('/api/mixes', { method: 'POST', body: { ...rule(), name: name.value } });
+      location.hash = '#/mixe/' + saved.id;
+    });
+    await refresh();
+    return [head(chosen?.name || 'Intelligente Mixe', 'Bis zu 100 Titel. Die Auswahl wird bei jedem Öffnen neu berechnet.'),
+      h('div', { class: 'actions mix-list' }, items.map(m => h('a', { class: 'button saved-mix',
+        href: '#/mixe/' + m.id, text: m.name, 'aria-current': m.id === mid ? 'true' : null })),
+      chosen && action('Mix löschen', async () => {
+        if (!confirm('Mix „' + chosen.name + '“ löschen?')) return;
+        await api('/api/mixes/' + mid, { method: 'DELETE' });
+        location.hash = '#/mixe';
+      }, { danger: true })), form, result];
+  }
+
+  async function viewStats(arg) {
+    const period = /^\d{4}(-(0[1-9]|1[0-2]))?$/.test(arg) ? arg : new Date().toISOString().slice(0, 7);
+    const stats = await api('/api/stats?period=' + period);
+    const month = h('input', { type: 'month', value: period.length === 4 ? period + '-01' : period,
+      min: '1900-01', max: '9999-12' });
+    month.onchange = () => { if (month.value) location.hash = '#/rueckblick/' + month.value; };
+    const metrics = [[stats.plays, 'Wiedergaben'], [stats.tracks, 'Verschiedene Titel'], [stats.minutes, 'Minuten¹']];
+    return [head('Dein Rückblick', period, field('Monat', month),
+      linkTo('#/rueckblick/' + period.slice(0, 4), 'Ganzes Jahr')),
+    h('div', { class: 'metrics' }, metrics.map(([n, label]) => h('div', null, h('strong', { text: n }), label))),
+    h('p', { class: 'note', text: '¹ Geschätzt aus der Länge gestarteter Titel. Es zählen gemeldete Wiedergaben in UTC.' }),
+    section('Deine Top-Titel', songs(stats.top))];
+  }
+
+  function editTrack(t) {
+    const title = h('input', { required: true, value: t.title, maxlength: 512 });
+    const artist = h('input', { required: true, value: t.artist, maxlength: 512 });
+    const album = h('input', { required: true, value: t.album, maxlength: 512 });
+    const year = h('input', { type: 'number', min: 1, max: 9999, value: t.year });
+    const genre = h('input', { value: t.genre, maxlength: 150 });
+    const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp' });
+    async function update(method, body) {
+      const saved = await api('/api/admin/tracks/' + t.id, { method, body });
+      remember([saved]);
+      closeDialog();
+      renderPlayer();
+      await route({ quiet: true });
+    }
+    const reset = action('Original anzeigen', () => {
+      if (confirm('Alle Änderungen an diesem Titel und seinem Cover zurücksetzen?')) return update('DELETE');
+    }, { danger: true });
+    const form = submitForm(h('form', null, field('Titel', title), field('Interpret', artist), field('Album', album),
+      h('div', { class: 'fields' }, field('Jahr', year), field('Genre', genre)), field('Neues Cover bis 4 MB', file),
+      h('p', { class: 'note', text: 'Änderungen gelten im ORA-Katalog für alle Konten. Die Audiodatei bleibt unverändert.' }),
+      h('div', { class: 'dialog-actions' }, reset, submitButton('Speichern'))), async () => {
+      const body = { title: title.value, artist: artist.value, album: album.value, genre: genre.value,
+        year: year.value ? Number(year.value) : null };
+      if (file.files.length) {
+        if (file.files[0].size > 4194304) throw Error('Das Cover ist zu groß.');
+        const reader = new FileReader();
+        body.cover = await new Promise((resolve, reject) => {
+          reader.onload = () => resolve(reader.result.split(',')[1]);
+          reader.onerror = () => reject(Error('Bild nicht lesbar.'));
+          reader.readAsDataURL(file.files[0]);
+        });
+      }
+      if (form.isConnected && dialog.open) await update('PUT', body);
+    });
+    openDialog('Titel bearbeiten', form);
+  }
+
+  async function viewCare() {
+    const base = '/api/admin/';
+    const [users, backups] = await Promise.all([api(base+'users'), api(base+'backups')]);
+    function resetUser(username) {
+      const input = h('input', { type: 'password', required: true, minlength: 8, maxlength: 4096,
+        autocomplete: 'new-password' });
+      const form = submitForm(h('form', null, field('Neues Passwort ab 8 Zeichen', input),
+        h('p', { text: 'Das beendet alle Sitzungen von ' + username + '.' }), submitButton('Passwort setzen')),
+      async () => {
+        await api(base+'users/'+encodeURIComponent(username), { method: 'PATCH', body: { password: input.value } });
+        input.value = '';
+        if (form.isConnected) closeDialog();
+        toast('Passwort für ' + username + ' geändert.');
+      });
+      openDialog('Passwort für ' + username, form);
+      dialog.addEventListener('close', () => { input.value = ''; }, { once: true });
+    }
+    const user = h('input', { id: 'new-user', required: true, maxlength: 48, autocomplete: 'off' });
+    const pass = h('input', { id: 'new-pass', required: true, type: 'password', minlength: 8, autocomplete: 'new-password' });
+    const account = submitForm(h('form', { class: 'panel' }, h('h2', { text: 'Hörerkonten' }),
+      h('p', { text: 'Hörer teilen die Bibliothek. Listen und Verlauf bleiben privat. Server und Downloads verwaltest du.' }),
+      field('Name aus Buchstaben (A–Z), Ziffern, Punkt, - oder _', user), field('Passwort ab 8 Zeichen', pass),
+      submitButton('Konto anlegen'), h('ul', { class: 'sessions', id: 'account-list' }, users.items.map(u =>
+        h('li', null, h('strong', { text: u.username }),
+          action('Passwort setzen', () => resetUser(u.username), { small: true }), action(u.enabled ? 'Sperren' : 'Freigeben', async () => {
+          if (u.enabled && !confirm('Alle Sitzungen von ' + u.username + ' beenden und Konto sperren?')) return;
+          await api(base+'users/'+encodeURIComponent(u.username), { method: 'PATCH', body: { enabled: !u.enabled } });
+          await route({ quiet: true });
+        }, { small: true, danger: u.enabled }))))), async () => {
+      await api(base+'users', { method: 'POST', body: { username: user.value, password: pass.value } });
+      pass.value = '';
+      await formRefresh();
+    });
+    const formRefresh = () => route();
+    const backup = h('div', { class: 'panel' }, h('h2', { text: 'Sicherungen' }),
+      h('p', { text: 'Alle Playlists, Mixe, Favoriten und Servereinstellungen. ORA behält je sieben tägliche, manuelle und vor einer Wiederherstellung erstellte Kopien.' }),
+      action('Jetzt sichern', async () => { await api(base+'backups', { method: 'POST' }); await formRefresh(); }, { primary: true }),
+      h('ul', { class: 'sessions' }, backups.items.map(({ id }) =>
+        h('li', null, h('div', null, id.slice(0, 10) + ' · ' + id.slice(11, 13) + ':' + id.slice(13, 15) + ' UTC',
+          h('p', { class: 'note', text: id.endsWith('auto') ? 'Täglich' : id.endsWith('manual') ? 'Manuell' : 'Vor Wiederherstellung' })),
+        action('Einspielen', async () => {
+          if (!confirm('Listen, Favoriten und Einstellungen ALLER Konten durch diesen Stand ersetzen? Der aktuelle Stand wird vorher gesichert.')) return;
+          await api(base+'backups/'+id+'/restore', { method: 'POST', body: { confirm: true } });
+          location.reload();
+        }, { small: true })))));
+    const results = h('div', { 'aria-live': 'polite' });
+    const run = action('Diagnose starten', async () => {
+      const data = await api(base+'diagnostics');
+      const labels = { data: 'Daten', music: 'Musik' };
+      const disk = Object.entries(data.storage).map(([k, v]) => labels[k] + ' · ' +
+        (v ? (v.free / 1073741824).toFixed(1) + ' GiB frei' : 'nicht erreichbar'));
+      function batch(list, render) {
+        const output = h('div', null);
+        const more = action('Weitere anzeigen', nextBatch, { small: true });
+        let index = 0;
+        function nextBatch() {
+          more.remove();
+          for (const item of list.slice(index, index + 50)) output.append(render(item));
+          index += 50;
+          if (index < list.length) output.append(more);
+        }
+        nextBatch();
+        return output;
+      }
+      const files = list => batch(list, t => h('div', null,
+        action(t.path, async () => editTrack(await api('/api/tracks/' + t.id)), { small: true })));
+      results.replaceChildren(h('p', { text: 'Datenbank · ' + data.database }), ...disk.map(text => h('p', { text })),
+        h('details', null, h('summary', { text: data.errors.length + ' nicht lesbare Audiodateien' }),
+          batch(data.errors, text => h('p', { text }))),
+        h('details', null, h('summary', { text: data.missing_covers + ' Titel ohne Cover' }), files(data.missing)),
+        h('details', null, h('summary', { text: data.duplicates.length + ' mögliche Duplikatgruppen' }),
+          h('p', { text: 'Titel, Interpret und Laufzeit stimmen überein. Es wird nichts gelöscht.' }),
+          batch(data.duplicates, group => h('div', { class: 'duplicate-set' }, files(group)))));
+    });
+    return [head('Bibliothek & Konten', null, linkTo('#/verwaltung', 'Verwaltung')),
+      h('div', { class: 'panels care' }, h('div', null, account,
+        h('div', { class: 'panel' }, h('h2', { text: 'Selbstdiagnose' }), run, results)), backup)];
+  }
+
   async function viewAdmin() {
     const [info, library, settings, sessions, appRelease, subsonic] = await Promise.all([
-      api('/api/info'), api('/api/library/status'), api('/api/settings'), api('/api/auth/sessions'),
+      api('/api/info'), api('/api/library/status'), isAdmin ? api('/api/settings') : {}, api('/api/auth/sessions'),
       api('/api/app/latest').catch((err) => { if (err.status === 404) return null; throw err; }),
-      api('/api/subsonic').catch((err) => { if (err.status === 404) return null; throw err; }),
+      !isAdmin ? null : api('/api/subsonic').catch((err) => { if (err.status === 404) return null; throw err; }),
     ]);
-    P.serverAvailable = info.server_speaker.available;
+    P.serverAvailable = isAdmin && info.server_speaker.available;
     P.serverReason = info.server_speaker.reason;
     updateTargetOption();
 
@@ -1813,10 +2313,15 @@
       sessionsPanel.replaceChildren(h('h2', { text: 'Angemeldete Geräte' }), list, h('div', { class: 'actions' }, revokeAll));
     }
     renderSessions(sessions);
+    if (!isAdmin) {
+      $('.note', pwForm).textContent = 'Danach werden alle anderen Geräte abgemeldet.';
+      return [head('Mein Konto', currentUser, button('Abmelden', logoutSelf)),
+        h('div', { class: 'panels' }, qualityPanel, appPanel, pwForm, sessionsPanel)];
+    }
 
     return [
       head('Verwaltung', 'Bibliothek, Wiedergabe und Zugänge deines ORA-Music-Servers.',
-        button('Abmelden', logoutSelf)),
+        linkTo('#/pflege', 'Bibliothek & Konten'), button('Abmelden', logoutSelf)),
       h('div', { class: 'panels' }, libraryPanel, speakerPanel, loudnessPanel, qualityPanel, subsonicPanel, serverPanel, appPanel, pwForm, sessionsPanel),
     ];
   }
@@ -2143,13 +2648,14 @@
   /* ---------- Router ---------- */
 
   const ROUTES = {
+    start: viewStart, mixe: viewMixes, rueckblick: viewStats, pflege: viewCare,
     alben: viewAlbums, album: viewAlbum, interpreten: viewArtists, interpret: viewArtist, titel: viewTracks, ordner: viewFolders,
     suche: viewSearch, warteschlange: viewQueue, downloads: viewDownloads, verwaltung: viewAdmin,
     favoriten: viewFavorites, playlists: viewPlaylists, playlist: viewPlaylist,
   };
   const moreNav = $('#nav-more');
   moreNav.addEventListener('click', () => {
-    const links = [...document.querySelectorAll('.nav .more-page a')].map((link) => {
+    const links = [...document.querySelectorAll('.nav .more-page:not([hidden]) a')].map((link) => {
       const item = h('a', { class: 'menu-item', href: link.hash, onclick: closeDialog,
         'aria-current': link.getAttribute('aria-current') }, $('svg', link).cloneNode(true), link.textContent);
       return h('li', null, item);
@@ -2164,11 +2670,12 @@
     const [name, ...rest] = raw.split('/');
     let arg = rest.join('/');
     try { arg = decodeURIComponent(arg); } catch { /* ungültige Kodierung */ }
-    return { name: ROUTES[name] ? name : 'ordner', arg };
+    if (!isAdmin && ['pflege', 'downloads'].includes(name)) return { name: 'verwaltung', arg: '' };
+    return { name: Object.hasOwn(ROUTES, name) ? name : 'start', arg };
   }
 
   /* Bibliothek live nachladen, sobald der Server neue, geänderte oder gelöschte Musik erkannt hat */
-  const LIBRARY_VIEWS = new Set(['ordner', 'alben', 'album', 'interpreten', 'interpret', 'titel', 'favoriten', 'playlists', 'playlist', 'warteschlange', 'suche']);
+  const LIBRARY_VIEWS = new Set(['start', 'ordner', 'alben', 'album', 'interpreten', 'interpret', 'titel', 'favoriten', 'playlists', 'playlist', 'warteschlange', 'suche']);
   let libraryChanged;
   async function watchLibrary() {
     if ($('#shell').hidden || document.hidden) return;
@@ -2242,6 +2749,7 @@
   /* Warteschlangen-Ansicht neu aufbauen, wenn sich Inhalt oder Ziel ändern; sonst nur Markierung setzen */
   let queueSignature = '';
   function queueChanged() {
+    if (isPlaying() && !isServer()) prepareNext();
     const signature = `${P.target}|${P.queue.join()}`;
     const currentPage = $('[data-current-page]', view);
     if (currentPage) currentPage.hidden = playingPage() === queuePage;
@@ -2278,6 +2786,10 @@
   function showLogin() {
     ++sessionEpoch;
     currentUser = null;
+    clearTimeout(volumeTimer);
+    pendingShare = null;
+    cancelTransition();
+    sleep(0);
     clearInterval(pollTimer);
     clearInterval(viewTimer);
     pollTimer = viewTimer = null;
@@ -2296,6 +2808,10 @@
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
+    Object.assign(P, { target: 'browser', queue: [], index: -1, position: 0, order: null,
+      shuffle: false, repeat: 'off', volume: 80, serverAvailable: false });
+    document.documentElement.style.removeProperty('--album-tint');
+    lastSaved = null;
     cache.clear();
     stale.clear();
     lastMetadata = undefined;
@@ -2307,36 +2823,42 @@
     $('#login').hidden = false;
     $('#login-pass').value = '';
     document.title = 'Anmelden | ORA Music';
-    setTimeout(() => ($('#login-user').value ? $('#login-pass') : $('#login-user')).focus(), 0);
+    ($('#login-user').value ? $('#login-pass') : $('#login-user')).focus();
   }
 
-  async function startApp(username) {
+  async function startApp({ username, role }) {
+    isAdmin = role !== 'listener';
     currentUser = username;
+    STORE_KEY = isAdmin ? 'ora.player' : 'ora.player.' + username;
+    $('[data-nav=downloads]').parentElement.hidden = !isAdmin;
+    const link = $('[data-nav=verwaltung]');
+    link.setAttribute('aria-label', isAdmin ? 'Verwaltung' : 'Mein Konto');
+    $('span', link).textContent = isAdmin ? 'Verwaltung' : 'Mein Konto';
+    $('span', link).dataset.short = isAdmin ? 'Admin' : 'Konto';
+    targetSelect.hidden = !isAdmin;
+    libraryChanged = undefined;
     $('#login').hidden = true;
     $('#shell').hidden = false;
     try {
       const info = await api('/api/info');
-      P.serverAvailable = info.server_speaker.available;
+      P.serverAvailable = isAdmin && info.server_speaker.available;
       P.serverReason = info.server_speaker.reason;
     } catch { P.serverAvailable = false; }
     updateTargetOption();
     if ($('#shell').hidden) return;
-    if (started && !isServer() && P.queue.length) {
-      try { await ensureTracks([P.queue[P.index]]); } catch { /* später erneut */ }
+    restore();
+    if (P.target === 'server' && !P.serverAvailable) P.target = 'browser';
+    if (isServer()) serverEntries = P.queue.map(() => ({}));
+    targetSelect.value = P.target;
+    applyVolume();
+    if (P.target === 'browser' && P.queue.length) {
+      try {
+        await ensureTracks([P.queue[P.index]]);
+      } catch { /* später erneut */ }
+      applyVolume();
     }
     if (!started) {
       started = true;
-      restore();
-      if (P.target === 'server' && !P.serverAvailable) P.target = 'browser';
-      if (isServer()) serverEntries = P.queue.map(() => ({}));
-      targetSelect.value = P.target;
-      applyVolume();
-      if (P.target === 'browser' && P.queue.length) {
-        try {
-          await ensureTracks([P.queue[P.index]]);
-        } catch { /* später erneut */ }
-        applyVolume();
-      }
       setupPlayer();
       window.addEventListener('hashchange', () => {
         clearTimeout(searchTimer);
@@ -2390,9 +2912,9 @@
     const submit = $('#login-form button[type=submit]');
     submit.disabled = true;
     try {
-      const result = await api('/api/auth/session', { method: 'POST', body: { username, password, device_name: browserName() } });
+      await api('/api/auth/session', { method: 'POST', body: { username, password, device_name: browserName() } });
       $('#login-pass').value = '';
-      await startApp(result.username);
+      await startApp(await api('/api/auth/me'));
     } catch (err) {
       error.textContent = err.message;
       $('#login-pass').select();
@@ -2431,7 +2953,7 @@
   });
 
   /* Start */
-  api('/api/auth/me').then((me) => startApp(me.username), (err) => {
+  api('/api/auth/me').then(startApp, (err) => {
     if (err.status !== 401) {
       showLogin();
       $('#login-error').textContent = err.message;

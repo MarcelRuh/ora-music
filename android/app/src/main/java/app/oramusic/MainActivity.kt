@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
             OraTheme {
                 val session by vm.session.collectAsState()
                 // Ueberlebt Drehen, Wechsel hell/dunkel und das Beenden im Hintergrund
-                var tab by rememberSaveable { mutableStateOf(Tab.FOLDERS) }
+                var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
                 androidx.compose.material3.Surface {
                     if (session == null) LoginScreen(vm)
                     else MainScreen(vm, tab, { tab = it })

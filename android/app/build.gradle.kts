@@ -22,8 +22,9 @@ android {
         applicationId = "app.oramusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.5.0"
+        versionCode = 9
+        versionName = "2.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -55,6 +56,12 @@ android {
         compose = true
         buildConfig = true
     }
+    // Oberflächentests laufen ohne Emulator (Robolectric) und unverändert auch auf dem Gerät.
+    sourceSets {
+        getByName("test").kotlin.directories.add("src/sharedTest/java")
+        getByName("androidTest").kotlin.directories.add("src/sharedTest/java")
+    }
+    testOptions.unitTests.isIncludeAndroidResources = true
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         // AndroidX liefert diese Bibliothek für alle vier ABIs bereits ohne Debug-Symbole.
@@ -92,4 +99,16 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.kotlinx.coroutines.test)
+    // Dieselben Oberflächentests wie auf dem Gerät, hier ohne Emulator
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(libs.robolectric)
+
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.okhttp.mockwebserver)
+    debugImplementation(libs.compose.ui.test.manifest)
 }

@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -22,6 +23,8 @@ import app.oramusic.data.Album
 import app.oramusic.data.AlbumDetail
 import app.oramusic.data.ApiException
 import app.oramusic.data.FolderDetail
+import app.oramusic.data.ListenStats
+import app.oramusic.data.MixMode
 import app.oramusic.data.PlayerState
 import app.oramusic.data.Playlist
 import app.oramusic.data.PlaylistDetail
@@ -37,13 +40,18 @@ import app.oramusic.offline.OfflineKeys
 import app.oramusic.offline.OfflineStatus
 import app.oramusic.offline.OrphanTrack
 import app.oramusic.playback.DataSaver
+import app.oramusic.playback.DeviceLabel
+import app.oramusic.playback.HandoffPolicy
 import app.oramusic.playback.PlaybackService
 import app.oramusic.playback.QueueLogic
+import app.oramusic.playback.Sleep
 import app.oramusic.playback.toMediaItem
 import coil.ImageLoader
+import coil.annotation.ExperimentalCoilApi
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -57,6 +65,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.media3.common.util.Util
 
 /** Anzeige fuer Downloads, deren Angaben verloren gingen. */
@@ -142,6 +151,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     // ---------------- Wiedergabe (Lautstaerke angleichen, Datensparmodus) ----------------
+    val home = MutableStateFlow<HomeView?>(null)
+    val statsPeriod = MutableStateFlow(StatsPeriod.current(monthly = true))
+    val stats = MutableStateFlow<ListenStats?>(null)
+    val statsError = MutableStateFlow<String?>(null)
+    val mixBusy = MutableStateFlow(false)
+    /** Auf einem anderen Gerät zuletzt gehört; erst ein Tippen übernimmt es. */
+    val handoffOffer = MutableStateFlow<HandoffOffer?>(null)
+    val handoffBusy = MutableStateFlow(false)
+    /** Warteschlange dieses Geräts, nur gefüllt, solange sie angezeigt wird. */
+    val queue = MutableStateFlow<List<QueueEntry>>(emptyList())
+    val queueIndex = MutableStateFlow(-1)
+
+    val sleep: StateFlow<Sleep?> = ora.sleep.state
+    val crossfade: StateFlow<Int> = ora.playbackPrefs.crossfade
     val normalize: StateFlow<Boolean> = ora.playbackPrefs.normalize
     val dataSaver: StateFlow<DataSaver> = ora.playbackPrefs.dataSaver
     val saverKbps: StateFlow<Int> = ora.playbackPrefs.kbps
@@ -162,6 +185,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var playlistJob: Job? = null
     private var searchJob: Job? = null
     private var refreshJob: Job? = null
+    private var homeJob: Job? = null
+    private var statsJob: Job? = null
+    private var handoffJob: Job? = null
+    private var handoffDismissed: String? = null
+    private var queueShown = false
+    private val queueKeys = QueueKeys()
     /** Zuletzt geoeffnetes Album und zuletzt geoeffnete Playlist (auch waehrend sie noch laden). */
     private var albumId: String? = null
     private var playlistId: String? = null
@@ -215,7 +244,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val i = api.info(url)
                 val res = api.login(url, user.trim(), password, "${Build.MANUFACTURER} ${Build.MODEL}")
-                ora.sessions.save(Session(url, res.username, res.token))
+                var listener = false
+                bestEffort { listener = api.me(url, res.token)?.isListener == true }
+                val next = Session(url, res.username, res.token, listener)
+                // Anderes Konto: Warteschlange, Ansichten und Bilder des vorigen nicht weiterzeigen
+                if (lastServerUrl.isNotBlank() && !next.sameAccount(Session(lastServerUrl, lastUsername, ""))) forgetAccount()
+                ora.sessions.save(next)
                 ora.offline.onLogin(url, res.username)
                 info.value = i
                 refreshAll()
@@ -235,28 +269,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun logout() {
         viewModelScope.launch {
             bestEffort { api.logout() }
-            controller?.stop()
-            controller?.clearMediaItems()
             ora.sessions.clearToken()
+            forgetAccount()
             ora.offline.clear()
-            offlineMode.value = false
-            albums.value = emptyList()
-            albumDetail.value = null
-            folderDetail.value = null
-            folderPath = null
-            albumId = null
-            playlistId = null
-            offlineViews.clear()
-            libraryStamp = null
-            serverState = null
-            server.value = NowPlaying(available = false)
-            connectionError.value = null
-            search.value = null
-            favoriteIds.value = emptySet()
-            favorites.value = emptyList()
-            playlists.value = emptyList()
-            playlistDetail.value = null
         }
+    }
+
+    /** Alles, was zum bisherigen Konto gehört, aus Player, Anzeige und Bild-Zwischenspeicher nehmen. */
+    @kotlin.OptIn(ExperimentalCoilApi::class)
+    private suspend fun forgetAccount() {
+        listOf(refreshJob, homeJob, statsJob, handoffJob, albumJob, folderJob, playlistJob, searchJob).forEach { it?.cancel() }
+        ora.forgetListening()
+        controller?.stop()
+        controller?.clearMediaItems()
+        withContext(Dispatchers.IO) { bestEffort { imageLoader.diskCache?.clear() } }
+        imageLoader.memoryCache?.clear()
+        home.value = null
+        stats.value = null
+        statsError.value = null
+        handoffOffer.value = null
+        handoffDismissed = null
+        info.value = null
+        libraryLoading.value = false
+        offlineMode.value = false
+        albums.value = emptyList()
+        albumDetail.value = null
+        folderDetail.value = null
+        folderPath = null
+        albumId = null
+        playlistId = null
+        offlineViews.clear()
+        libraryStamp = null
+        serverState = null
+        server.value = NowPlaying(available = false)
+        connectionError.value = null
+        search.value = null
+        favoriteIds.value = emptySet()
+        favorites.value = emptyList()
+        playlists.value = emptyList()
+        playlistDetail.value = null
     }
 
     // ---------------- Bibliothek ----------------
@@ -268,6 +319,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val a = ora.offline.albums()
                 if (a.isNotEmpty()) albums.value = a
             }) {
+                refreshRole()
                 info.value = api.info()
                 albums.value = api.albums()
                 connectionError.value = null
@@ -283,13 +335,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ora.updater.check()
             }
             loadListsNow()
-            if (online) ora.offline.requestSync()
+            loadHome()
+            if (online) { checkHandoff(); ora.offline.requestSync() }
             pollServerOnce()
         }
     }
 
+    /** Rolle des Kontos nachziehen: Der Server kann sie jederzeit ändern. Ältere Server kennen nur Verwalter. */
+    private suspend fun refreshRole() {
+        val asked = session.value ?: return
+        ora.sessions.setListener(asked, api.me()?.isListener == true)
+    }
+
     fun rescan() {
-        if (rescanning.value) return
+        if (rescanning.value || session.value?.listener != false) return
         rescanning.value = true
         viewModelScope.launch {
             try {
@@ -561,7 +620,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setNormalize(on: Boolean) = ora.playbackPrefs.setNormalize(on)
     fun setDataSaver(mode: DataSaver) = ora.playbackPrefs.setDataSaver(mode)
     fun setSaverKbps(kbps: Int) = ora.playbackPrefs.setKbps(kbps)
-    fun retryDownloads() = ora.offline.requestSync()
+    fun setCrossfade(seconds: Int) = ora.playbackPrefs.setCrossfade(seconds)
+    fun retryDownloads() = ora.offline.requestSync(manual = true)
 
     /** Downloads ohne Liste noch einmal mit dem Server vergleichen; wieder gefundene ordnet der Abgleich zu. */
     fun recheckOrphans() {
@@ -618,6 +678,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else "Keine Verbindung zum Server. Internet/WLAN prüfen und \"Erneut versuchen\" tippen."
             }
             e.status == 409 -> message.value = e.message
+            e.code == ADMIN_ONLY -> {
+                message.value = "Das darf nur ein Verwalter."
+                bestEffort { refreshRole() }
+            }
             else -> connectionError.value = e.message
         }
         false
@@ -648,7 +712,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------- Wiedergabeziel ----------------
 
     fun setTarget(t: Target) {
-        if (t == Target.SERVER && info.value?.serverSpeaker?.available != true) return
+        if (t == Target.SERVER && (session.value?.listener != false || info.value?.serverSpeaker?.available != true)) return
         if (t == Target.SERVER) controller?.pause() // nicht doppelt abspielen
         ora.sessions.setTarget(t)
         if (t == Target.SERVER) viewModelScope.launch { pollServerOnce() }
@@ -656,7 +720,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val nowPlaying: StateFlow<NowPlaying> get() = if (target.value == Target.SERVER) server else local
 
-    fun playTracks(tracks: List<Track>, index: Int) {
+    fun playTracks(tracks: List<Track>, index: Int, positionMs: Long = 0L) {
         if (tracks.isEmpty()) return
         val b = base() ?: return
         if (target.value == Target.SERVER) {
@@ -665,7 +729,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Direkt nach dem App-Start steht die Verbindung zum Player evtl. noch nicht: kurz warten
             val c = controller ?: run {
                 viewModelScope.launch {
-                    if (controllerReady.await() != null) playTracks(tracks, index)
+                    if (controllerReady.await() != null) playTracks(tracks, index, positionMs)
                     else message.value = "Player konnte nicht gestartet werden. Bitte die App neu öffnen."
                 }
                 return
@@ -684,10 +748,165 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 list = tracks.filter { it.id in done }
                 start = list.indexOfFirst { it === first }.coerceAtLeast(0)
             }
-            c.setMediaItems(list.map { it.toMediaItem(b) }, start, 0L)
+            val position = if (list.getOrNull(start) === tracks.getOrNull(index)) positionMs else 0L
+            c.setMediaItems(list.map { it.toMediaItem(b) }, start, position)
             c.prepare()
             c.play()
         }
+    }
+
+    // ---------------- Warteschlange dieses Geräts ----------------
+
+    fun showQueue(on: Boolean) {
+        queueShown = on
+        if (on) publishQueue() else queue.value = emptyList()
+    }
+
+    private fun publishQueue() {
+        val c = controller ?: return
+        if (!queueShown) return
+        val items = List(c.mediaItemCount) { c.getMediaItemAt(it) }
+        val keys = queueKeys.update(items.map { it.mediaId })
+        queue.value = items.mapIndexed { i, item ->
+            val md = item.mediaMetadata
+            QueueEntry(keys[i], item.mediaId, md.title?.toString().orEmpty(), md.artist?.toString(), md.artworkUri?.toString())
+        }
+        queueIndex.value = c.currentMediaItemIndex
+    }
+
+    /** Titel hinten anstellen; ist nichts eingereiht, spielt er sofort. */
+    fun addToQueue(t: Track) {
+        val b = base() ?: return
+        val c = controller
+        if (target.value == Target.SERVER || c == null) return
+        if (c.mediaItemCount == 0) { playTracks(listOf(t), 0); return }
+        message.value = when {
+            c.mediaItemCount >= HandoffPolicy.MAX_TRACKS -> "Die Warteschlange ist voll."
+            (offlineMode.value || networkDown()) && !ora.offline.isDownloaded(t.id) -> "Ohne Netz spielbar sind nur heruntergeladene Titel."
+            else -> { c.addMediaItem(t.toMediaItem(b)); "\"${t.title}\" ist in der Warteschlange." }
+        }
+    }
+
+    private fun queuePosition(entry: QueueEntry): Int? = queue.value.indexOfFirst { it.key == entry.key }
+        .takeIf { it >= 0 && it < (controller?.mediaItemCount ?: 0) && controller?.getMediaItemAt(it)?.mediaId == entry.id }
+
+    fun removeFromQueue(entry: QueueEntry) {
+        val i = queuePosition(entry) ?: return
+        queueKeys.removeAt(i)
+        queue.value = queue.value.filter { it.key != entry.key }
+        controller?.removeMediaItem(i)
+    }
+
+    fun playFromQueue(entry: QueueEntry) {
+        val i = queuePosition(entry) ?: return
+        val c = controller ?: return
+        c.seekTo(i, 0L)
+        c.prepare()
+        c.play()
+    }
+
+    // ---------------- Sleep-Timer ----------------
+
+    fun sleepIn(minutes: Int) = ora.sleep.startMinutes(minutes)
+    fun sleepAtTrackEnd() = ora.sleep.startEndOfTrack()
+    fun cancelSleep() = ora.sleep.cancel()
+    /** Restzeit des Sleep-Timers, 0 ohne Zeitvorgabe. */
+    fun sleepRemaining(): Long = (sleep.value as? Sleep.At)?.let { (it.endsAt - ora.sleep.now()).coerceAtLeast(0) } ?: 0L
+
+    // ---------------- Start, Statistik, Mixe ----------------
+
+    fun loadHome() {
+        val asked = session.value ?: return
+        homeJob?.cancel()
+        homeJob = viewModelScope.launch {
+            var shown = home.value?.takeIf { it.full && !offlineMode.value }
+            if (!offlineMode.value) bestEffort { shown = HomeView.of(api.home(), albums.value) }
+            if (session.value?.sameAccount(asked) == true) home.value = shown ?: HomeView.of(null, albums.value)
+        }
+    }
+
+    fun loadStats(period: String = statsPeriod.value) {
+        if (period != statsPeriod.value) stats.value = null
+        statsPeriod.value = period
+        statsError.value = null
+        statsJob?.cancel()
+        statsJob = viewModelScope.launch {
+            try {
+                stats.value = api.stats(period)
+            } catch (e: ApiException) {
+                if (e.isUnauthorized) guard { throw e }
+                statsError.value = if (e.isNetwork) "Keine Verbindung zum Server." else e.message
+            }
+        }
+    }
+
+    fun playMix(mode: MixMode, year: Int?, genre: String?) {
+        if (mixBusy.value) return
+        mixBusy.value = true
+        viewModelScope.launch {
+            try {
+                guard {
+                    val tracks = api.mix(mode, year, genre?.trim()?.ifEmpty { null })
+                    when {
+                        tracks == null -> message.value = "Dein Server kennt noch keine Mixe."
+                        tracks.isEmpty() -> message.value = "Dafür gibt es noch keine Titel."
+                        else -> playTracks(tracks, 0)
+                    }
+                }
+            } finally {
+                mixBusy.value = false
+            }
+        }
+    }
+
+    // ---------------- Auf diesem Gerät weiterhören ----------------
+
+    private fun checkHandoff() {
+        val asked = session.value ?: return
+        handoffJob?.cancel()
+        handoffJob = viewModelScope.launch {
+            var offer: HandoffOffer? = null
+            if (!offlineMode.value) bestEffort {
+                val state = DeviceLabel.offer(api.handoff(), ora.playbackPrefs.device)?.takeIf { it.updatedAt != handoffDismissed }
+                if (state != null) {
+                    val id = state.trackIds[state.index]
+                    offer = HandoffOffer(state, DeviceLabel.display(state.device), api.lookupTracks(listOf(id)).tracks[id]?.title)
+                }
+            }
+            if (session.value?.sameAccount(asked) == true) handoffOffer.value = offer?.takeIf { !local.value.isPlaying }
+        }
+    }
+
+    /** Warteschlange des anderen Geräts übernehmen. Dort läuft sie weiter, bis jemand sie anhält. */
+    fun acceptHandoff() {
+        val state = handoffOffer.value?.state ?: return
+        if (handoffBusy.value) return
+        handoffBusy.value = true
+        viewModelScope.launch {
+            try {
+                guard {
+                    val point = resumePoint(state, api.lookupTracks(state.trackIds).tracks)
+                    dismissHandoff()
+                    if (point == null) message.value = "Diese Titel gibt es auf dem Server nicht mehr."
+                    else {
+                        setTarget(Target.DEVICE)
+                        playTracks(point.tracks, point.index, point.positionMs)
+                    }
+                }
+            } finally {
+                handoffBusy.value = false
+            }
+        }
+    }
+
+    fun dismissHandoff() {
+        handoffDismissed = handoffOffer.value?.state?.updatedAt
+        handoffOffer.value = null
+    }
+
+    /** Gilt die Anmeldung noch? Der Serverplayer antwortet nur Verwaltern, deshalb zuerst das eigene Konto fragen. */
+    private suspend fun checkSession() {
+        if (api.me() == null) api.player()
     }
 
     /**
@@ -754,7 +973,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Heruntergeladener Titel braucht keinen Server. Sonst erst pruefen, ob Server erreichbar
             // und Sitzung gueltig ist – sonst klarer Hinweis statt stummem Fehler.
             if (id == null || !ora.offline.isDownloaded(id)) {
-                if (!guard { api.player() }) {
+                if (!guard { checkSession() }) {
                     // Ohne Netz: mit dem naechsten heruntergeladenen Titel weitermachen
                     val i = nextDownloaded(c) ?: return@launch
                     local.value = local.value.copy(error = null)
@@ -819,7 +1038,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (session.value != null && offlineMode.value) refreshAll()
         else if (session.value != null) viewModelScope.launch {
             bestEffort { info.value = api.info() }
+            bestEffort { refreshRole() }
             refreshIfChanged()
+            checkHandoff()
         }
         pollJob = viewModelScope.launch {
             var tick = 0
@@ -835,7 +1056,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun pollServerOnce() {
-        val current = session.value ?: return
+        val current = session.value?.takeIf { !it.listener } ?: return // Serverplayer nur für Verwalter
         val before = serverState
         try {
             val state = api.player(before)
@@ -872,6 +1093,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun updateLocal() {
         val c = controller ?: return
+        if (queueShown) queueIndex.value = c.currentMediaItemIndex
         val md = c.mediaMetadata
         local.value = local.value.copy(
             available = true,
@@ -921,8 +1143,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (error == null) local.value = local.value.copy(error = null)
                     // Abgelehnter Stream: pruefen, ob die Anmeldung abgelaufen ist (guard meldet dann "neu anmelden")
                     if (error?.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
-                        viewModelScope.launch { guard { api.player() } }
+                        viewModelScope.launch { guard { checkSession() } }
                     }
+                }
+
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) = publishQueue()
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying) handoffOffer.value = null // Hier läuft schon etwas: kein Angebot mehr
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -944,6 +1172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private companion object {
+        const val ADMIN_ONLY = "ADMIN_ONLY"
         val NETWORK_ERRORS = setOf(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,

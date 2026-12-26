@@ -1,10 +1,14 @@
 package app.oramusic
 
 import android.app.Application
+import android.content.Context
+import android.os.SystemClock
+import androidx.core.content.edit
 import app.oramusic.data.ApiClient
 import app.oramusic.data.SessionStore
 import app.oramusic.offline.OfflineStore
 import app.oramusic.playback.PlaybackPrefs
+import app.oramusic.playback.SleepTimer
 import app.oramusic.update.AppUpdater
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -30,6 +34,18 @@ class OraApp : Application() {
     /** Wiedergabe-Einstellungen (Lautstaerke angleichen, Datensparmodus). */
     lateinit var playbackPrefs: PlaybackPrefs
         private set
+
+    /** Sleep-Timer für die Wiedergabe auf diesem Gerät: Die App stellt ihn, der Player-Dienst führt ihn aus. */
+    val sleep = SleepTimer(SystemClock::elapsedRealtime)
+
+    /** Letzte Warteschlange und noch nicht gemeldete Titel (nur IDs, keine Zugangsdaten). Gehört genau einem Konto. */
+    val resumePrefs by lazy { getSharedPreferences("ora_resume", Context.MODE_PRIVATE) }
+
+    /** Beim Abmelden und beim Wechsel des Kontos: nichts Gehörtes an das nächste Konto weitergeben. */
+    fun forgetListening() {
+        sleep.cancel()
+        resumePrefs.edit { clear() }
+    }
 
     /** App-Updates ueber den eigenen Server (nur Release-Build). */
     lateinit var updater: AppUpdater

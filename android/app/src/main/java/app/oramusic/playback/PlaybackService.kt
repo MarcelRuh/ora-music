@@ -2,11 +2,9 @@ package app.oramusic.playback
 
 import android.Manifest
 import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.media.audiofx.LoudnessEnhancer
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -44,7 +42,10 @@ import app.oramusic.MainActivity
 import app.oramusic.OraApp
 import app.oramusic.data.ApiClient
 import app.oramusic.data.ApiException
+import app.oramusic.data.HandoffState
+import app.oramusic.data.MixMode
 import app.oramusic.data.ServerUrl
+import app.oramusic.data.Session
 import app.oramusic.data.Track
 import app.oramusic.offline.OfflineKeys
 import com.google.common.collect.ImmutableList
@@ -56,6 +57,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -76,7 +78,7 @@ class PlaybackService : MediaLibraryService() {
     private val base: String? get() = app.sessions.session.value?.serverUrl
 
     /** Warteschlange fuer "Wiedergabe fortsetzen" (nur Titel-IDs, keine Zugangsdaten). */
-    private val resumePrefs by lazy { getSharedPreferences("ora_resume", Context.MODE_PRIVATE) }
+    private val resumePrefs get() = app.resumePrefs
 
     /**
      * Datensparmodus: pro Titel einmal entschieden (0 = Original, sonst kbit/s), damit ein
@@ -84,14 +86,35 @@ class PlaybackService : MediaLibraryService() {
      */
     private val streamChoice = ConcurrentHashMap<String, Int>()
 
-    /** Merkt waehrend der Wiedergabe regelmaessig die Position. */
+    /** Merkt waehrend der Wiedergabe regelmaessig die Position und meldet Gehörtes. */
     private var positionJob: Job? = null
 
     /** Bis dahin gilt der Server als nicht erreichbar (elapsedRealtime). */
     private var serverDownUntil = 0L
 
     /** Hebt leise Titel an (Lautstaerke angleichen); leiser geht ueber player.volume. */
-    private var enhancer: LoudnessEnhancer? = null
+    private val boost = Boost()
+    private lateinit var crossfader: Crossfader
+    /** Lautstärke-Faktor des Sleep-Timers. */
+    private var sleepFactor = 1f
+
+    /** Konto, dem Warteschlange und gemerkte Listen gehören. */
+    private var account: Session? = null
+    private val listen = ListenTracker()
+    private val handoff = HandoffPolicy()
+    private var handoffJob: Job? = null
+    private var historyJob: Job? = null
+    /** Server-Funktionen ab 2.0; null = noch nicht gefragt. */
+    private var historyKnown: Boolean? = null
+    private var mixesKnown: Boolean? = null
+
+    /**
+     * Zuletzt angezeigte Titellisten (Ordner, Album, Playlist, Suche ...). Waehlt Android Auto
+     * daraus einen Titel, kommt genau diese Liste in die Warteschlange – so laeuft ein Ordner
+     * wie "Remix1" komplett. Mehrere, weil Auto beim Zurueckgehen nicht erneut nachfragt.
+     */
+    private val browsed = BrowsedLists()
+    private val lastSearch = LastSearch(now = SystemClock::elapsedRealtime)
 
     override fun onCreate() {
         super.onCreate()
@@ -112,8 +135,9 @@ class PlaybackService : MediaLibraryService() {
         val dataSource = ResolvingDataSource.Factory(cached) { spec -> withDataSaver(spec) }
         // Umgewandelte MP3s haben keinen Xing-Header: Spulen ueber die konstante Bitrate
         val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+        val sources = DefaultMediaSourceFactory(dataSource, extractors)
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource, extractors))
+            .setMediaSourceFactory(sources)
             // Audiofokus: bei Anrufen/Navigationsansagen pausieren bzw. leiser, danach fortsetzen
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -126,24 +150,47 @@ class PlaybackService : MediaLibraryService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        crossfader = Crossfader(this, player, sources, scope, ::crossfadeMs, ::currentGain, { sleepFactor }, ::applyGain)
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                listen.begin(mediaItem?.mediaId, player.isPlaying, SystemClock.elapsedRealtime())
                 saveResume()
                 applyGain()
                 pruneStreamChoices()
             }
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                releaseEnhancer()
-                applyGain()
-            }
+            override fun onAudioSessionIdChanged(audioSessionId: Int) = applyGain()
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                listen.playing(isPlaying, SystemClock.elapsedRealtime())
                 positionJob?.cancel()
-                if (isPlaying) positionJob = scope.launch { keepPosition() } else saveResume()
+                if (isPlaying) {
+                    handoff.onPlaying()
+                    crossfader.start()
+                    positionJob = scope.launch { whilePlaying() }
+                } else {
+                    reportListen()
+                    saveResume()
+                }
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) return
+                crossfader.stop()
+                shareQueue(paused = true)
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) app.sleep.finish(Sleep.EndOfTrack)
+            }
+            // Anruf oder Ansage: kurz unterbrochen, ohne dass sich playWhenReady ändert
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) crossfader.stop()
+            }
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) =
+                crossfader.onJump(player.isPlaying)
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) app.sleep.finish(Sleep.EndOfTrack)
             }
             // Zufall/Wiederholen geaendert (App, Auto oder Benachrichtigung): Knoepfe aktualisieren
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = refreshModeButtons()
             override fun onRepeatModeChanged(repeatMode: Int) = refreshModeButtons()
             override fun onPlayerError(error: PlaybackException) {
+                crossfader.stop()
                 // Umgewandelter Stream abgelehnt: einmal mit dem Original weiter.
                 // Ohne Netz: nicht heruntergeladene Titel ueberspringen.
                 if (!retryWithOriginal(error)) skipToDownloaded(error)
@@ -162,6 +209,51 @@ class PlaybackService : MediaLibraryService() {
             .build()
         // Schalter "Lautstaerke angleichen" wirkt sofort auf den laufenden Titel
         scope.launch { app.playbackPrefs.normalize.collect { applyGain() } }
+        scope.launch { app.sleep.state.collectLatest { runSleepTimer(it) } }
+        account = app.sessions.session.value
+        scope.launch { app.sessions.session.collect(::onSession) }
+    }
+
+    /**
+     * Anderes Konto: Warteschlange, gemerkte Listen und Fortsetzen-Stand gehören dem vorigen. Eine erneute
+     * Anmeldung desselben Kontos (abgelaufene Sitzung) lässt die Musik weiterlaufen.
+     */
+    private fun onSession(s: Session?) {
+        val before = account
+        if (s == null || !s.sameAccount(before)) {
+            browsed.clear()
+            lastSearch.clear()
+            historyKnown = null
+            mixesKnown = null
+        }
+        if (s == null) return
+        account = s
+        if (before == null || s.sameAccount(before)) return
+        crossfader.stop()
+        handoffJob?.cancel()
+        historyJob?.cancel()
+        player.stop()
+        player.clearMediaItems()
+        handoff.reset()
+        app.forgetListening()
+    }
+
+    /** Zum Schluss leiser werden, dann anhalten. „Titelende“ hält der Player selbst genau am Übergang an. */
+    private suspend fun runSleepTimer(sleep: Sleep?) {
+        player.pauseAtEndOfMediaItems = sleep == Sleep.EndOfTrack
+        sleepFactor = 1f
+        applyGain()
+        if (sleep !is Sleep.At) return
+        while (true) {
+            val left = sleep.endsAt - app.sleep.now()
+            if (left <= 0) break
+            if (left > SleepTimer.FADE_MS) { delay(left - SleepTimer.FADE_MS); continue }
+            sleepFactor = SleepTimer.factor(left)
+            applyGain()
+            delay(SLEEP_STEP_MS)
+        }
+        player.pause()
+        app.sleep.finish(sleep)
     }
 
     /** Cover fuer Benachrichtigung und Sperrbildschirm, zu Downloads auch ohne Netz. */
@@ -184,8 +276,10 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         saveResume()
+        app.sleep.cancel()
+        crossfader.release()
         scope.cancel()
-        releaseEnhancer()
+        boost.release()
         session?.run {
             player.release()
             release()
@@ -229,6 +323,7 @@ class PlaybackService : MediaLibraryService() {
         val ids = window.map { player.getMediaItemAt(it).mediaId }
         if (ids.isEmpty() || ids.any { !BrowseIds.isValidTrackId(it) }) return
         val owner = app.sessions.session.value // null beim Abmelden: die Angabe von vorher stehen lassen
+        if (owner == null && !resumePrefs.contains("server")) return // bewusst abgemeldet: nichts mehr merken
         resumePrefs.edit {
             if (owner != null) { putString("server", owner.serverUrl); putString("user", owner.username) }
             putString("ids", ids.joinToString(","))
@@ -241,10 +336,65 @@ class PlaybackService : MediaLibraryService() {
      * Waehrend der Wiedergabe die Position regelmaessig merken: Beendet Android den Prozess,
      * geht ein langer Titel (Mix, Hoerbuch) sonst wieder von vorn los.
      */
-    private suspend fun keepPosition() {
+    private suspend fun whilePlaying() {
+        flushHistory()
+        var seconds = 0
         while (true) {
-            delay(POSITION_SAVE_MS)
-            resumePrefs.edit { putLong("position", player.currentPosition.coerceAtLeast(0)) }
+            delay(1_000)
+            reportListen()
+            shareQueue(paused = false)
+            if (++seconds % POSITION_SAVE_S == 0) resumePrefs.edit { putLong("position", player.currentPosition.coerceAtLeast(0)) }
+        }
+    }
+
+    // ---------------- Gehörtes und Warteschlange an den Server melden ----------------
+
+    private fun reportListen() {
+        listen.length(player.duration)
+        val id = listen.due(SystemClock.elapsedRealtime())?.takeIf(BrowseIds::isValidTrackId) ?: return
+        if (historyKnown == false || app.sessions.session.value == null) return
+        resumePrefs.edit { putString(KEY_UNSENT, HistoryOutbox.add(resumePrefs.getString(KEY_UNSENT, null), id)) }
+        flushHistory()
+    }
+
+    /** Noch nicht gemeldete Titel abschicken, auch unterwegs ohne Server gehörte. */
+    private fun flushHistory() {
+        if (historyJob?.isActive == true) return
+        historyJob = scope.launch {
+            while (true) {
+                val id = HistoryOutbox.read(resumePrefs.getString(KEY_UNSENT, null)).firstOrNull() ?: return@launch
+                try {
+                    historyKnown = api.addHistory(id)
+                    if (historyKnown == false) { resumePrefs.edit { remove(KEY_UNSENT) }; return@launch }
+                } catch (e: ApiException) {
+                    // Nur wenn der Server den Titel ablehnt (inzwischen gelöscht), ihn vergessen
+                    if (e.isNetwork || e.status !in 400..499 || e.status in KEEP_UNSENT) return@launch
+                }
+                val rest = HistoryOutbox.read(resumePrefs.getString(KEY_UNSENT, null)).drop(1)
+                resumePrefs.edit { putString(KEY_UNSENT, rest.joinToString(",")) }
+            }
+        }
+    }
+
+    /** Stand für „auf einem anderen Gerät weiterhören“ speichern, sparsam und nur nach eigener Wiedergabe. */
+    private fun shareQueue(paused: Boolean) {
+        if (base == null || !handoff.due(SystemClock.elapsedRealtime(), player.mediaItemCount, paused)) return
+        val cur = player.currentMediaItemIndex
+        val window = QueueLogic.resumeWindow(player.mediaItemCount, cur, HandoffPolicy.MAX_TRACKS)
+        val ids = window.map { player.getMediaItemAt(it).mediaId }
+        if (ids.isEmpty() || !ids.all(BrowseIds::isValidTrackId)) return
+        val state = HandoffState(
+            ids, (cur - window.first).coerceIn(0, ids.size - 1), player.currentPosition.coerceAtLeast(0), app.playbackPrefs.device,
+        )
+        if (!handoff.changed(state)) return
+        handoff.onSaved(state, SystemClock.elapsedRealtime(), supported = true)
+        handoffJob?.cancel()
+        handoffJob = scope.launch {
+            try {
+                if (!api.saveHandoff(state)) handoff.onSaved(state, SystemClock.elapsedRealtime(), supported = false)
+            } catch (_: ApiException) {
+                // Kein Netz oder Titel gelöscht: der nächste Stand kommt von selbst
+            }
         }
     }
 
@@ -305,39 +455,37 @@ class PlaybackService : MediaLibraryService() {
         player.currentMediaItem?.mediaId?.let(keep::add)
         val next = player.nextMediaItemIndex
         if (next != C.INDEX_UNSET) keep += player.getMediaItemAt(next).mediaId
+        // Bei einer Überblendung läuft der vorige Titel noch aus
+        crossfader.trackId?.let(keep::add)
         streamChoice.keys.retainAll(keep)
     }
 
     /** Lautstaerke angleichen: leise Titel anheben, laute absenken (Messwert vom Server). */
-    private fun applyGain() {
-        if (!::player.isInitialized) return
+    private fun currentGain(): PlaybackTuning.Gain {
         val extras = player.currentMediaItem?.mediaMetadata?.extras
         val db = if (extras != null && extras.containsKey(BrowseIds.EXTRA_GAIN)) extras.getDouble(BrowseIds.EXTRA_GAIN) else null
-        val plan = PlaybackTuning.gain(db, app.playbackPrefs.normalize.value)
-        player.volume = plan.volume
-        setBoost(plan.boostMb)
+        return PlaybackTuning.gain(db, app.playbackPrefs.normalize.value)
     }
 
-    private fun setBoost(mb: Int) {
-        try {
-            if (mb <= 0) {
-                enhancer?.enabled = false
-                return
-            }
-            val sessionId = player.audioSessionId
-            if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
-            val e = enhancer ?: LoudnessEnhancer(sessionId).also { enhancer = it }
-            e.setTargetGain(mb)
-            e.enabled = true
-        } catch (e: RuntimeException) {
-            // Effekt auf diesem Geraet nicht verfuegbar: dann nur absenken, nie anheben
-            releaseEnhancer()
-        }
+    private fun applyGain() {
+        val plan = currentGain()
+        player.volume = plan.volume * sleepFactor * crossfader.factor
+        boost.set(player.audioSessionId, plan.boostMb)
     }
 
-    private fun releaseEnhancer() {
-        try { enhancer?.release() } catch (_: RuntimeException) { }
-        enhancer = null
+    /** Länge der Überblendung am Ende des laufenden Titels, 0 = nahtloser Übergang. */
+    private fun crossfadeMs(): Long {
+        val seconds = app.playbackPrefs.crossfade.value
+        if (seconds == 0) return 0L
+        val cur = player.currentMediaItemIndex
+        val next = player.nextMediaItemIndex
+        val album = player.currentMediaItem?.mediaMetadata?.extras?.getString(BrowseIds.EXTRA_ALBUM_ID)
+        val sameAlbum = album != null && next == cur + 1 && !player.shuffleModeEnabled &&
+            player.getMediaItemAt(next).mediaMetadata.extras?.getString(BrowseIds.EXTRA_ALBUM_ID) == album
+        return Crossfade.lengthMs(
+            seconds, player.duration, player.isCurrentMediaItemSeekable, next != C.INDEX_UNSET,
+            player.repeatMode == Player.REPEAT_MODE_ONE, sameAlbum, app.sleep.state.value == Sleep.EndOfTrack,
+        )
     }
 
     /** Hat das Handy gerade gar kein Internet? */
@@ -431,14 +579,6 @@ class PlaybackService : MediaLibraryService() {
 
     private inner class LibraryCallback : MediaLibrarySession.Callback {
 
-        /**
-         * Zuletzt angezeigte Titellisten (Ordner, Album, Playlist, Suche ...). Waehlt Android Auto
-         * daraus einen Titel, kommt genau diese Liste in die Warteschlange – so laeuft ein Ordner
-         * wie "Remix1" komplett. Mehrere, weil Auto beim Zurueckgehen nicht erneut nachfragt.
-         */
-        private val browsed = BrowsedLists()
-        private val lastSearch = LastSearch(now = SystemClock::elapsedRealtime)
-
         /** Nur die eigene App, System-UI/Benachrichtigung und Android Auto duerfen verbinden. */
         override fun onConnect(
             session: MediaSession,
@@ -531,19 +671,28 @@ class PlaybackService : MediaLibraryService() {
                     parentId == BrowseIds.PLAYLISTS -> {
                         val offline = app.offline
                         // Ohne Netz: nur Favoriten, wenn sie heruntergeladen werden
+                        var online = false
                         val lists = orOffline({ offline.playlists().takeIf { it.isNotEmpty() || offline.isPinned(OfflineKeys.FAVORITES) } }) {
-                            api.playlists()
+                            api.playlists().also { online = true }
                         }
+                        val mixes = if (online && knowsMixes()) MixMode.entries.map(::mixItem) else emptyList()
                         val downloads = if (offline.downloaded.value.isNotEmpty())
                             listOf(folderItem(BrowseIds.DOWNLOADS, "Heruntergeladen", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true))
                         else emptyList()
                         listOf(folderItem(BrowseIds.FAVORITES, "Favoriten", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true)) +
-                            downloads + lists.map { it.toMediaItem(b) }
+                            downloads + mixes + lists.map { it.toMediaItem(b) }
                     }
                     parentId == BrowseIds.DOWNLOADS -> app.offline.also { it.awaitLoaded() }.downloadedTracks()
                         .also { browsed.remember(parentId, it) }.map { it.toSafeMediaItem(b) }
                     parentId == BrowseIds.FAVORITES -> orOffline({ app.offline.favorites()?.let { app.offline.playable(it) } }) { api.favorites() }
                         .also { browsed.remember(parentId, it) }.map { it.toSafeMediaItem(b) }
+                    BrowseIds.mixMode(parentId) != null -> {
+                        // Weitere Seiten aus derselben Zusammenstellung, sonst mischt der Server neu
+                        val tracks = browsed[parentId]?.takeIf { page > 0 }
+                            ?: BrowseIds.mixMode(parentId)?.let { api.mix(it) }.orEmpty()
+                        browsed.remember(parentId, tracks)
+                        tracks.map { it.toSafeMediaItem(b) }
+                    }
                     BrowseIds.isPlaylist(parentId) -> {
                         val id = BrowseIds.playlistId(parentId)
                             ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
@@ -570,6 +719,14 @@ class PlaybackService : MediaLibraryService() {
                 LibraryResult.ofError(errorCode(e))
             }
         }
+
+        private fun mixItem(mode: MixMode): MediaItem =
+            folderItem(BrowseIds.mixId(mode), mode.label, MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true)
+
+        /** Ältere Server kennen keine Mixe: einmal nachfragen, statt leere Listen anzubieten. */
+        private suspend fun knowsMixes(): Boolean = mixesKnown ?: try {
+            (api.mix(MixMode.FREQUENT) != null).also { mixesKnown = it }
+        } catch (_: ApiException) { false }
 
         /** "Alle Titel" seitenweise vom Server holen (Auto fragt oft mit sehr grosser pageSize). */
         private suspend fun allTracksPage(b: String, page: Int, pageSize: Int): List<MediaItem> {
@@ -614,6 +771,7 @@ class PlaybackService : MediaLibraryService() {
                     mediaId == BrowseIds.FAVORITES -> LibraryResult.ofItem(
                         folderItem(mediaId, "Favoriten", MediaMetadata.MEDIA_TYPE_PLAYLIST, listStyle = true), null,
                     )
+                    BrowseIds.mixMode(mediaId) != null -> LibraryResult.ofItem(mixItem(BrowseIds.mixMode(mediaId)!!), null)
                     BrowseIds.isPlaylist(mediaId) -> {
                         val id = BrowseIds.playlistId(mediaId)
                             ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
@@ -834,7 +992,11 @@ class PlaybackService : MediaLibraryService() {
     private companion object {
         const val MAX_ALL = 2000
         const val MAX_RESUME = 300
-        const val POSITION_SAVE_MS = 30_000L
+        const val POSITION_SAVE_S = 30
+        const val SLEEP_STEP_MS = 100L
+        const val KEY_UNSENT = "unsent"
+        /** Anmeldung abgelaufen, Zeitüberschreitung oder zu viele Anfragen: später noch einmal melden. */
+        val KEEP_UNSENT = setOf(401, 403, 408, 429)
         const val SERVER_DOWN_MS = 30_000L
         const val CMD_SHUFFLE = "app.oramusic.SHUFFLE"
         const val CMD_REPEAT = "app.oramusic.REPEAT"

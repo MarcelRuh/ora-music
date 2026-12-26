@@ -2,6 +2,8 @@ package app.oramusic.offline
 
 import app.oramusic.bestEffort
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.util.AtomicFile
 import androidx.core.content.edit
 import androidx.core.net.toUri
@@ -33,6 +35,7 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -153,6 +156,9 @@ class OfflineStore(private val app: OraApp) {
     private var syncing = false
     private var publishPending = false
 
+    private val retries = RetryBudget()
+    private var retryJob: Job? = null
+
     // Zustand je Titel (Download.STATE_*), nur auf Main veraendert
     private val states = HashMap<String, Int>()
     private val touchedBeforeLoad = HashSet<String>()
@@ -166,12 +172,15 @@ class OfflineStore(private val app: OraApp) {
                 val id = download.request.id
                 states[id] = download.state
                 if (!statesLoaded) touchedBeforeLoad += id
+                if (download.state == Download.STATE_COMPLETED) retries.forget(id)
+                else if (download.state == Download.STATE_FAILED) scheduleRetry()
                 publishSoon()
             }
 
             override fun onDownloadRemoved(m: DownloadManager, download: Download) {
                 val id = download.request.id
                 states.remove(id)
+                retries.forget(id)
                 if (!statesLoaded) touchedBeforeLoad += id
                 publishSoon()
             }
@@ -180,9 +189,22 @@ class OfflineStore(private val app: OraApp) {
 
             override fun onRequirementsStateChanged(m: DownloadManager, r: Requirements, notMet: Int) {
                 publish()
-                if (notMet == 0) requestCovers()
+                if (notMet == 0) {
+                    requestCovers()
+                    scheduleRetry(NETWORK_SETTLE_MS)
+                }
             }
         })
+        // Auch ein Wechsel zwischen zwei Netzen zählt (z. B. mobil → Heimnetz, in dem der Server steht)
+        bestEffort {
+            ctx.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        scope.launch { scheduleRetry(NETWORK_SETTLE_MS) }
+                    }
+                },
+            )
+        }
         scope.launch {
             val owner = app.sessions.session.value
             val stored = withContext(Dispatchers.IO) { readIndex() }
@@ -427,9 +449,39 @@ class OfflineStore(private val app: OraApp) {
         }
     }
 
-    /** Listen mit dem Server abgleichen und fehlende/fehlgeschlagene Titel (erneut) laden. */
-    fun requestSync() {
+    /**
+     * Listen mit dem Server abgleichen und fehlende/fehlgeschlagene Titel (erneut) laden.
+     * [manual] = ausdrücklicher Wunsch: auch Titel, deren automatische Versuche verbraucht sind.
+     */
+    fun requestSync(manual: Boolean = false) {
+        if (manual) retries.reset()
         syncRequests.trySend(Unit)
+    }
+
+    // ---------- Automatisch erneut versuchen ----------
+
+    private fun failedIds(): List<String> = states.filterValues { it == Download.STATE_FAILED }.keys.toList()
+
+    /** Fehlgeschlagenes nach [waitMs] erneut laden. Ohne Angabe wächst die Pause mit jedem Versuch. */
+    private fun scheduleRetry(waitMs: Long? = null) {
+        val wait = retries.delayMs(failedIds())?.let { waitMs ?: it } ?: return
+        if (waitMs == null && retryJob?.isActive == true) return
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            delay(wait)
+            retryJob = null // ab hier darf ein neuer Fehler wieder planen
+            retryFailed()
+        }
+    }
+
+    private suspend fun retryFailed() {
+        loaded.await()
+        // Kein Netz oder kein WLAN (je nach Einstellung): onRequirementsStateChanged meldet sich, sobald es passt
+        if (manager.notMetRequirements != 0) return
+        val base = app.sessions.session.value?.serverUrl ?: return
+        val needed = OfflineKeys.needed(_index.value.pins.values.map { it.trackIds })
+        val added = failedIds().count { it in needed && retries.take(it) && add(it, base) }
+        if (added > 0) startService(foreground = false)
     }
 
     // ---------- Abgleich ----------
@@ -446,7 +498,7 @@ class OfflineStore(private val app: OraApp) {
                     app.api.libraryStatus().allowsOfflineRemoval
                 }
                 if (fresh.isNotEmpty()) indexLock.withLock {
-                    if (app.sessions.session.value != session) return
+                    if (!session.sameAccount(app.sessions.session.value)) return
                     val current = _index.value
                     val applicable = fresh.filterKeys { current.pins[it] === snapshot[it] }
                     if (applicable.isNotEmpty()) save(OfflineSync.merge(current, applicable, states.keys))
@@ -458,7 +510,7 @@ class OfflineStore(private val app: OraApp) {
                 publish()
             }
         }
-        if (app.sessions.session.value != session) return
+        if (!session.sameAccount(app.sessions.session.value)) return
         reconcile()
         describeOrphans(session)
     }
@@ -474,7 +526,7 @@ class OfflineStore(private val app: OraApp) {
         }
         if (found.isEmpty()) return
         indexLock.withLock {
-            if (app.sessions.session.value != session) return
+            if (!session.sameAccount(app.sessions.session.value)) return
             val cur = _index.value
             val updated = OfflineSync.describeOrphans(cur, found)
             if (updated !== cur) save(updated)
@@ -559,7 +611,9 @@ class OfflineStore(private val app: OraApp) {
         }
         // Direkt an den DownloadManager und den Dienst nur einmal starten (nicht einmal je Titel)
         plan.remove.forEach { manager.removeDownload(it) }
-        val added = app.sessions.session.value?.serverUrl?.let { base -> plan.add.count { add(it, base) } } ?: 0
+        val added = app.sessions.session.value?.serverUrl?.let { base ->
+            plan.add.count { (existing[it] != Download.STATE_FAILED || retries.take(it)) && add(it, base) }
+        } ?: 0
         if (added > 0 || plan.resume) startService(foreground = added > 0)
     }
 
@@ -668,6 +722,8 @@ class OfflineStore(private val app: OraApp) {
     )
 
     companion object {
+        /** Nach Netzrückkehr kurz warten, bis DNS und Route stehen. */
+        private const val NETWORK_SETTLE_MS = 5_000L
         private const val KEY_WIFI_ONLY = "wifi_only"
         private const val PUBLISH_DELAY_MS = 100L
         private const val MAX_FOLDERS = 2_000

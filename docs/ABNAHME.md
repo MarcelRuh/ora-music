@@ -295,3 +295,26 @@ Die Android-Ansichten wurden mit Platzhalterbildern gerendert und auch mit groß
 3. Wiedergabe in Android Auto nach einem Netzwechsel sowie die Übergabe an einen angeschlossenen Server-Lautsprecher prüfen.
 
 Die Sicherheitsprüfung umfasste Quellcode, Konfiguration und Funktionstests mit isolierten Testdaten. Ein externer Penetrationstest und eine vollständige Prüfung der Barrierefreiheit stehen aus.
+
+## Version 2.0.0 vom 26.12.2026
+
+### Server und Webplayer
+
+Der lokale Gesamtlauf mit `python -m pytest -q -W error` hat 163 Tests bestanden. Darin enthalten sind 37 Tests in Chromium. `pip check`, Pyflakes, der JavaScript-Syntaxcheck, Actionlint und die Konfigurationsprüfung der vier Compose-Varianten liefen ohne Befund.
+
+- Der Wechsel von der alten Datenbank übernimmt Listen und Favoriten ins Admin-Konto. Die Tests trennen Konten bei Favoriten, Playlists, Mixen, Statistik, Sitzungen und dem Fortsetzen der Wiedergabe. Das Zurücksetzen eines Passworts widerruft die bisherigen Sitzungen dieses Kontos.
+- Sicherungen wurden erstellt, zurückgespielt und auf den Stand vor der Wiederherstellung zurückgesetzt. Eine beschädigte Sicherung ließ den aktuellen Stand unverändert. Die Tests prüfen auch die Aufbewahrungsgrenze.
+- Der Testkatalog enthält zwei identische Titel, eine nicht lesbare Audiodatei und fehlende Cover. Nach dem Ändern der Metadaten und einem weiteren Scan blieben die Musikdateien bytegleich. Das Zurücksetzen stellte die ursprünglichen Angaben wieder her.
+- Chromium prüfte unter anderem die Übernahme einer Warteschlange mit mehrfach enthaltenem Titel, gleichzeitige Audiowiedergabe beim Überblenden, Ausblenden und Pausieren mit simulierter Uhr sowie Wischgesten bei 360 Pixel Breite. Die neuen Ansichten wurden bis 320 Pixel geprüft.
+
+### Android und Update von 1.5.0
+
+- Debug und Release bestanden jeweils 202 lokale Tests ohne übersprungene Fälle. Dazu gehören drei Oberflächentests unter Robolectric. Beide Lint-Berichte waren ohne Befund. Die fünf instrumentierten Tests laufen vor der Image-Veröffentlichung im Android-15-Emulator auf GitHub.
+- Die signierte App hat das Paket `app.oramusic`, Versionscode 9 und dasselbe Zertifikat wie 1.5.0. Größe 18746430 Bytes, SHA-256 `a338823862e9797afcbe22952666176154c7a04d52bb6489bfac45cbd9ee83f4`.
+- Beim lokalen Docker-Update von 1.5.0 blieben Browser- und App-Sitzung, Favorit und die Reihenfolge der Playlist mit doppeltem Eintrag erhalten. Der Test prüfte auch den geschützten APK-Download, Teilabrufe der Musik, die automatische Sicherung und den Datenbankzustand.
+
+### Praxistests
+
+1. Auf dem eigenen NAS den vollständigen Datenordner sichern, Server aktualisieren und die App über 1.5.0 installieren. Im Flugmodus die bisherigen Downloads und Cover prüfen. Beim Netzwechsel einen unterbrochenen Download beobachten.
+2. Dieselbe Liste abwechselnd auf Android und im Browser fortsetzen. Position und Reihenfolge mit wiederholtem Titel vergleichen. Ein zweites Konto verwenden und die Trennung der beiden Verläufe prüfen.
+3. Über Kopfhörer und in Android Auto den Übergang innerhalb eines Albums und zwischen zwei Alben hören. Den Sleep-Timer bis zum Titelende, eine Unterbrechung durch einen Anruf und die Ausgabe über einen am Server angeschlossenen Lautsprecher prüfen.

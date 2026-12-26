@@ -169,7 +169,16 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import app.oramusic.playback.Crossfade
+import java.time.LocalTime
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -181,12 +190,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.min
 
 enum class Tab(val label: String, val icon: ImageVector) {
+    HOME("Start", Icons.Filled.Home),
     FOLDERS("Ordner", Icons.Filled.Folder),
     ALBUMS("Alben", Icons.Filled.Album),
     LISTS("Listen", Icons.AutoMirrored.Filled.QueueMusic),
     SEARCH("Suche", Icons.Filled.Search),
+    /** Bis 1.5.0 ein eigener Reiter. Bleibt, damit ein nach dem Update wiederhergestellter Zustand lesbar ist; öffnet den Player. */
     PLAYER("Player", Icons.Filled.MusicNote),
 }
+
+private val BAR_TABS = Tab.entries - Tab.PLAYER
 
 // ======================= Anmeldung =======================
 
@@ -269,9 +282,33 @@ fun LoginScreen(vm: MainViewModel) {
 
 // ======================= Hauptgeruest =======================
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
+    val sheet = rememberPlayerSheet()
+    val message by vm.message.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(message) {
+        val m = message ?: return@LaunchedEffect
+        snackbar.showSnackbar(m)
+        vm.clearMessage()
+    }
+    LaunchedEffect(tab) { if (tab == Tab.PLAYER) { sheet.show(true); onTab(Tab.HOME) } }
+    CompositionLocalProvider(LocalTrackMarks provides rememberTrackMarks(vm)) {
+        Box(Modifier.fillMaxSize()) {
+            // Unter dem offenen Player ist die Liste weder sichtbar noch für TalkBack da
+            Box(
+                Modifier.fillMaxSize().then(if (sheet.open) Modifier.clearAndSetSemantics {} else Modifier)
+                    .drawWithContent { if (sheet.progress < 1f) drawContent() },
+            ) { Browser(vm, tab, onTab, sheet) { if (!sheet.visible) SnackbarHost(snackbar) } }
+            if (sheet.visible) PlayerOverlay(vm, sheet) { SnackbarHost(snackbar) }
+        }
+    }
+}
+
+/** Alles ausser dem grossen Player: Kopfzeile, Reiter und Mini-Player. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Browser(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit, sheet: PlayerSheet, snackbar: @Composable () -> Unit) {
     var openAlbum by rememberSaveable { mutableStateOf<String?>(null) }
     // Album aus der Suche geoeffnet: "Zurueck" fuehrt wieder zu den Treffern
     var albumFromSearch by rememberSaveable { mutableStateOf(false) }
@@ -281,13 +318,8 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
     var openList by rememberSaveable { mutableStateOf<String?>(null) }
     val connError by vm.connectionError.collectAsState()
     val playlistDetail by vm.playlistDetail.collectAsState()
-    val message by vm.message.collectAsState()
-    val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(message) {
-        val m = message ?: return@LaunchedEffect
-        snackbar.showSnackbar(m)
-        vm.clearMessage()
-    }
+    val session by vm.session.collectAsState()
+    val admin = session?.listener == false
     val inFolder = tab == Tab.FOLDERS && folderPath.isNotEmpty()
     val inAlbum = tab == Tab.ALBUMS && openAlbum != null
     val inList = tab == Tab.LISTS && openList != null
@@ -322,6 +354,7 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                             inList && openList == FAVORITES_KEY -> "Favoriten"
                             inList && openList == ORPHANS_KEY -> "Ohne Liste"
                             inList -> playlistDetail?.playlist?.takeIf { it.id == openList }?.name ?: "Playlist"
+                            tab == Tab.HOME -> remember { greeting(LocalTime.now().hour) } + session?.username?.let { ", $it" }.orEmpty()
                             else -> tab.label
                         },
                         Modifier.semantics { heading() }, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -333,7 +366,7 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                     }
                 },
                 actions = {
-                    if (tab == Tab.FOLDERS || tab == Tab.ALBUMS) IconButton({ vm.rescan() }, enabled = !rescanning) {
+                    if (admin && (tab == Tab.FOLDERS || tab == Tab.ALBUMS)) IconButton({ vm.rescan() }, enabled = !rescanning) {
                         if (rescanning) CircularProgressIndicator(
                             Modifier.size(22.dp).semantics { contentDescription = "Bibliothek wird neu eingelesen" }, strokeWidth = 2.dp,
                         ) else Icon(Icons.Filled.Refresh, "Bibliothek neu einlesen")
@@ -343,12 +376,12 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                 },
             )
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = snackbar,
         bottomBar = {
             Column {
-                if (tab != Tab.PLAYER) MiniPlayer(vm) { onTab(Tab.PLAYER) }
+                MiniPlayer(vm, sheet)
                 NavigationBar {
-                    Tab.entries.forEach { t ->
+                    BAR_TABS.forEach { t ->
                         NavigationBarItem(
                             selected = t == tab,
                             onClick = {
@@ -381,21 +414,19 @@ fun MainScreen(vm: MainViewModel, tab: Tab, onTab: (Tab) -> Unit) {
                 ConnectionBanner(it) { vm.refreshAll() }
                 if (vm.offlineMode.collectAsState().value) LanAccessButton { vm.refreshAll() }
             }
-            CompositionLocalProvider(LocalTrackMarks provides rememberTrackMarks(vm)) {
-                places.SaveableStateProvider(place) {
-                    when (tab) {
-                        Tab.FOLDERS -> FolderScreen(vm, folderPath) { folderPath = it }
-                        Tab.ALBUMS -> openAlbum?.let { id -> AlbumScreen(vm, id) { openAlbum = null } }
-                            ?: LibraryScreen(vm) { openAlbum = it }
-                        Tab.LISTS -> when (val l = openList) {
-                            null -> ListsScreen(vm) { openList = it }
-                            FAVORITES_KEY -> FavoritesScreen(vm)
-                            ORPHANS_KEY -> OrphanScreen(vm)
-                            else -> PlaylistScreen(vm, l) { openList = null }
-                        }
-                        Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; albumFromSearch = true; onTab(Tab.ALBUMS) }
-                        Tab.PLAYER -> PlayerScreen(vm)
+            places.SaveableStateProvider(place) {
+                when (tab) {
+                    Tab.HOME, Tab.PLAYER -> HomeScreen(vm) { openAlbum = it; onTab(Tab.ALBUMS) }
+                    Tab.FOLDERS -> FolderScreen(vm, folderPath) { folderPath = it }
+                    Tab.ALBUMS -> openAlbum?.let { id -> AlbumScreen(vm, id) { openAlbum = null } }
+                        ?: LibraryScreen(vm) { openAlbum = it }
+                    Tab.LISTS -> when (val l = openList) {
+                        null -> ListsScreen(vm) { openList = it }
+                        FAVORITES_KEY -> FavoritesScreen(vm)
+                        ORPHANS_KEY -> OrphanScreen(vm)
+                        else -> PlaylistScreen(vm, l) { openList = null }
                     }
+                    Tab.SEARCH -> SearchScreen(vm) { openAlbum = it; albumFromSearch = true; onTab(Tab.ALBUMS) }
                 }
             }
         }
@@ -453,6 +484,7 @@ fun MoreMenu(vm: MainViewModel) {
 @Composable
 fun PlaybackSettingsDialog(vm: MainViewModel, onDismiss: () -> Unit) {
     val normalize by vm.normalize.collectAsState()
+    val crossfade by vm.crossfade.collectAsState()
     val saver by vm.dataSaver.collectAsState()
     val kbps by vm.saverKbps.collectAsState()
     val hint = @Composable { text: String ->
@@ -465,6 +497,20 @@ fun PlaybackSettingsDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 SwitchRow("Lautstärke angleichen", "Alle Titel klingen etwa gleich laut. Der Server misst dafür jeden Titel einmal.",
                     normalize) { vm.setNormalize(it) }
+                Spacer(Modifier.height(20.dp))
+                Text("Überblenden")
+                Spacer(Modifier.height(6.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    Crossfade.CHOICES.forEachIndexed { i, seconds ->
+                        SegmentedButton(
+                            selected = crossfade == seconds, onClick = { vm.setCrossfade(seconds) },
+                            shape = SegmentedButtonDefaults.itemShape(i, Crossfade.CHOICES.size),
+                        ) { Text(if (seconds == 0) "Aus" else "$seconds s") }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                hint(if (crossfade == 0) "Titel folgen nahtlos aufeinander."
+                    else "Das Ende eines Titels läuft in den Anfang des nächsten. Titel desselben Albums bleiben nahtlos.")
                 Spacer(Modifier.height(20.dp))
                 Text("Datensparmodus")
                 Spacer(Modifier.height(6.dp))
@@ -559,7 +605,7 @@ fun ConnectionBanner(text: String, onRetry: () -> Unit) {
 
 /** Hinweis ueber dem Inhalt: Text in voller Breite, Tasten darunter – so bleibt auch ein langer Text lesbar. */
 @Composable
-private fun NoticeCard(
+internal fun NoticeCard(
     icon: ImageVector, text: String, container: Color, content: Color, announce: Boolean = true,
     actions: @Composable () -> Unit,
 ) {
@@ -587,6 +633,8 @@ private fun targetIcon(t: Target) = if (t == Target.SERVER) Icons.Filled.Speaker
 /** Wiedergabeziel in der Kopfzeile: ueberall erreichbar, ohne den Inhalt nach unten zu schieben. */
 @Composable
 fun TargetMenu(vm: MainViewModel) {
+    val session by vm.session.collectAsState()
+    if (session?.listener != false) return // Der Lautsprecher am Server gehört zur Verwaltung
     val target by vm.target.collectAsState()
     val info by vm.info.collectAsState()
     val serverOk = info?.serverSpeaker?.available == true
@@ -630,6 +678,7 @@ fun LibraryScreen(vm: MainViewModel, onAlbum: (String) -> Unit) {
     if (albums.isEmpty()) return when {
         loading -> CenterLoading()
         connError != null -> CenterMessage("Die Alben konnten nicht geladen werden.\nHeruntergeladene Musik findest du unter \"Listen\".")
+        vm.session.collectAsState().value?.listener == true -> CenterMessage("Noch keine Musik gefunden.")
         else -> CenterMessage("Noch keine Musik gefunden.\nLege Dateien in den Musikordner und lies die Bibliothek neu ein.",
             "Neu einlesen") { vm.rescan() }
     }
@@ -866,7 +915,8 @@ fun TrackRow(
     val playState = if (current) marks.playState.value else null
     var menu by remember { mutableStateOf(false) }
     var addDialog by remember { mutableStateOf(false) }
-    ListItem(
+    val queueable by marks.queueable
+    SwipeRow(Icons.AutoMirrored.Filled.QueueMusic, toEnd = true, enabled = queueable, onSwipe = { vm.addToQueue(t) }) { ListItem(
         content = {
             Text(t.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (current) MaterialTheme.colorScheme.primary else Color.Unspecified,
@@ -905,6 +955,11 @@ fun TrackRow(
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Weitere Aktionen für \"${t.title}\"") }
                     DropdownMenu(menu, { menu = false }) {
+                        if (queueable) DropdownMenuItem(
+                            text = { Text("An die Warteschlange") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                            onClick = { menu = false; vm.addToQueue(t) },
+                        )
                         DropdownMenuItem(
                             text = { Text("Zur Playlist hinzufügen") },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
@@ -927,7 +982,7 @@ fun TrackRow(
         colors = ListItemDefaults.colors(
             containerColor = if (current) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
         ),
-    )
+    ) }
     if (addDialog) AddToPlaylistDialog(vm, listOf(t.id)) { addDialog = false }
 }
 
@@ -1310,28 +1365,35 @@ fun rememberNowPlaying(vm: MainViewModel): NowPlaying {
 }
 
 @Composable
-fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit) {
+fun MiniPlayer(vm: MainViewModel, sheet: PlayerSheet) {
     val np = rememberNowPlaying(vm)
     val target by vm.target.collectAsState()
-    val title = np.title ?: return
+    // Ohne Titel nur, wenn es im Player etwas zu sehen gibt: einen Fehler oder den Zustand des Servers
+    if (np.title == null && np.error == null && target == Target.DEVICE) return
     val state = np.playState()
+    val title = np.title ?: if (np.error != null) "Wiedergabe unterbrochen" else state.label
+    val tint = rememberCoverTint(vm, np.coverUrl)
     val shape = MaterialTheme.shapes.large
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(shape)
-            .clickable(onClickLabel = "Player öffnen", onClick = onOpen).semantics { stateDescription = state.label },
+            .onGloballyPositioned { sheet.travel = it.positionInRoot().y }
+            .draggable(rememberDraggableState { sheet.drag(it) }, Orientation.Vertical, onDragStopped = { sheet.release(it) })
+            .clickable(onClickLabel = "Player öffnen") { sheet.show(true) }.semantics { stateDescription = state.label },
         shape = shape, color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, if (state.canPause) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column {
+        Column(Modifier.drawBehind { drawRect(tint.value) }) {
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Cover(vm, np.coverUrl, Modifier.size(48.dp))
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(targetIcon(target), targetLabel(target), Modifier.padding(end = 4.dp).size(14.dp),
-                            tint = if (target == Target.SERVER) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(np.artist ?: targetLabel(target), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.weight(1f).swipeToSkip(np.title != null, { vm.next() }, { vm.previous() }), verticalAlignment = Alignment.CenterVertically) {
+                    Cover(vm, np.coverUrl, Modifier.size(48.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(targetIcon(target), targetLabel(target), Modifier.padding(end = 4.dp).size(14.dp),
+                                tint = if (target == Target.SERVER) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(np.artist ?: targetLabel(target), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 PlayButton(vm, state, 48.dp)
@@ -1373,18 +1435,17 @@ private fun PlayButton(vm: MainViewModel, state: PlayState, size: Dp) {
 }
 
 @Composable
-fun PlayerScreen(vm: MainViewModel) {
+fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val np = rememberNowPlaying(vm)
     val target by vm.target.collectAsState()
     val state = np.playState()
     val window = LocalWindowInfo.current.containerSize
-    val colors = MaterialTheme.colorScheme
-    val glow = Brush.verticalGradient(listOf(colors.background, colors.primaryContainer, colors.background))
+    val swipe = Modifier.swipeToSkip(np.title != null, { vm.next() }, { vm.previous() })
     // Regler und Tasten stehen fest unten; nur Cover und Text scrollen (lange Titel, grosse Schrift, kleine Fenster)
     if (window.width > window.height) {
-        Row(Modifier.fillMaxSize().background(glow).padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(0.42f).fillMaxHeight().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                PlayerCover(vm, np.coverUrl, state, Modifier.widthIn(max = 520.dp).aspectRatio(1f))
+                PlayerCover(vm, np.coverUrl, state, swipe.widthIn(max = 520.dp).aspectRatio(1f))
             }
             Column(Modifier.weight(0.58f).fillMaxHeight().padding(start = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
@@ -1394,10 +1455,10 @@ fun PlayerScreen(vm: MainViewModel) {
             }
         }
     } else {
-        Column(Modifier.fillMaxSize().background(glow).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 CoverAboveInfo(maxHeight, Modifier.verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                    cover = { PlayerCover(vm, np.coverUrl, state, Modifier) }, info = { PlayerInfo(vm, np, state, target, titleLines = 3) })
+                    cover = { PlayerCover(vm, np.coverUrl, state, swipe) }, info = { PlayerInfo(vm, np, state, target, titleLines = 3) })
             }
             PlayerControls(vm, np, state, 72.dp)
         }
@@ -1470,7 +1531,7 @@ private fun PlayerInfo(vm: MainViewModel, np: NowPlaying, state: PlayState, targ
                 }
                 Text(np.title ?: state.label, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall,
                     maxLines = titleLines, overflow = TextOverflow.Ellipsis)
-                val sub = if (state == PlayState.EMPTY) "Wähle einen Titel unter Ordner, Alben oder Listen." else np.artist
+                val sub = if (state == PlayState.EMPTY) "Wähle einen Titel unter Start, Ordner, Alben oder Listen." else np.artist
                 if (!sub.isNullOrBlank()) Text(sub, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyLarge,
                     color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (!np.album.isNullOrBlank()) Text(np.album, style = MaterialTheme.typography.bodyMedium,

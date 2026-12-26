@@ -1,0 +1,63 @@
+name: Android-Gerätetest
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android-device.yml"
+  push:
+    branches: ["pruefung/android-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Android SDK und Testgerät vorbereiten
+        run: |
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-35;default;x86_64"
+          "$sdk/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" "platform-tools" "emulator" "$image"
+          echo no | "$sdk/avdmanager" create avd --name ora_test --package "$image" --device pixel_6
+      - name: Debug-App und Gerätetests bauen
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Tests auf Android 15 ausführen
+        run: |
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd ora_test -no-window -gpu swiftshader_indirect -no-audio -no-snapshot -no-boot-anim -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done' || {
+            tail -60 "$RUNNER_TEMP/emulator.log"
+            exit 1
+          }
+          adb shell input keyevent 82
+          for key in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adb shell settings put global "$key" 0
+          done
+          ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          files = Path("app/build/outputs/androidTest-results/connected/debug").rglob("TEST-*.xml")
+          tests = [t for f in files for t in ET.parse(f).iter("testcase")]
+          if len(tests) < 5 or any(t.find(tag) is not None for t in tests for tag in ("error", "failure", "skipped")):
+              raise SystemExit("Keine vollständigen erfolgreichen Gerätetests")
+          print(len(tests), "Gerätetests bestanden")
+          PY

@@ -12,7 +12,12 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Wiedergabeziel fuer lokale Musik. */
 enum class Target { DEVICE, SERVER }
 
-data class Session(val serverUrl: String, val username: String, val token: String)
+/** [listener] = Konto ohne Verwaltung und Serverlautsprecher. Ältere Server und Sitzungen kennen nur volle Konten. */
+data class Session(val serverUrl: String, val username: String, val token: String, val listener: Boolean = false) {
+    /** Gehört [other] zum selben Konto? Ein erneuertes Token oder eine geänderte Rolle ändert daran nichts. */
+    fun sameAccount(other: Session?): Boolean =
+        other != null && serverUrl == other.serverUrl && username.equals(other.username, ignoreCase = true)
+}
 
 /**
  * Oeffnet die verschluesselte Ablage. Der Keystore antwortet direkt nach dem Start gelegentlich kurz
@@ -92,12 +97,23 @@ class SessionStore(private val context: Context) {
         val url = getString(KEY_URL) ?: return null
         val user = getString(KEY_USER) ?: return null
         val token = getString(KEY_TOKEN) ?: return null
-        return Session(url, user, token)
+        return Session(url, user, token, listener = getString(KEY_ROLE) == Me.LISTENER)
     }
 
     fun save(session: Session) {
-        put(KEY_URL to session.serverUrl, KEY_USER to session.username, KEY_TOKEN to session.token)
+        put(
+            KEY_URL to session.serverUrl, KEY_USER to session.username, KEY_TOKEN to session.token,
+            KEY_ROLE to if (session.listener) Me.LISTENER else null,
+        )
+        if (session.listener) setTarget(Target.DEVICE)
         _session.value = session
+    }
+
+    /** Rolle laut Server übernehmen, aber nur für die Sitzung, mit der gefragt wurde. */
+    fun setListener(asked: Session, listener: Boolean) {
+        val now = _session.value ?: return
+        if (now.token != asked.token || !now.sameAccount(asked) || now.listener == listener) return
+        save(now.copy(listener = listener))
     }
 
     fun clearToken() {
@@ -105,7 +121,9 @@ class SessionStore(private val context: Context) {
         _session.value = null
     }
 
-    fun setTarget(t: Target) {
+    /** Hörer spielen nur auf dem eigenen Gerät. */
+    fun setTarget(wanted: Target) {
+        val t = if (_session.value?.listener == true) Target.DEVICE else wanted
         put(KEY_TARGET to t.name)
         _target.value = t
     }
@@ -116,6 +134,7 @@ class SessionStore(private val context: Context) {
         const val KEY_USER = "username"
         const val KEY_TOKEN = "token"
         const val KEY_TARGET = "target"
-        val ALL_KEYS = listOf(KEY_URL, KEY_USER, KEY_TOKEN, KEY_TARGET)
+        const val KEY_ROLE = "role"
+        val ALL_KEYS = listOf(KEY_URL, KEY_USER, KEY_TOKEN, KEY_TARGET, KEY_ROLE)
     }
 }

@@ -122,7 +122,8 @@ def test_compact_navigation(page):
         "items => items.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44 && el.scrollWidth <= el.clientWidth)")
     more = page.locator("#nav-more")
     more.click()
-    pw.expect(page.locator("#dialog a")).to_have_count(5)
+    pw.expect(page.locator("#dialog a")).to_have_count(6)
+    pw.expect(page.locator("#dialog a[href='#/start']")).to_be_visible()
     pw.expect(page.locator("#dialog a").first).to_be_focused()
     page.keyboard.press("Escape")
     pw.expect(more).to_be_focused()
@@ -574,3 +575,157 @@ def test_session_ended_and_login_again(page, env):
     page.click("#login-form button[type=submit]")
     pw.expect(page.locator("#now-title")).to_have_text(TITLE)
     assert page.locator("audio").evaluate("el => el.paused")
+
+
+def test_personal_dashboard(page):
+    page.goto('/#/start')
+    pw.expect(page.locator('#view h1')).to_contain_text("admin")
+    page.locator('#view .start-play').first.click()
+    pw.expect(page.locator('#now-title')).to_have_text(TITLE)
+    page.locator('#now-cover').click()
+    page.select_option('#sleep', '15')
+    page.select_option('#blend', '3')
+    pw.expect(page.locator('#timer-status')).to_contain_text('15')
+    page.locator('#dialog-close').click()
+    page.goto('/#/mixe')
+    page.fill('#mix-name', 'Meine Auswahl')
+    page.get_by_role('button', name='Mix speichern').click()
+    pw.expect(page.locator('.saved-mix').first).to_contain_text('Meine Auswahl')
+    for route in ['start', 'mixe', 'rueckblick', 'pflege']:
+        page.goto('/#/'+route)
+        page.wait_for_selector('#view h1', timeout=5000)
+        for width in [1280, 760, 360, 320]:
+            page.set_viewport_size(dict(width=width, height=740))
+            assert page.locator('#view').evaluate('el => el.scrollWidth <= el.clientWidth'), (route, width)
+
+
+def test_listener_switch(page):
+    page.goto('/#/pflege')
+    page.fill('#new-user', 'lea', timeout=3500)
+    page.fill('#new-pass', 'super-password')
+    page.get_by_role('button', name='Konto anlegen').click()
+    pw.expect(page.locator('#account-list')).to_contain_text('lea')
+    page.goto('/#/verwaltung')
+    page.locator('.head').get_by_role('button', name='Abmelden').click()
+    page.fill('#login-user', 'lea')
+    pw.expect(page.locator('#login-user')).to_have_value('lea')
+    page.fill('#login-pass', 'super-password')
+    page.click('#login-form button[type=submit]')
+    pw.expect(page.locator('#view h1')).to_have_text('Mein Konto')
+    pw.expect(page.locator('[data-nav=downloads]')).not_to_be_visible()
+    pw.expect(page.locator('#target')).not_to_be_visible()
+    page.goto('/#/pflege')
+    pw.expect(page.locator('#new-user')).to_have_count(0)
+    page.goto('/#/start')
+    pw.expect(page.locator('#view h1')).to_contain_text('lea')
+
+
+def test_continue_from_device_and_fade(page):
+    tid = page.request.get('/api/tracks/ids').json()['track_ids'][0]
+    body = dict(track_ids=[tid]*3, index=1, position_ms=220, device='Telefon')
+    assert page.request.put('/api/handoff', headers={'X-Ora-Web':'1'}, data=body).ok
+    page.goto('/#/start')
+    pw.expect(page.locator('.feature .eyebrow')).to_contain_text('Telefon')
+    page.evaluate("""() => {
+        const OriginalAudio = Audio;
+        window.prepared = [];
+        window.Audio = class extends OriginalAudio {
+          constructor() { super(); window.prepared.push(this); }
+        };
+    }""")
+    page.locator('.start-play').click()
+    page.wait_for_function("() => document.querySelector('#audio').currentTime >= 0.2", timeout=3500)
+    page.locator('#audio').evaluate("a => a.pause()")
+    page.locator('#now-cover').click()
+    page.select_option('#blend', '2')
+    page.locator('#full-toggle').click()
+    page.wait_for_function("""() => prepared.some(a => !a.paused && a.volume > 0 && !a.isConnected)
+         && !document.querySelector('#audio').paused""", timeout=4000)
+    page.wait_for_function("() => prepared.some(a => a.isConnected)", timeout=4000)
+    page.locator('#audio').evaluate("a => a.pause()")
+    saved = page.evaluate("JSON.parse(localStorage.getItem('ora.player'))")
+    assert saved['index'] == 2 and saved['queue'] == [tid]*3
+    assert page.request.get('/api/home').json()['recent'][0]['id'] == tid
+
+
+def test_catalog_edit_and_restore(page):
+    page.locator('.narrow-op').first.click(timeout=4000)
+    page.get_by_role('button', name='Titel bearbeiten').click()
+    page.locator('#dialog input').first.fill('Neu')
+    page.locator('#dialog button[type=submit]').click()
+    pw.expect(page.locator('.play-btn')).to_have_text('Neu')
+    page.goto('/#/pflege')
+    page.get_by_role('button', name='Diagnose starten').click()
+    pw.expect(page.locator('.care')).to_contain_text('Datenbank · ok')
+    page.get_by_role('button', name='Jetzt sichern').click()
+    pw.expect(page.locator('.care')).to_contain_text('Manuell')
+
+def test_sleep_fades_then_pauses(page):
+    page.locator('.play-btn').click()
+    page.wait_for_function("() => !document.querySelector('#audio').paused")
+    level = page.locator('#audio').evaluate("a => { a.loop = true; return a.volume; }")
+    page.locator('#now-cover').click()
+    page.select_option('#sleep', '5')
+    page.evaluate("() => { const now = Date.now(); Date.now = () => now + 292500; }")
+    page.wait_for_function("""level => {
+        const a = document.querySelector('#audio');
+        return !a.paused && a.volume > level * 0.35 && a.volume < level * 0.65;
+    }""", arg=level, timeout=3000)
+    page.evaluate("() => { const now = Date.now(); Date.now = () => now + 8000; }")
+    page.wait_for_function("() => document.querySelector('#audio').paused", timeout=3000)
+    pw.expect(page.locator('#sleep')).to_have_value('0')
+    assert page.locator('#audio').evaluate("a => a.volume") == pytest.approx(level)
+
+
+@pytest.mark.parametrize("page", ["cover"], indirect=True)
+def test_touch_queue_and_player(page):
+    page.set_viewport_size({"width": 360, "height": 740})
+    tid = page.locator("tr.row").get_attribute("data-id")
+    page.evaluate("""id => localStorage.setItem('ora.player', JSON.stringify({
+        queue: [id,id], index: 0, position: 0}))""", tid)
+    page.goto("/#/warteschlange")
+    page.reload(wait_until="networkidle")
+    session = page.context.new_cdp_session(page)
+    session.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+
+    def drag(selector, left):
+        el = page.locator(selector)
+        el.scroll_into_view_if_needed()
+        box = el.bounding_box()
+        y = box["y"] + box["height"] / 2
+        for n in range(7):
+            x = 225 - n * 22 if left else 93 + n * 22
+            session.send("Input.dispatchTouchEvent", {
+                "type": "touchMove" if n else "touchStart", "touchPoints": [{"x": x, "y": y}]
+            })
+        session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    color = page.evaluate("document.documentElement.style.getPropertyValue('--album-tint')")
+    red, green, blue = map(int, color.split())
+    assert green > max(red, blue)
+    drag("tr.playing .cell-track", True)
+    pw.expect(page.locator("tr.playing")).to_have_attribute("data-queue", "1")
+    page.locator("#now-cover").click()
+    drag("#track-detail .artwork", False)
+    page.wait_for_function("() => JSON.parse(localStorage.getItem('ora.player')).index === 0", timeout=2500)
+
+
+def test_reset_listener_password(page):
+    assert page.request.post("/api/admin/users", headers={"X-Ora-Web": "1"},
+                             data={"username": "sam", "password": "before123"}).ok
+    tab = page.context.browser.new_context(base_url=page.url.split('/#')[0])
+    try:
+        assert tab.request.post("/api/auth/session", headers={"X-Ora-Web": "1"},
+                                data={"username": "sam", "password": "before123"}).ok
+        page.set_viewport_size(dict(width=320, height=720))
+        page.goto("/#/pflege")
+        page.locator("#account-list").get_by_role("button", name="Passwort setzen").click(timeout=2500)
+        page.fill("#dialog input[type=password]", "after123")
+        page.click("#dialog button[type=submit]")
+        pw.expect(page.locator("#dialog")).not_to_be_visible()
+        assert tab.request.get("/api/auth/me").status == 401
+        assert tab.request.post("/api/auth/login", data={"username": "sam", "password": "after123"}).ok
+        assert page.request.get("/api/auth/me").json()["role"] == "admin"
+        assert page.locator("#view").evaluate("el => el.scrollWidth <= el.clientWidth")
+    finally:
+        tab.close()

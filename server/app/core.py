@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 import hashlib
 import hmac
 import json
@@ -10,6 +11,16 @@ from contextlib import contextmanager, closing
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
+
+# Pro Request gesetzt, auch in den synchronen FastAPI-Handlern. Hintergrunddienste
+# und die bisherige Subsonic-Anbindung verwenden das ursprüngliche Profil.
+principal = ContextVar("principal", default=None)
+
+
+def owner():
+    current = principal.get()
+    return current[1] if current else ""
+
 
 COOKIE = "ora_session"
 WEB_SESSION_DAYS = 90
@@ -30,7 +41,7 @@ def unauthorized():
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def missing():
@@ -122,6 +133,37 @@ class Store:
                     track_id TEXT PRIMARY KEY, count INTEGER NOT NULL, last_played TEXT
                 );
             """)
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS listeners (
+                    name TEXT PRIMARY KEY, salt BLOB NOT NULL, hash BLOB NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE IF NOT EXISTS history (
+                    owner TEXT NOT NULL, track_id TEXT NOT NULL, played TEXT NOT NULL, duration_ms INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS history_by_date ON history(owner,played);
+                CREATE INDEX IF NOT EXISTS history_by_track ON history(owner,track_id);
+                CREATE TABLE IF NOT EXISTS handoff (owner TEXT PRIMARY KEY, state TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS edits (id TEXT PRIMARY KEY, fields TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS scan_errors (path TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS mixes (
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, rule TEXT NOT NULL
+                );
+            """)
+            db.execute("BEGIN IMMEDIATE")
+            if "owner" not in {r[1] for r in db.execute("PRAGMA table_info(favorites)")}:
+                db.execute("ALTER TABLE favorites RENAME TO previous_favorites")
+                db.execute("CREATE TABLE favorites (track_id TEXT, added_at TEXT NOT NULL, "
+                           "owner TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner,track_id))")
+                db.execute("INSERT INTO favorites SELECT track_id,added_at,'' FROM previous_favorites")
+                db.execute("DROP TABLE previous_favorites")
+            if "owner" not in {r[1] for r in db.execute("PRAGMA table_info(playlists)")}:
+                db.execute("ALTER TABLE playlists ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+            columns = {r[1] for r in db.execute("PRAGMA table_info(tracks)")}
+            if "genre" not in columns:
+                db.execute("ALTER TABLE tracks ADD COLUMN genre TEXT")
+            if "added_at" not in columns:
+                db.execute("ALTER TABLE tracks ADD COLUMN added_at TEXT")
             for key, value in (("scan_interval", int(os.getenv("ORA_SCAN_INTERVAL", "120"))),
                                ("server_volume", 70), ("normalize", True)):
                 db.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (key, json.dumps(value)))
@@ -131,6 +173,8 @@ class Store:
                     db.execute(f"ALTER TABLE tokens ADD COLUMN {column} TEXT")
             db.execute("UPDATE tokens SET id=lower(hex(randomblob(8))) WHERE id IS NULL")
             self.admin = os.getenv("ORA_ADMIN_USER") or "admin"
+            if db.execute("SELECT 1 FROM listeners WHERE name=?", (self.admin,)).fetchone():
+                raise RuntimeError("Dieser Admin-Name ist bereits als Hörer vergeben.")
             row = db.execute("SELECT * FROM users WHERE name=?", (self.admin,)).fetchone()
             password = os.getenv("ORA_ADMIN_PASSWORD")
             if secret_file := os.getenv("ORA_ADMIN_PASSWORD_FILE"):
@@ -171,6 +215,8 @@ class Store:
     def db(self):
         with closing(sqlite3.connect(self.file, timeout=30)) as db:
             db.row_factory = sqlite3.Row
+            current = owner()
+            db.create_function("ora_owner", 0, lambda: current, deterministic=True)
             db.create_function("fold", 1, lambda s: s.casefold() if s else "")
             db.create_function("search_key", 1, search_key, deterministic=True)
             db.create_function("contains_words", 2, contains_words, deterministic=True)
@@ -192,10 +238,18 @@ class Store:
                 db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, json.dumps(v)))
             return {k: json.loads(v) for k, v in db.execute("SELECT * FROM settings")}
 
+    @property
+    def user(self):
+        return principal.get()[0] if principal.get() else self.admin
+
     def _set_password(self, db, password, keep=None):
         salt = secrets.token_bytes(16)
-        db.execute("INSERT OR REPLACE INTO users VALUES (?,?,?)", (self.admin, salt, password_hash(password, salt)))
-        db.execute("DELETE FROM tokens WHERE name=? AND hash IS NOT ?", (self.admin, keep))
+        if owner():
+            db.execute("UPDATE listeners SET salt=?,hash=? WHERE name=? AND enabled=1",
+                       (salt, password_hash(password, salt), self.user))
+        else:
+            db.execute("INSERT OR REPLACE INTO users VALUES (?,?,?)", (self.admin, salt, password_hash(password, salt)))
+        db.execute("DELETE FROM tokens WHERE name=? AND hash IS NOT ?", (self.user, keep))
 
     def authenticate(self, request):
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
@@ -210,7 +264,8 @@ class Store:
         with self.db() as db:
             row = db.execute("SELECT name, last_used FROM tokens WHERE hash=? AND " + VALID_SESSION,
                              (hashed,)).fetchone()
-            if not row or row[0] != self.admin:
+            if not row or (row[0] != self.admin and not db.execute(
+                    "SELECT 1 FROM listeners WHERE name=? AND enabled=1", (row[0],)).fetchone()):
                 raise unauthorized()
             stamp = datetime.now(timezone.utc)
             try:
@@ -237,9 +292,15 @@ class Store:
 
     def check_password(self, db, host, password, username=None):
         count = self.throttle(host)
-        row = db.execute("SELECT * FROM users WHERE name=?", (self.admin,)).fetchone()
+        name = username if username is not None else self.user
+        row = None
+        if name != self.admin:
+            row = db.execute("SELECT * FROM listeners WHERE name=? AND enabled=1", (name,)).fetchone()
+        # Auch für unbekannte Konten denselben Passwortvergleich ausführen.
+        if not row:
+            row = db.execute("SELECT * FROM users WHERE name=?", (self.admin,)).fetchone()
         good = hmac.compare_digest(row["hash"], password_hash(password, row["salt"]))
-        if not good or username not in (None, self.admin):
+        if not good or row["name"] != name:
             self.failed(host, count)
             if username is None:
                 raise Problem(403, "BAD_PASSWORD", "Das aktuelle Passwort stimmt nicht.")
@@ -266,7 +327,7 @@ class Store:
     def sessions(self, current):
         with self.db() as db:
             rows = db.execute("SELECT * FROM tokens WHERE name=? AND " + VALID_SESSION +
-                              " ORDER BY last_used DESC", (self.admin,)).fetchall()
+                              " ORDER BY last_used DESC", (self.user,)).fetchall()
         return {"items": [dict(id=r["id"], kind=r["kind"] or "app", device_name=r["device_name"],
                                created_at=r["created_at"], last_used=r["last_used"], current=r["hash"] == current)
                           for r in rows]}
@@ -274,9 +335,9 @@ class Store:
     def revoke(self, session_id=None, keep=None):
         with self.db() as db:
             if session_id is None:
-                db.execute("DELETE FROM tokens WHERE hash IS NOT ?", (keep,))
+                db.execute("DELETE FROM tokens WHERE name=? AND hash IS NOT ?", (self.user, keep))
                 return True
-            return db.execute("DELETE FROM tokens WHERE id=?", (session_id,)).rowcount > 0
+            return db.execute("DELETE FROM tokens WHERE name=? AND id=?", (self.user, session_id)).rowcount > 0
 
     def revoke_hash(self, hashed):
         with self.db() as db:

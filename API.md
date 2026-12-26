@@ -25,15 +25,42 @@ Fehler: HTTP-Status + `{"detail": "<deutscher Klartext>", "code": "<MASCHINEN_CO
 | Methode | Pfad | Body | Antwort |
 |---|---|---|---|
 | GET | `/healthz` | – | `{"status":"ok"}` (ohne Auth, für Docker-Healthcheck) |
-| GET | `/api/info` | – | `{"name":"ora-music","version":"1.5.0","server_speaker":{"available":bool,"reason":str\|null}}` |
+| GET | `/api/info` | – | `{"name":"ora-music","version":"2.0.0","server_speaker":{"available":bool,"reason":str\|null}}` |
 | POST | `/api/auth/login` | `{"username","password","device_name"?}` | `{"token","username"}` · falsch → 401 `BAD_CREDENTIALS` |
 | POST | `/api/auth/logout` | – | `204` (Token widerrufen) |
-| GET | `/api/auth/me` | – | `{"username"}` |
+| GET | `/api/auth/me` | – | `{"username","role"}` |
 | POST | `/api/auth/session` | `{"username","password","device_name"?}` | `{"username"}` + Cookie `ora_session` · falsch → 401 `BAD_CREDENTIALS` |
 | POST | `/api/auth/password` | `{"current_password","new_password"}` (≥ 8 Zeichen) | `204`; aktuelle Sitzung bleibt, alle anderen werden abgemeldet · falsches Passwort → 403 `BAD_PASSWORD`, zu kurz → 422 |
 | GET | `/api/auth/sessions` | – | `{"items":[{"id","kind":"app"\|"web","device_name","created_at","last_used","current":bool}]}` |
 | DELETE | `/api/auth/sessions` | – | `204` (alle anderen Sitzungen abmelden) |
 | DELETE | `/api/auth/sessions/{id}` | – | `204` · unbekannt → 404 (eigene Sitzung: Cookie wird gelöscht) |
+
+### Konten und persönliche Wiedergabe ab 2.0.0
+
+`GET /api/auth/me` liefert die Rolle `admin` oder `listener`. Ohne Rolleneintrag handelt es sich bei älteren Servern um das bisherige Einzelkonto. Die Berechtigung ergibt sich serverseitig aus der Sitzung. Die Weboberfläche sendet optional den URL-kodierten Kontonamen in `X-Ora-User`. Passt er nach einem Kontowechsel nicht zum Cookie, folgt 401. Favoriten, Playlists und Sitzungen sind kontogebunden. Track-Objekte enthalten zusätzlich `genre` und `added_at`.
+
+| Methode | Pfad | Eingabe und Ergebnis |
+|---|---|---|
+| GET | `/api/home` | `{recent:Track[],newest:Track[],favorites:Track[],albums:Album[]}`, je bis zu 12 |
+| POST | `/api/history` | `{track_id}` bei einem Wiedergabestart, Ergebnis `{ok:true}` |
+| GET | `/api/stats?period=YYYY-MM` | Auch `YYYY`. `{period,plays,tracks,minutes,top:Track[]}` in UTC, Minuten aus den Titellängen |
+| GET | `/api/mix` | `mode` aus `random`, `frequent`, `recent` oder `unplayed`, optional `year` und `genre`. Bis zu 100 Titel in `items` |
+| GET / POST | `/api/mixes` | Eigene Regeln in `items`. Anlegen mit `{name,mode,year?,genre?}` liefert 201 und `{id}` |
+| DELETE | `/api/mixes/{id}` | Eigene Regel entfernen |
+| GET / PUT | `/api/handoff` | PUT nimmt `{track_ids,index,position_ms,device}` an. 1 bis 10.000 bekannte IDs, Index ab 0. GET liefert `{state:null}` oder dieses Objekt mit `updated_at` unter `state` |
+
+### Nur für die Verwaltung
+
+Hörerkonten erhalten 403 für diese Endpunkte sowie Server-Downloads, Scan-Auslösung, Server-Player, Einstellungen und Subsonic-Verwaltung. Bibliothek lesen, streamen, App-Update und eigene Kontofunktionen bleiben möglich.
+
+| Methode | Pfad | Eingabe und Ergebnis |
+|---|---|---|
+| GET / POST | `/api/admin/users` | Hörerkonten mit `username,enabled` in `items`. Anlegen mit `{username,password}` |
+| PATCH | `/api/admin/users/{name}` | `{enabled?,password?}`. Sperre oder Passwortwechsel widerruft bestehende Tokens |
+| GET / POST | `/api/admin/backups` | Liste in `items` mit `id,bytes`. POST erstellt eine manuelle Kopie und liefert ihre ID |
+| POST | `/api/admin/backups/{id}/restore` | `{"confirm":true}` erforderlich. Ergebnis enthält die ID der vorab erzeugten Sicherung |
+| GET | `/api/admin/diagnostics` | `database,storage,errors,missing_covers,missing,duplicates` mit relativen Pfaden |
+| PUT / DELETE | `/api/admin/tracks/{id}` | `{title,artist,album,genre?,year?,cover?}` mit optionalem Base64-Bild ohne URL-Präfix. DELETE stellt die Dateimetadaten wieder her. Ergebnis ist der Track |
 
 ### Web-Oberfläche
 | Pfad | Inhalt |
@@ -174,7 +201,7 @@ Umgebung: `ORA_DOWNLOAD_UMASK` (Default `022`), `ORA_MUSIC_CHOWN` (Default `fals
 ## Android-App (Updates über den Server)
 | Methode | Pfad | Antwort |
 |---|---|---|
-| GET | `/api/app/latest` | `{"version_code":8,"version_name":"1.5.0","size":18631742,"sha256":"…"}` |
+| GET | `/api/app/latest` | `{"version_code":9,"version_name":"2.0.0","size":18746430,"sha256":"…"}` |
 | GET | `/api/app/apk` | APK (`application/vnd.android.package-archive`, Dateiname `ORA-Music-<version>.apk`, `Cache-Control: no-store`) |
 
 Beide nur mit Anmeldung (Bearer-Token oder Cookie der Web-Oberfläche), sonst 401. Die App vergleicht `version_code` mit ihrer eigenen Version und prüft nach dem Laden Größe und `sha256`. Ab 1.5.0 akzeptiert sie Updates bis 512 MiB und prüft vor der Installation Paketname, Versionscode und verfügbare Signaturzertifikate.

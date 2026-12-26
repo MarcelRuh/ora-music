@@ -66,6 +66,8 @@ class TrackMarks(
     val downloaded: State<Set<String>>,
     val current: State<String?>,
     val playState: State<PlayState>,
+    /** Die Warteschlange lässt sich nur auf diesem Gerät ergänzen. */
+    val queueable: State<Boolean>,
 )
 
 val LocalTrackMarks = staticCompositionLocalOf<TrackMarks> { error("TrackMarks fehlen") }
@@ -79,7 +81,8 @@ fun rememberTrackMarks(vm: MainViewModel): TrackMarks {
     val server = vm.server.collectAsState()
     return remember(vm) {
         fun now() = if (target.value == Target.SERVER) server.value else local.value
-        TrackMarks(favorites, downloaded, derivedStateOf { now().trackId }, derivedStateOf { now().playState() })
+        TrackMarks(favorites, downloaded, derivedStateOf { now().trackId }, derivedStateOf { now().playState() },
+            derivedStateOf { target.value == Target.DEVICE })
     }
 }
 

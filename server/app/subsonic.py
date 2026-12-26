@@ -35,7 +35,7 @@ COVER_SIZES = (128, 256, 512, 1024)
 BODY_LIMIT = 1024 * 1024
 EXTENSIONS = [{"name": "formPost", "versions": [1]}, {"name": "transcodeOffset", "versions": [1]}]
 
-SONGS = (TRACKS.replace("SELECT t.*", "SELECT t.*, (SELECT added_at FROM favorites f2 WHERE f2.track_id=t.id) "
+SONGS = (TRACKS.replace("SELECT t.*", "SELECT t.*, (SELECT added_at FROM favorites f2 WHERE f2.owner=ora_owner() AND f2.track_id=t.id) "
                         "AS starred_at, pl.count AS play_count, pl.last_played AS played_at, "
                         "l.album_lufs AS album_lufs, l.album_peak AS album_peak", 1)
          .replace("LEFT JOIN loudness", "LEFT JOIN plays pl ON pl.track_id=t.id LEFT JOIN loudness", 1))
@@ -587,7 +587,7 @@ class Subsonic:
         artists += [dict(id=aid, name=s["name"] or "", albumCount=0, starred=s["added_at"])
                     for aid, s in stars.items() if aid not in known and self.artist_name(aid)]
         albums = self.albums("", (), " HAVING starred_at IS NOT NULL ORDER BY starred_at DESC, id")
-        songs = self.songs(" JOIN favorites fav ON fav.track_id=t.id", (), " ORDER BY fav.added_at DESC, t.id")
+        songs = self.songs(" JOIN favorites fav ON fav.owner=ora_owner() AND fav.track_id=t.id", (), " ORDER BY fav.added_at DESC, t.id")
         return artists, albums, songs
 
     def do_getStarred(self, params, request):
@@ -689,6 +689,7 @@ class Subsonic:
                     played = iso_ms(int(times[i])) if i < len(times) else now()
                 except (ValueError, OverflowError, OSError):
                     played = now()
+                db.execute("INSERT INTO history SELECT '',id,?,duration_ms FROM tracks WHERE id=?", (played, tid))
                 db.execute("INSERT INTO plays VALUES (?,1,?) ON CONFLICT(track_id) DO UPDATE SET "
                            "count=count+1, last_played=excluded.last_played", (tid, played))
         return {}

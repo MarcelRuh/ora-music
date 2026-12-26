@@ -8,6 +8,13 @@
 
 [Compose-Datei](compose.yaml) · [Anleitung](docs/ANLEITUNG.md) · [ZimaOS-Import](docs/ANLEITUNG.md#4-zimaos) · [API](API.md)
 
+### Neu in 2.0.0
+
+- **Weiterhören** übernimmt deine Warteschlange und Position zwischen Browser und Android. Öffne auf dem Zielgerät die Startseite und tippe im Web auf „Weiterhören“ oder in der App auf „Hier fortsetzen“.
+- **Deine Musik** zeigt zuletzt gehörte und neu hinzugefügte Titel, Lieblingsalben, Mixe und deinen Rückblick.
+- **Bibliothek & Konten** in der Webverwaltung enthält Hörerkonten, Sicherungen und die Selbstdiagnose. Du kannst Metadaten und Cover direkt über das Titelmenü korrigieren.
+- **Im Player** wechselst du per Wischgeste den Titel. Die Farben passen sich dem Cover an. Android und Webplayer bieten einen Sleep-Timer und optionales Überblenden. Android spielt Titel standardmäßig nahtlos ab. Der Browser kann den nächsten Titel vorladen.
+
 ## 1. Installation
 
 ### Schnellstart mit Docker Compose
@@ -46,15 +53,15 @@ sudo docker compose -f compose.local.yaml ps
 
 Für eine Soundkarte ergänze vor `up` die Option `-f compose.audio.yaml`. Wenn du bereits lokal mit einer älteren `.env` arbeitest, ergänze dort `COMPOSE_FILE=compose.local.yaml` oder gib weiterhin `-f compose.local.yaml` an. Weitere Hinweise zu Build, Audio und Reverse-Proxy findest du in der [Anleitung](docs/ANLEITUNG.md).
 
-**Beim Update auf 1.5.0** den Datenordner sichern, die bisherigen Pfade und Einstellungen beibehalten und zuerst den Server aktualisieren. Abgelaufene Browser-Sitzungen erfordern eine neue Anmeldung. App-Sitzungen bleiben bestehen. Die neue Compose-Vorlage begrenzt die Containerprotokolle auf drei Dateien mit je 10 MB. Die Vorlage muss bei bestehenden Installationen nicht erneut importiert werden.
+**Beim Update auf 2.0.0** den Container anhalten und den gesamten Datenordner separat sichern. Anschließend den Server mit denselben Pfaden und Einstellungen aktualisieren, Browser-Tabs neu laden und das App-Update installieren. Bisherige Favoriten und Listen bleiben beim Admin. Die Datenbank wird erweitert. Für einen Rückwechsel zu 1.5.0 brauchst du die Kopie von vor dem Update.
 
 ## 2. Anmeldung in der Android-App
 
 1. In der Webverwaltung unter **Android-App → APK herunterladen** die signierte App vom Server laden und auf dem Handy installieren (Paket `app.oramusic`). Wer noch die alte Debug-App (`app.oramusic.debug`, bis 1.1.0) hat, wechselt einmalig – Anleitung, Abschnitt 6. Spätere Versionen kommen als Update über den Server.
 2. App öffnen und die **Server-Adresse** eintragen. Im vertrauenswürdigen Heimnetz direkt über `http://<LAN-IP>:8780`, bei öffentlichen Adressen und Proxys ab 1.4.0 ausschließlich über `https://<deine-domain>`. Ab Android 17 bei einem lokalen Server den Zugriff auf das Heimnetz erlauben.
-3. **Benutzername** und **Passwort** aus der Compose-Datei bzw. `.env` eingeben (`ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD`). Das Token wird verschlüsselt im Android-Keystore gespeichert.
+3. Mit dem eigenen Hörerkonto anmelden. Für die erste Anmeldung als Admin die Zugangsdaten aus der Compose-Datei oder der `.env` verwenden. Weitere Konten legst du in der Webverwaltung unter **Bibliothek & Konten** an. Das Token wird verschlüsselt im Android-Keystore gespeichert.
 4. Android Auto nutzt dieselbe Anmeldung. Ohne Anmeldung zeigt das Auto nur den Hinweis „Bitte zuerst ORA Music auf dem Handy anmelden“.
-5. **Offline:** Favoriten, Playlists, Alben und Ordner lassen sich mit „Herunterladen“ aufs Handy laden. Sie spielen dann ohne Netz und ohne mobile Daten – in der App, auf dem Sperrbildschirm und in Android Auto. Standardmäßig wird nur im WLAN geladen. Solange die Serverbibliothek leer oder nicht lesbar ist oder gerade neu eingelesen wird, behält die App beim automatischen Abgleich die bisherigen Downloads. Fehlen einzelne Titel im Katalog, findest du die lokalen Kopien unter „Ohne Liste“. Dort kannst du sie erneut prüfen und von Hand entfernen.
+5. **Offline:** Favoriten, Playlists, Alben und Ordner lassen sich mit „Herunterladen“ aufs Handy laden. Sie spielen dann ohne Netz und ohne mobile Daten – in der App, auf dem Sperrbildschirm und in Android Auto. Standardmäßig wird nur im WLAN geladen. Nach einem Verbindungsabbruch versucht die App den Download bei erlaubtem Netz automatisch erneut. Solange die Serverbibliothek leer oder nicht lesbar ist oder gerade neu eingelesen wird, behält die App beim automatischen Abgleich die bisherigen Downloads. Fehlen einzelne Titel im Katalog, findest du die lokalen Kopien unter „Ohne Liste“. Dort kannst du sie erneut prüfen und von Hand entfernen.
 6. **Updates:** Hat der Server eine neuere App, erscheint in der App „Update verfügbar“; ein Tipp lädt und installiert sie. Von Hand: ⋮ → „Nach Updates suchen“.
 7. **Wiedergabe-Einstellungen** (⋮ → „Wiedergabe“): *Lautstärke angleichen* (Standard an, alle Titel etwa gleich laut) und *Datensparmodus* – *Mobil* (Standard: über mobile Daten als MP3 mit 96/128/192 kbit/s, im WLAN Originalqualität), *Immer* oder *Aus*. Heruntergeladene Titel spielen immer in voller Qualität.
 
@@ -62,14 +69,15 @@ Für eine Soundkarte ergänze vor `up` die Option `-f compose.audio.yaml`. Wenn 
 
 1. Einen Ordner mit MP3-Dateien (z. B. `Remix1/`) in den Musikordner legen – neue, geänderte und gelöschte Songs werden nach wenigen Sekunden automatisch erkannt (Live-Erkennung), die offene Ansicht lädt sich selbst nach. `ORA_SCAN_INTERVAL` ist nur noch der Rückfall, z. B. für Netzwerk-Freigaben.
 2. Im Tab *Ordner* den Ordner öffnen, einen Titel antippen und als Ziel **„Dieses Gerät“** wählen: Die Wiedergabe läuft auf dem Handy, Vorspulen geht per Seek-Leiste.
-3. Als Ziel **„Server-Lautsprecher“** wählen: Der Server spielt, auch wenn die App geschlossen ist. Ohne freigegebene Soundkarte erscheint „nicht verfügbar“.
+3. Als Admin das Ziel **„Server-Lautsprecher“** wählen: Der Server spielt, auch wenn die App geschlossen ist. Ohne freigegebene Soundkarte erscheint „nicht verfügbar“.
 4. Server-Schnelltest ohne Handy: `ORA_ADMIN_PASSWORD=… BASE_URL=http://127.0.0.1:8780 sh scripts/server-smoketest.sh`. Optional prüft `ORA_EXPECT_APK_SHA256` zusätzlich den Zugriffsschutz, die Größe und den SHA-256-Wert der ausgelieferten APK.
 
 ## 4. Web-Oberfläche (Web-Player und Verwaltung)
 
-Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und mit `ORA_ADMIN_USER` / `ORA_ADMIN_PASSWORD` anmelden.
+Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und mit deinem Konto anmelden. Die folgenden Verwaltungsfunktionen stehen dem Admin zur Verfügung.
 
-- **Ordner (Startseite):** Die Musik so, wie sie auf der Platte liegt – Pfadleiste, Unterordner als Kacheln, Titel darunter. „Ordner abspielen“ spielt alle Titel des Ordners der Reihe nach; Titel ohne Tags erscheinen mit ihrem Dateinamen.
+- **Start** zeigt deine zuletzt gehörten und neu hinzugefügten Titel. Auf dem Handy findest du die Seite unter **Mehr → Start**.
+- **Ordner** zeigt die Musik so, wie sie auf der Platte liegt – Pfadleiste, Unterordner als Kacheln, Titel darunter. „Ordner abspielen“ spielt alle Titel des Ordners der Reihe nach; Titel ohne Tags erscheinen mit ihrem Dateinamen.
 - Im **Web-Player** kannst du ganze Ordner, Alben oder die gesamte Bibliothek abspielen und mischen. Die Taste `/` öffnet die Suche, die Leertaste pausiert und startet. Die Warteschlange lässt sich über „…“ umsortieren. Der Browser merkt sich die Position. In der Verwaltung kannst du die Streamingqualität für diesen Browser auf 96, 128 oder 192 kbit/s begrenzen. Unten rechts wechselst du zwischen Browser und Server-Lautsprechern. Ein pausierter Titel bleibt beim Wechsel pausiert. „Stoppen“ am Server behält die Warteschlange. Entfernst du den letzten Titel, wird die Liste geleert.
 - Unter **Alben** zwischen Raster und Liste wechseln oder die Auswahl nach Titel und Interpret filtern. Der Browser merkt sich die Ansicht.
 - Das Cover unten im Player öffnet **Jetzt läuft** mit dem Bild in Großansicht. Über den Titel kommst du direkt zur Warteschlange.
@@ -77,7 +85,7 @@ Im Browser `http://<LAN-IP>:8780/` (bzw. `https://<deine-domain>/`) öffnen und 
 - **Downloads:** YouTube-Videos und ganze Playlists als Audio direkt in einen Ordner laden (z. B. `Remix1/YouTube`), Playlists auf Wunsch in einem eigenen Unterordner. Formate: *Original* (beste Qualität, Opus/M4A ohne Umwandlung), *M4A* oder *MP3*. Der Server übernimmt verfügbare Metadaten und Bilder, auch aus Opus-Dateien. Nach dem Download liest er die Bibliothek automatisch neu ein. Jeder Titel kann sein eigenes Cover haben. Dafür muss der Musikordner beschreibbar sein (Anleitung, Abschnitt 9). **Lade nur Inhalte herunter, die du herunterladen darfst** (eigene Uploads, gemeinfreie oder passend lizenzierte Musik).
 - **Verwaltung** (`/admin`): Server- und Bibliotheksstatus, Bibliothek neu einlesen, Server-Lautsprecher, **Lautstärke-Ausgleich** (Stand der Messung, Schalter für Server-Lautsprecher und diesen Browser), **iPhone & Subsonic** (Zugang ein/aus, Adresse und eigenes Passwort), Passwort ändern, angemeldete Geräte (Handy, Browser) einzeln oder alle anderen abmelden, **Android-App** (Version auf dem Server und „APK herunterladen“ für die Erstinstallation).
 
-Passwort vergessen? Einen neuen Wert in `ORA_ADMIN_PASSWORD` eintragen. Führe den Startbefehl aus Abschnitt 1 erneut aus oder speichere die geänderten Einstellungen im Dashboard. Die Passwortänderung meldet alle Geräte ab.
+Das Passwort eines Hörerkontos kann der Admin unter **Bibliothek & Konten** zurücksetzen. Für ein vergessenes Admin-Passwort einen neuen Wert in `ORA_ADMIN_PASSWORD` eintragen. Führe den Startbefehl aus Abschnitt 1 erneut aus oder speichere die geänderten Einstellungen im Dashboard. Das meldet alle Geräte des Admin-Kontos ab.
 
 ## 5. iPhone und CarPlay (Subsonic)
 
@@ -110,7 +118,7 @@ python -m playwright install --only-shell chromium
 python -m pytest -q
 ```
 
-Ohne das Python-Paket Playwright überspringt pytest die Browser-Tests. Der GitHub-Workflow führt vor jedem Docker-Build die Server- und Chromium-Tests aus. Bei einem Fehler bleibt das zuletzt veröffentlichte Image erhalten.
+Ohne das Python-Paket Playwright überspringt pytest die Browser-Tests. Vor dem Veröffentlichen des Docker-Images laufen auf GitHub die Server- und Chromium-Tests sowie Android-Unit-Tests, Lint und Gerätetests auf einem Android-15-Emulator. Bei einem Fehler bleibt das zuletzt veröffentlichte Image erhalten.
 
 ## Sicherheit
 

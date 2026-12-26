@@ -137,6 +137,48 @@ class ApiClient(
 
     suspend fun logout() { postEmpty("/api/auth/logout") }
 
+    /**
+     * Konto und Rolle; null = älterer Server ohne Rollen.
+     * [base] und [token] nur direkt nach der Anmeldung, bevor die Sitzung gespeichert ist.
+     */
+    suspend fun me(base: String? = null, token: String? = null): Me? = orNullIfOld {
+        val req = request("/api/auth/me", base, auth = token == null)
+        token?.let { req.header("Authorization", "Bearer $it") }
+        decode<Me>(execute(req.get().build()))
+    }
+
+    // ---------- Persönliches (ab Server 2.0; null bzw. false = Server kennt es nicht) ----------
+    suspend fun home(): HomeFeed? = orNullIfOld { get<HomeFeed>("/api/home") }
+
+    /** [period] = JJJJ oder JJJJ-MM. */
+    suspend fun stats(period: String): ListenStats? = orNullIfOld { get<ListenStats>("/api/stats?period=" + seg(period)) }
+
+    suspend fun mix(mode: MixMode, year: Int? = null, genre: String? = null): List<Track>? = orNullIfOld {
+        val filter = year?.let { "&year=$it" }.orEmpty() +
+            genre?.trim()?.takeIf { it.isNotEmpty() }?.let { "&genre=" + seg(it) }.orEmpty()
+        get<Items<Track>>("/api/mix?mode=${mode.key}$filter").items
+    }
+
+    /** Einen auf diesem Gerät gehörten Titel melden. */
+    suspend fun addHistory(trackId: String): Boolean = orNullIfOld {
+        val rb = json.encodeToString(HistoryRequest(trackId)).toRequestBody(jsonType)
+        execute(request("/api/history", null, true).post(rb).build())
+    } != null
+
+    suspend fun handoff(): HandoffState? = orNullIfOld { get<HandoffResponse>("/api/handoff") }?.state
+
+    suspend fun saveHandoff(state: HandoffState): Boolean = orNullIfOld {
+        val rb = json.encodeToString(state.copy(updatedAt = null)).toRequestBody(jsonType)
+        execute(request("/api/handoff", null, true).put(rb).build())
+    } != null
+
+    /** Ältere Server kennen den Aufruf nicht (404/405). Das ist weder ein Fehler noch „offline“, ein fehlender Titel schon. */
+    private suspend fun <T : Any> orNullIfOld(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: ApiException) {
+        if ((e.status == 404 || e.status == 405) && !e.isGone) null else throw e
+    }
+
     // ---------- Bibliothek ----------
     suspend fun albums(): List<Album> = get<Items<Album>>("/api/albums").items
     suspend fun album(id: String): AlbumDetail = get("/api/albums/${seg(id)}")

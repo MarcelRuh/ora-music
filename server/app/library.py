@@ -15,7 +15,7 @@ from .loudness import gain_db, replaygain
 
 MIME = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4",
         "ogg": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav"}
-ARTWORK_VERSION = 1
+ARTWORK_VERSION = 2
 # Nur ein eindeutiges Albumcover übernehmen. Bei Sammlungen haben Titel oft eigene Bilder.
 # Zwei getrennte Indexabfragen statt einer Aggregation über alle Titel je Zeile.
 COVER_SCOPE = "FROM tracks c WHERE c.album_id=t.album_id AND c.artwork IS NOT NULL"
@@ -23,7 +23,7 @@ FIRST_COVER = f"(SELECT MIN(c.artwork) {COVER_SCOPE})"
 LAST_COVER = f"(SELECT MAX(c.artwork) {COVER_SCOPE})"
 TRACK_COVER = f"COALESCE(t.artwork, CASE {FIRST_COVER} WHEN {LAST_COVER} THEN {LAST_COVER} END)"
 TRACKS = f"""SELECT t.*, {TRACK_COVER} AS cover_art,
-             EXISTS(SELECT 1 FROM favorites f WHERE f.track_id=t.id) AS favorite,
+             EXISTS(SELECT 1 FROM favorites f WHERE f.owner=ora_owner() AND f.track_id=t.id) AS favorite,
              l.lufs AS loudness_lufs, l.peak AS loudness_peak
              FROM tracks t
              LEFT JOIN loudness l ON l.id=t.id AND l.stamp=t.stamp"""
@@ -67,11 +67,20 @@ def read_tags(file, relative, candidates):
     image, retry = read_image(raw, candidates)
     gain = replaygain(raw)
     return dict(title=first("title", "TIT2") or title, artist=artist, album=album,
-                album_artist=album_artist, album_id=album_id,
+                album_artist=album_artist, album_id=album_id, genre=first("genre", "TCON"),
                 track_no=number(first("tracknumber", "TRCK")) or (number(numeric[1]) if numeric else None),
                 disc_no=number(first("discnumber", "TPOS")) or 1,
                 year=number(first("date", "TDRC")[:4]), duration_ms=round(getattr(meta.info, "length", 0) * 1000),
                 format=relative.suffix[1:].lower()), image, gain, retry
+
+
+def apply_edits(fields, edits):
+    original = fields["artist"]
+    fields.update(edits)
+    if fields["artist"] != original and fields["album_artist"] == original:
+        fields["album_artist"] = edits["artist"]
+    fields["album_id"] = "a_" + digest(json.dumps([fields["album_artist"], fields["album"]], ensure_ascii=False))
+    return fields
 
 
 class Library:
@@ -90,7 +99,10 @@ class Library:
             if not root.is_dir() or not os.access(root, os.R_OK | os.X_OK):
                 raise Problem(503, "MUSIC_DIR_UNREADABLE", "Prüfe Pfad und Leserechte des Musikordners.")
             with self.store.db() as db:
-                old = {tid: (stamp, art) for tid, stamp, art in db.execute("SELECT id, stamp, artwork FROM tracks")}
+                edits = {k: json.loads(v) for k, v in db.execute("SELECT * FROM edits")}
+                old = {tid: (stamp, art, added) for tid, stamp, art, added in
+                       db.execute("SELECT id,stamp,artwork,added_at FROM tracks")}
+            errors = []
             # Unveränderte Downloads beim ersten Start nach dem Update ebenfalls prüfen.
             upgrade = self.upgrading_artwork()
             seen, changes, gains = set(), [], []
@@ -112,15 +124,16 @@ class Library:
                         candidates, side_stamp = sidecar_for(path.stem)
                         stamp = f"{info.st_mtime_ns}/{info.st_size}{side_stamp}"
                         seen.add(tid)
-                        previous, artwork = old.get(tid, (None, None))
+                        previous, artwork, added_at = old.get(tid, (None, None, None))
                         # Bei Opus kann bisher auch das gemeinsame Ordnerbild statt des
                         # eingebetteten Bildes gespeichert sein.
-                        recheck = upgrade and (not artwork or path.suffix.lower() in (".opus", ".ogg"))
+                        recheck = upgrade and (not added_at or not artwork or path.suffix.lower() in (".opus", ".ogg"))
                         if previous == stamp and not recheck and (not artwork or artwork in cached_names):
                             continue
                         try:
                             fields, image, gain, retry = read_tags(path, rel, candidates)
                         except (mutagen.MutagenError, ValueError):
+                            errors.append((str(rel),))
                             seen.discard(tid)
                             continue
                         cover = None
@@ -136,15 +149,18 @@ class Library:
                                 tmp.write_bytes(image)
                                 tmp.replace(cached)
                                 cached_names.add(cover)
-                        if retry and previous == stamp and cover == artwork:
+                        if retry and previous == stamp and cover == artwork and not recheck:
                             continue
-                        changes.append(dict(id=tid, path=str(rel), stamp=stamp, artwork=cover, **fields))
+                        changes.append(apply_edits(dict(id=tid, path=str(rel), stamp=stamp, artwork=cover,
+                                                        added_at=added_at or now(), **fields), edits.get(tid, {})))
                         if gain:
                             gains.append(dict(id=tid, stamp=stamp, **gain))
             except OSError:
                 raise Problem(503, "MUSIC_DIR_UNREADABLE", "Prüfe den Musikordner und starte den Scan erneut.") from None
             removed = old.keys() - seen
             with self.store.db() as db:
+                db.execute("DELETE FROM scan_errors")
+                db.executemany("INSERT INTO scan_errors VALUES (?)", errors)
                 db.executemany("DELETE FROM tracks WHERE id=?", ((k,) for k in removed))
                 db.executemany("DELETE FROM loudness WHERE id=?", ((k,) for k in removed))
                 if changes:

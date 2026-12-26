@@ -5,17 +5,21 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
 
 from .appupdate import AppRelease
 from .artwork import IMAGE_MIME
-from .core import COOKIE, WEB_SESSION_DAYS, Problem, Store, missing, search_key
+from .profiles import install_profiles
+from .maintenance import install_maintenance, BackupStore
+from .core import principal, owner, COOKIE, WEB_SESSION_DAYS, Problem, Store, missing, search_key
 from .downloads import Downloads
 from .library import ARTISTS, ORDER, TRACKS, TRACK_SORT, Library
 from .loudness import Loudness
@@ -24,7 +28,7 @@ from .playlists import TRACK_ID, Playlists
 from .streaming import needs_transcode, source_info, stream_response, transcode_response
 from .subsonic import install as install_subsonic
 
-VERSION = "1.5.0"
+VERSION = "2.0.0"
 from .watcher import Watcher
 
 
@@ -178,6 +182,7 @@ def create_app():
         state.loudness = loudness = Loudness(store, lib)
         wake, done = threading.Event(), threading.Event()
         state.wake = wake
+        state.backups = backups = BackupStore(store)
 
         def scan():
             try:
@@ -217,9 +222,11 @@ def create_app():
         state.downloads = downloads = Downloads(store, scan)
         worker = threading.Thread(target=schedule, daemon=True)
         worker.start()
+        backups.start()
         try:
             yield
         finally:
+            backups.stop()
             done.set()
             wake.set()
             loudness.close()
@@ -247,8 +254,24 @@ def create_app():
         return JSONResponse({"detail": "Pfad oder Methode ungültig.", "code": "HTTP_ERROR"},
                             exc.status_code, headers=exc.headers)
 
-    def auth(request: Request):
-        return request.app.state.store.authenticate(request)
+    async def auth(request: Request):
+        store = request.app.state.store
+        name = await run_in_threadpool(store.authenticate, request)
+        # Bei einem Kontowechsel in einem anderen Tab kann das Cookie schon gewechselt haben.
+        expected = request.headers.get("x-ora-user")
+        if expected is not None and unquote(expected) != name:
+            raise Problem(401, "ACCOUNT_CHANGED", "Das aktive Konto wurde gewechselt.")
+        account = "" if name == store.admin else name
+        route = request.scope["route"].path
+        if account and (route == "/api/library/rescan" or route.split("/")[2] not in {
+                "auth", "tracks", "albums", "artists", "search", "folders", "app", "playlists", "favorites",
+                "library", "mix", "mixes", "stats", "handoff", "home", "history"}):
+            raise Problem(403, "ADMIN_ONLY", "Diese Funktion ist der Verwaltung vorbehalten.")
+        marker = principal.set((name, account))
+        try:
+            yield
+        finally:
+            principal.reset(marker)
 
     api = APIRouter(prefix="/api", dependencies=[Depends(auth)])
     state = app.state
@@ -292,7 +315,7 @@ def create_app():
 
     @api.get("/auth/me")
     def me():
-        return {"username": state.store.admin}
+        return {"username": state.store.user, "role": "listener" if owner() else "admin"}
 
     def end_session(request, response):
         if request.state.token_hash and request.cookies.get(COOKIE) and \
@@ -386,7 +409,7 @@ def create_app():
     @app.get("/api/covers/{aid}")
     def cover(aid: str, request: Request, sig: str = ""):
         if not hmac.compare_digest(state.store.sig(aid).encode(), sig.encode()):
-            auth(request)
+            state.store.authenticate(request)
         if not (path := state.library.cover_path(aid)):
             raise missing()
         return FileResponse(path, media_type=IMAGE_MIME[path.suffix],
@@ -554,6 +577,8 @@ def create_app():
                             filename=f"ORA-Music-{release['version_name']}.apk",
                             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
+    install_profiles(api, state)
+    install_maintenance(api, state)
     app.include_router(api)
     return app
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .core import Problem, missing, now
+from .profiles import record
 
 
 def unavailable(detail):
@@ -157,6 +158,9 @@ class Player:
         self.index, self.track = index, track
         self.state = "paused" if paused else "playing"
         self.position, self.duration = position, track["duration_ms"]
+        self.unplayed = paused
+        if not paused:
+            record(self.store, tid)
         self.save()
 
     def save(self):
@@ -317,6 +321,9 @@ class Player:
                     pause = action == "pause" or (action == "toggle" and self.state == "playing")
                     self.mpv.command("set_property", "pause", pause)
                     self.state = "paused" if pause else "playing"
+                    if not pause and self.unplayed:
+                        self.unplayed = False
+                        record(self.store, self.track["id"])
             except (OSError, ValueError):
                 self.mpv.shutdown()
                 self.reset()

@@ -14,7 +14,7 @@ ORA Music ist ein Linux-Container für Server und NAS mit Docker und Docker Comp
 
 Die einzelnen Schritte mit Beispielpfaden stehen in [Abschnitt 2](#2-docker-compose). Unter ZimaOS kannst du dieselbe Datei auch im Dashboard importieren ([Abschnitt 4](#4-zimaos)).
 
-GitHub Actions baut das Image bei jeder Änderung an `server/` und zusätzlich jeden Montag neu (Tags `latest`, `1.5.0`, Commit-SHA, bei Git-Tags `v*` auch die Version).
+GitHub Actions baut das Image bei jeder Änderung an `server/` und zusätzlich jeden Montag neu (Tags `latest`, `2.0.0`, Commit-SHA, bei Git-Tags `v*` auch die Version).
 
 Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und läuft dann ohne Root-Rechte weiter. Mit `user:` in Compose startet er direkt als dieser Benutzer.
 
@@ -23,7 +23,7 @@ Der Container startet kurz als root, gibt `/data` dem Benutzer 1000:1000 und lä
 Der lokale Build verwendet `server/Dockerfile` (Basis `python:3.12.12-slim-bookworm`, mit Healthcheck auf `/healthz`). Konfiguration und Start stehen in Abschnitt 2 unter „Lokal bauen“.
 
 ```sh
-sudo docker build -t ora-music-server:1.5.0 ./server     # oder: sudo docker compose -f compose.local.yaml build
+sudo docker build -t ora-music-server:2.0.0 ./server     # oder: sudo docker compose -f compose.local.yaml build
 ```
 
 Für eine neue lokale Version das Image mit einem neuen Tag bauen und `ORA_IMAGE_TAG` in `.env` anpassen. Ein Rollback geht durch Zurücksetzen des Tags.
@@ -32,12 +32,12 @@ Für eine neue lokale Version das Image mit einem neuen Tag bauen und `ORA_IMAGE
 
 ```sh
 # auf dem Build-Rechner (gleiche CPU-Architektur wie das Ziel, z. B. amd64)
-sudo docker save ora-music-server:1.5.0 | gzip > ora-music-server-1.5.0.tar.gz
+sudo docker save ora-music-server:2.0.0 | gzip > ora-music-server-2.0.0.tar.gz
 # auf dem Ziel
-sudo docker load -i ora-music-server-1.5.0.tar.gz
+sudo docker load -i ora-music-server-2.0.0.tar.gz
 ```
 
-In der dortigen Compose-Datei dann `image: ora-music-server:1.5.0` eintragen. Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
+In der dortigen Compose-Datei dann `image: ora-music-server:2.0.0` eintragen. Für ARM-Geräte auf dem Ziel selbst bauen oder `docker buildx build --platform linux/arm64 …` verwenden.
 
 **App im Image:** Das fertige Image von GitHub enthält die aktuelle Android-App (für Updates in der App und den Download in der Verwaltung). Die APK liegt nicht auf `main`, sondern auf dem Zweig `app-release`; die CI holt sie beim Bauen und prüft die Prüfsumme gegen `server/apk/release.json`. Ein **lokal** gebautes Image enthält sie nur, wenn man sie vorher holt:
 
@@ -103,7 +103,7 @@ Für Updates im selben Ordner `sudo docker compose pull` und dann `sudo docker c
 
 Der Host-Pfad für `/data` muss auf den bisherigen Datenordner zeigen. Dort liegen Konto, Favoriten, Playlists und Einstellungen. Mit einem leeren Ordner beginnt ORA von vorn. Vor einem Wechsel den alten Container stoppen und den Datenordner sichern. Zwei Container dürfen nie gleichzeitig denselben Datenordner verwenden.
 
-Auch die bisherigen Werte für `ORA_ADMIN_USER`, `ORA_ADMIN_PASSWORD`, `ORA_TRUSTED_PROXIES`, `ORA_MUSIC_CHOWN`, `user`, eigene Zusatzvariablen (z. B. `ORA_SUBSONIC=off`) und Audio-Freigaben übernehmen. Ein neues Passwort meldet alle Geräte ab. Bleibt das Feld beim bestehenden Konto leer, gilt das bisherige Passwort weiter.
+Auch die bisherigen Werte für `ORA_ADMIN_USER`, `ORA_ADMIN_PASSWORD`, `ORA_TRUSTED_PROXIES`, `ORA_MUSIC_CHOWN`, `user`, eigene Zusatzvariablen (z. B. `ORA_SUBSONIC=off`) und Audio-Freigaben übernehmen. Ein neues Admin-Passwort meldet alle Geräte des Admin-Kontos ab. Bleibt das Feld beim bestehenden Konto leer, gilt das bisherige Passwort weiter.
 
 **Lokal bauen**
 
@@ -211,11 +211,11 @@ ORA_TRUSTED_PROXIES=192.168.1.10
 
 ## 6. Android-App und Android Auto
 
-**Update von 1.4.2 auf 1.5.0**
-Den Datenordner vor dem Update sichern. Den Server mit demselben Datenordner und denselben Einstellungen aktualisieren, den Webplayer neu laden und das angebotene Update in der Android-App installieren. Die App kann installiert bleiben. Browser-Sitzungen, die bereits 90 Tage alt sind, erfordern eine neue Anmeldung. App-Sitzungen haben diese Frist nicht.
+**Update von 1.5.0 auf 2.0.0**
+Den Container für die Sicherung anhalten und den vollständigen Datenordner an einen anderen Ort kopieren. Die automatische Sicherung in ORA ersetzt diese Kopie nicht. 2.0.0 erweitert das Datenbankschema. Ein Rückwechsel auf 1.5.0 erfordert den alten Datenstand. Bisherige Favoriten und Listen gehören nach dem Update zum Admin-Konto. Beim ersten Start liest ORA im Hintergrund auch Genres ein. Den Server mit demselben Datenordner und denselben Einstellungen aktualisieren, den Webplayer neu laden und das angebotene Update in der Android-App installieren. Die App kann installiert bleiben. Browser-Sitzungen, die bereits 90 Tage alt sind, erfordern eine neue Anmeldung. App-Sitzungen haben diese Frist nicht.
 
 **Installation**
-- `ORA-Music-1.5.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
+- `ORA-Music-2.0.0.apk` installieren (Paket `app.oramusic`, signierte Release-App, minSdk 26 = Android 8). Dafür „Installation aus unbekannten Quellen“ erlauben. Die APK gibt es auch in der Web-Verwaltung unter **Android-App → „APK herunterladen“**.
 - **Einmaliger Wechsel von der Debug-App (bis 1.1.0):** Die alte App hieß intern `app.oramusic.debug`, die neue `app.oramusic`. Android behandelt sie als zwei Apps, deshalb:
   1. Neue APK installieren (die alte bleibt vorerst daneben).
   2. Die neue App öffnen und neu anmelden. Favoriten und Playlists liegen auf dem Server und sind sofort da.
@@ -285,7 +285,7 @@ Im Player bleiben die Tasten und der Regler sichtbar. In der Liste ist der aktue
 
 **Selbst bauen**
 
-Für 1.5.0 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
+Für 2.0.0 das Android SDK mit Plattform 37.2 und Build Tools 36.0.0 installieren. Das Projekt verwendet den mitgelieferten Gradle-Wrapper und zielt auf API 37. Die Mindestversion bleibt Android 8.
 
 ```sh
 cd android
@@ -299,10 +299,32 @@ ANDROID_HOME=$HOME/android-sdk ./gradlew assembleRelease testReleaseUnitTest --n
 
 ## 7. Web-Oberfläche (Web-Player und Verwaltung)
 
-Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installiert werden.
+Der Server liefert die Web-Oberfläche mit. Beim ersten Aufruf öffnet sich die persönliche Startseite.
+
+### Weiterhören, Mixe und Rückblick
+
+- Auf dem ersten Gerät pausieren. Auf dem zweiten Gerät mit demselben Konto anmelden, **Start** öffnen und im Web **Weiterhören** oder auf Android **Hier fortsetzen** wählen. Dabei wird die aktuelle Reihenfolge samt Wiederholungen übernommen. Bei Bedarf die Seite neu laden. Der Webplayer meldet beim Start, etwa alle 15 Sekunden und beim Pausieren die aktuelle Warteschlange mit bis zu 10.000 Titeln. Der letzte gemeldete Stand gilt. Es gibt keine automatische Fernsteuerung des anderen Geräts.
+- **Intelligente Mixe** kombiniert zufällige, häufige, zuletzt oder noch nie gehörte Titel mit Jahr und Genre. **Anzeigen** berechnet die Auswahl. **Mix speichern** merkt sich die Regel. Der Mix wird bei jedem Öffnen neu berechnet. Für eine unveränderliche Reihenfolge die Auswahl als normale Playlist speichern.
+- **Rückblick** zeigt Wiedergaben, verschiedene Titel und Top-Titel im gewählten Monat oder Jahr. Die Zuordnung erfolgt nach Eingang der Meldung in UTC. Der Browser meldet den Titel beim Start. Android zählt nach 30 Sekunden oder nach der Hälfte des Titels, je nachdem, was zuerst eintritt. Die App merkt sich bis zu 500 ausstehende Meldungen. Offline gehörte Titel können daher in den nächsten Zeitraum fallen. Die Minuten sind die Summe der Titellängen und können bei abgebrochenen Titeln zu hoch sein.
+- Öffne in der Android-App den großen Player. Mit dem Mondsymbol stellst du den **Sleep-Timer** für eine Dauer oder bis zum Titelende ein. Er blendet über die letzten 20 Sekunden aus. Unter **Wiedergabe → Überblenden** wählst du 3, 6 oder 10 Sekunden. Standardmäßig ist das Überblenden aus. Titel desselben Albums und sehr kurze Stücke werden nicht überblendet. Format, Netz und Gerät beeinflussen die Wiedergabe. Bei MP3 mit variabler Bitrate sind kleine Sprünge möglich.
+- In der Android-Warteschlange startet ein Tipp den Titel. Wischen nach links entfernt ihn aus dieser Warteschlange. Die Playlist bleibt unverändert. Bei unterbrochenen Downloads berücksichtigt die App die WLAN-Einstellung und begrenzt automatische Wiederholungen auf drei Versuche. Danach kannst du es von Hand erneut versuchen.
+- Tippe im Browser auf das Cover im Player. Wischen nach links oder rechts wechselt den Titel. In der Warteschlange verschiebt die Geste einen Eintrag um eine Position. Die Schaltflächen bleiben erreichbar. Der **Sleep-Timer** im Browser blendet in den letzten 15 Sekunden aus und pausiert. Das Browserfenster muss dafür geöffnet bleiben.
+- **Übergang** im Browser bietet normales Streaming, Vorladen oder 2 bis 8 Sekunden Überblendung. Die letzte Einstellung gilt für diesen Browser. Das Vorladen nutzt zusätzlichen Datenverkehr. Bei kurzen Titeln bleibt die Überblendung auf die halbe Titellänge begrenzt. Browser, Format und Pufferung beeinflussen den tatsächlichen Übergang. Der separate Server-Lautsprecher hat diese Browserfunktionen nicht.
+
+### Bibliothek & Konten
+
+Öffne **Verwaltung → Bibliothek & Konten** mit dem Admin-Konto.
+
+- **Hörerkonten** teilen die Musikdateien und den Katalog. Jedes Konto hat eigene Favoriten, Playlists, Mixe, Sitzungen, Wiedergabe und Statistik. Hörer dürfen streamen, für unterwegs speichern, ihr Passwort ändern und eigene Sitzungen beenden. Importe auf den Server, Einstellungen, Server-Lautsprecher, Subsonic-Zugang und Verwaltung bleiben beim Admin. Sperren beendet die Sitzungen, behält die Listen und löscht keine bereits auf Geräten gespeicherten Dateien. Die Freigabe erfordert eine neue Anmeldung. Subsonic bleibt mit dem ursprünglichen Admin-Profil verbunden.
+- **Selbstdiagnose** prüft den Datenbankzustand und den freien Platz beider Ordner. Sie zeigt die vom letzten Scan als unlesbar erkannten Audiodateien sowie Titel ohne Cover. Duplikatvorschläge beruhen auf gleichem Titel, Interpreten und gleicher Laufzeit. Vor dem Löschen von Dateien immer selbst prüfen. Ein erfolgreicher Scan ist kein vollständiger Audiodekodiertest.
+- Über das Menü eines Titels **Titel bearbeiten** wählen. Alternativ einen Dateipfad in der Diagnose anklicken. Titel, Interpret, Album, Genre, Jahr und Cover gelten für alle. Ein neues Bild darf höchstens 4 MiB und 20 Megapixel haben. ORA legt eine JPEG-Kopie im Datenordner ab. Die Originalmusikdatei bleibt unverändert. **Original anzeigen** setzt die Katalogänderungen für diesen Titel zurück. Bei einem geänderten Dateipfad entsteht wie bisher eine neue Titel-ID.
+- **Sicherungen** liegen in `/data/backups`. ORA erstellt einmal pro UTC-Tag eine Sicherung, zusätzlich auf Wunsch und unmittelbar vor jeder Wiederherstellung. Es bleiben je Kategorie sieben Stände. **Einspielen** ersetzt Favoriten, Playlists, Mixe, Subsonic-Sterne und Servereinstellungen aller Konten gemeinsam. Vorher Bearbeitungen auf anderen Geräten beenden. Danach Ansichten neu laden.
+- Die Sicherungen enthalten keine Musik, Cover, Katalogkorrekturen, Konten, Passwörter, Sitzungen, Hörhistorie oder Geräteeinstellungen. Die Wiederherstellung ist für dieselbe Installation gedacht. Den gesamten Datenordner und die Musik zusätzlich extern sichern.
+
+### Bedienung im Browser
 
 1. Im Browser `http://<LAN-IP>:8780/` öffnen (hinter dem Nginx Proxy Manager `https://<domain>/`).
-2. Mit `ORA_ADMIN_USER` und `ORA_ADMIN_PASSWORD` anmelden. Die Browser-Sitzung läuft 90 Tage nach der Anmeldung ab. Im Anmeldeformular zeigt **Zeigen** das eingegebene Passwort, **Verbergen** blendet es wieder aus.
+2. Mit dem eigenen Hörerkonto oder als Admin anmelden. Beim ersten Start gelten für den Admin `ORA_ADMIN_USER` und `ORA_ADMIN_PASSWORD`. Die Browser-Sitzung läuft 90 Tage nach der Anmeldung ab. Im Anmeldeformular zeigt **Zeigen** das eingegebene Passwort, **Verbergen** blendet es wieder aus.
 3. **Web-Player:** Alben, Ordner, Interpreten, Titel und Suche. Unter **Ordner** sieht man die lokale Musik wie im Dateisystem (z. B. *Remix1* mit seinen Liedern), mit Pfadleiste, „Ordner abspielen“ und Unterordnern. Unten rechts wählt man das Ziel:
    - **Dieser Browser** – der Titel wird in den Browser gestreamt (Vorspulen, Lautstärke, Warteschlange). Nach dem Neuladen geht es an derselben Stelle weiter.
    - **Server-Lautsprecher** – der Server spielt über mpv; der Browser ist dann nur Fernbedienung.
@@ -314,19 +336,19 @@ Der Server liefert eine Web-Oberfläche mit, es muss nichts zusätzlich installi
    - Unter **Titel** gelten „Alle abspielen“ und „Alle mischen“ für die gesamte Bibliothek. Mit „Seite abspielen“ hörst du nur die angezeigte Seite.
    - Die **Warteschlange** zeigt bis zu 100 Einträge pro Seite. „Zum aktuellen Titel“ führt zur laufenden Seite zurück. Über „…“ verschiebst du einen Titel oder lässt ihn als Nächstes spielen. Fehlt ein Lied beim Einlesen der Warteschlange, behalten Browser und Server-Lautsprecher den Platz und überspringen es beim Abspielen.
    - Mit **/** springst du ins Suchfeld. Du kannst Wörter aus Titel, Interpret und Album kombinieren. „Beyonce“ findet auch „Beyoncé“. Ein ausdrücklich eingegebenes „ä“ bleibt von „a“ unterscheidbar. Mit **Enter** wechselst du zu den Treffern. Die **Leertaste** startet und pausiert außerhalb von Eingabefeldern und Bedienelementen.
-4. **Ordneransicht:** Startseite des Web-Players. Die Pfadleiste („Musik › Remix1 › …“) führt zurück nach oben, Unterordner erscheinen als Kacheln (mit dem Cover des ersten Titels, sonst mit Ordnersymbol), darunter die Titel. **Ordner abspielen** spielt alle Titel direkt in diesem Ordner; ein angeklickter Titel startet den Ordner ab dieser Stelle.
+4. **Ordneransicht** über **Ordner** öffnen. Die Pfadleiste („Musik › Remix1 › …“) führt zurück nach oben, Unterordner erscheinen als Kacheln (mit dem Cover des ersten Titels, sonst mit Ordnersymbol), darunter die Titel. **Ordner abspielen** spielt alle Titel direkt in diesem Ordner; ein angeklickter Titel startet den Ordner ab dieser Stelle.
 5. **Downloads:** YouTube-Videos und Playlists direkt in einen Ordner laden – siehe Abschnitt 9.
 6. **Verwaltung** (`/admin` bzw. Menüpunkt *Verwaltung*):
    - Server: Version, Server-Lautsprecher verfügbar ja/nein.
    - Bibliothek: Anzahl Titel/Alben, Musikordner lesbar, **Live-Erkennung** (aktiv/aus), letzter Scan, Rückfall-Intervall, **Bibliothek neu einlesen**.
-   - **Passwort ändern:** das neue Passwort gilt sofort; alle anderen Geräte (Handy, andere Browser) werden abgemeldet.
+   - **Passwort ändern:** das neue Passwort gilt sofort; alle anderen Geräte des Kontos (Handy, andere Browser) werden abgemeldet.
    - **Angemeldete Geräte:** alle App- und Browser-Sitzungen mit letzter Nutzung, einzeln abmelden oder „alle anderen abmelden“.
    - **Lautstärke-Ausgleich:** Stand der Messung (gemessen/ausstehend) und zwei Schalter: *Server-Lautsprecher* (gilt ab dem nächsten Titel, auf dem Server gespeichert) und *Dieser Browser* (nur für diesen Browser gespeichert). Der Browser macht zu laute Titel leiser, lauter als die eingestellte Lautstärke wird nichts. Die Android-App hat ihren eigenen Schalter (Abschnitt 6).
    - **iPhone & Subsonic:** Zugang für Subsonic-Apps ein-/ausschalten, Adresse, Benutzer und das eigene Subsonic-Passwort anzeigen und kopieren, neues Passwort erzeugen – siehe Abschnitt 10.
 
 In der Albenansicht zwischen Raster und Liste wechseln. Der Filter zählt passende Alben. Im Player öffnet das Cover eine Großansicht mit Titel, Interpret und Album. Mit Esc zurück zum Player oder über **Warteschlange** zur Liste. Fehlt das Bild, erscheint eine Schallplatte als Platzhalter.
 
-**Passwort vergessen?** In der eigenen `compose.yaml` einen *neuen* Wert für `ORA_ADMIN_PASSWORD` eintragen und den Container mit `sudo docker compose up -d` neu erstellen. Beim lokalen Build steht der Wert in der `.env`. In ZimaOS änderst du ihn in den App-Einstellungen und speicherst. Nur ein geänderter Wert ersetzt das in der Oberfläche gesetzte Passwort und meldet alle Geräte ab. Bleibt der Wert gleich, gilt weiter das zuletzt in der Oberfläche gesetzte Passwort.
+**Passwort vergessen?** Der Admin kann für Hörerkonten in der Webverwaltung ein neues Passwort setzen. Für das Admin-Konto in der eigenen `compose.yaml` einen *neuen* Wert für `ORA_ADMIN_PASSWORD` eintragen und den Container mit `sudo docker compose up -d` neu erstellen. Beim lokalen Build steht der Wert in der `.env`. In ZimaOS änderst du ihn in den App-Einstellungen und speicherst. Nur ein geänderter Wert ersetzt das in der Oberfläche gesetzte Passwort und meldet alle Geräte des Admin-Kontos ab. Bleibt der Wert gleich, gilt weiter das zuletzt in der Oberfläche gesetzte Passwort.
 
 ## 8. Sicherheit
 

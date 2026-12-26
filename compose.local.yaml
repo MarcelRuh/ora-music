@@ -2,7 +2,7 @@ name: ora-music
 services:
   ora-music:
     build: ./server
-    image: ora-music-server:${ORA_IMAGE_TAG:-1.5.0}
+    image: ora-music-server:${ORA_IMAGE_TAG:-2.0.0}
     restart: unless-stopped
     init: true
     security_opt:

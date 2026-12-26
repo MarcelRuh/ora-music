@@ -212,3 +212,54 @@ data class AppRelease(
     val size: Long,
     val sha256: String,
 )
+
+/** Eigenes Konto (GET /api/auth/me). Server ohne Rollen liefern keine: dann volles Konto. */
+@Serializable
+data class Me(@Required val username: String = "", val role: String? = null) {
+    val isListener: Boolean get() = role == LISTENER
+
+    companion object { const val LISTENER = "listener" }
+}
+
+/** Persönliche Startseite (GET /api/home). */
+@Serializable
+data class HomeFeed(
+    @Required val recent: List<Track> = emptyList(),
+    val newest: List<Track> = emptyList(),
+    val favorites: List<Track> = emptyList(),
+    val albums: List<Album> = emptyList(),
+)
+
+/** Hörstatistik eines Jahres (JJJJ) oder Monats (JJJJ-MM). */
+@Serializable
+data class ListenStats(
+    @Required val period: String = "",
+    val plays: Int = 0,
+    val tracks: Int = 0,
+    val minutes: Int = 0,
+    val top: List<Track> = emptyList(),
+)
+
+@Serializable
+data class HistoryRequest(@SerialName("track_id") val trackId: String)
+
+/** Automatische Mischungen des Servers. */
+enum class MixMode(val key: String, val label: String) {
+    FREQUENT("frequent", "Oft gehört"),
+    RECENT("recent", "Zuletzt gehört"),
+    UNPLAYED("unplayed", "Noch nie gehört"),
+    RANDOM("random", "Zufallsmix"),
+}
+
+/** Zuletzt gehörte Warteschlange des Kontos, damit ein anderes Gerät sie fortsetzen kann. */
+@Serializable
+data class HandoffState(
+    @SerialName("track_ids") @Required val trackIds: List<String> = emptyList(),
+    val index: Int = 0,
+    @SerialName("position_ms") val positionMs: Long = 0,
+    val device: String = "",
+    @SerialName("updated_at") val updatedAt: String? = null,
+)
+
+@Serializable
+data class HandoffResponse(val state: HandoffState? = null)

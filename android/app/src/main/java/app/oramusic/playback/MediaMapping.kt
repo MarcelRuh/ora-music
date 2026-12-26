@@ -8,6 +8,7 @@ import app.oramusic.data.Album
 import app.oramusic.data.Folder
 import app.oramusic.data.Playlist
 import app.oramusic.data.ServerUrl
+import app.oramusic.data.MixMode
 import app.oramusic.data.Track
 
 /** IDs des Browse-Baums (Handy, Sperrbildschirm und Android Auto nutzen denselben Baum). */
@@ -22,6 +23,8 @@ object BrowseIds {
     const val PLAYLIST_PREFIX = "playlist:"
     /** Alle heruntergeladenen Titel (liegt unter "Playlists", Auto zeigt hoechstens 4 Reiter). */
     const val DOWNLOADS = "downloads"
+    /** "mix:<art>" ist ein laufend neu zusammengestellter Mix des Servers. */
+    const val MIX_PREFIX = "mix:"
     const val LOGIN_HINT = "login_hint"
     const val EXTRA_ALBUM_ID = "ora.album_id"
     /** Lautstaerke-Ausgleich des Titels in dB (Double). */
@@ -51,6 +54,10 @@ object BrowseIds {
     fun playlistNodeId(id: String) = PLAYLIST_PREFIX + id
     fun playlistId(id: String): String? =
         id.takeIf { it.startsWith(PLAYLIST_PREFIX) }?.removePrefix(PLAYLIST_PREFIX)?.takeIf { PLAYLIST_ID.matches(it) }
+
+    fun mixId(mode: MixMode) = MIX_PREFIX + mode.key
+    fun mixMode(id: String): MixMode? =
+        id.takeIf { it.startsWith(MIX_PREFIX) }?.removePrefix(MIX_PREFIX)?.let { key -> MixMode.entries.firstOrNull { it.key == key } }
 
     /** Uebergeordneter Ordner ("" = Musikordner). */
     fun parentPath(path: String) = path.trim('/').substringBeforeLast('/', "")
@@ -125,6 +132,12 @@ class BrowsedLists(private val max: Int = 8) {
     }
 
     @Synchronized
+    operator fun get(key: String): List<Track>? = lists[key]
+
+    @Synchronized
+    fun clear() = lists.clear()
+
+    @Synchronized
     fun find(trackId: String): List<Track>? = lists.values.lastOrNull { l -> l.any { it.id == trackId } }
 }
 
@@ -136,6 +149,9 @@ class LastSearch(private val maxAgeMs: Long = 60_000L, private val now: () -> Lo
     private var key: Pair<String, String>? = null
     private var at = 0L
     private var tracks: List<Track> = emptyList()
+
+    @Synchronized
+    fun clear() { key = null; tracks = emptyList() }
 
     @Synchronized
     fun put(base: String, query: String, result: List<Track>) {

@@ -1,4 +1,4 @@
-"""Favoriten und Playlists des Admin-Kontos.
+"""Favoriten und Playlists des aktuellen Kontos.
 
 Einträge verweisen auf Titel-IDs. Gelesen wird immer über einen JOIN mit der Bibliothek:
 Fehlt eine Datei (z. B. Netzlaufwerk kurz weg), wird der Eintrag nur ausgeblendet und
@@ -21,7 +21,7 @@ SUMMARY = f"""SELECT p.id, p.name, p.created_at, p.updated_at,
         WHERE e.playlist_id=p.id) AS duration_ms,
     (SELECT {TRACK_COVER} FROM playlist_tracks e JOIN tracks t ON t.id=e.track_id
         WHERE e.playlist_id=p.id AND {TRACK_COVER} IS NOT NULL ORDER BY e.position LIMIT 1) AS cover_art
-    FROM playlists p"""
+    FROM (SELECT * FROM playlists WHERE owner=ora_owner()) p"""
 
 
 def clean_name(name):
@@ -78,7 +78,7 @@ class Playlists:
     def _require(self, db, pid, expected_updated_at=None):
         if not PLAYLIST_ID.fullmatch(pid or ""):
             raise missing()
-        row = db.execute("SELECT updated_at FROM playlists WHERE id=?", (pid,)).fetchone()
+        row = db.execute("SELECT updated_at FROM playlists WHERE owner=ora_owner() AND id=?", (pid,)).fetchone()
         if not row:
             raise missing()
         if expected_updated_at is not None and expected_updated_at != row["updated_at"]:
@@ -88,17 +88,17 @@ class Playlists:
 
     def favorites(self):
         return {"items": self.library.items(
-            TRACKS + " JOIN favorites fav ON fav.track_id=t.id ORDER BY fav.added_at DESC, t.id")}
+            TRACKS + " JOIN favorites fav ON fav.owner=ora_owner() AND fav.track_id=t.id ORDER BY fav.added_at DESC, t.id")}
 
     def set_favorite(self, tid, value):
         with self.lock, self.store.db() as db:
             if value:
                 self._known(db, [tid])
-                db.execute("INSERT OR IGNORE INTO favorites VALUES (?,?)", (tid, now()))
+                db.execute("INSERT OR IGNORE INTO favorites VALUES (?,?,ora_owner())", (tid, now()))
             else:
                 if not TRACK_ID.fullmatch(tid or ""):
                     raise Problem(422, "INVALID_TRACK", "Mindestens ein Titel ist ungültig.")
-                db.execute("DELETE FROM favorites WHERE track_id=?", (tid,))
+                db.execute("DELETE FROM favorites WHERE owner=ora_owner() AND track_id=?", (tid,))
         return {"track_id": tid, "favorite": bool(value)}
 
     # -- Playlists --------------------------------------------------------------------------
@@ -111,11 +111,11 @@ class Playlists:
     def create(self, name, track_ids=()):
         name = clean_name(name)
         with self.lock, self.store.db() as db:
-            if db.execute("SELECT COUNT(*) FROM playlists").fetchone()[0] >= MAX_PLAYLISTS:
+            if db.execute("SELECT COUNT(*) FROM playlists WHERE owner=ora_owner()").fetchone()[0] >= MAX_PLAYLISTS:
                 raise Problem(422, "TOO_MANY_PLAYLISTS", f"Es sind höchstens {MAX_PLAYLISTS} Playlists möglich.")
             ids = self._known(db, track_ids)
             pid, stamp = "p_" + secrets.token_hex(8), now()
-            db.execute("INSERT INTO playlists VALUES (?,?,?,?)", (pid, name, stamp, stamp))
+            db.execute("INSERT INTO playlists VALUES (?,?,?,?,ora_owner())", (pid, name, stamp, stamp))
             self._store_entries(db, pid, ids)
             return self._summary(db, pid)
 
