@@ -60,13 +60,21 @@ jobs:
           for key in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$key" 0
           done
-          ./gradlew --no-daemon :app:connectedDebugAndroidTest
-          python3 - <<'PY'
+          # Den Testläufer direkt starten, damit jeder Fehler im GitHub-Protokoll steht.
+          set -o pipefail
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          timeout 300 adb shell am instrument -w -r \
+            app.oramusic.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results.txt"
+          python3 - "$RUNNER_TEMP/results.txt" <<'PY'
           from pathlib import Path
-          import xml.etree.ElementTree as ET
-          files = Path("app/build/outputs/androidTest-results/connected/debug").rglob("TEST-*.xml")
-          tests = [t for f in files for t in ET.parse(f).iter("testcase")]
-          if len(tests) < 5 or any(t.find(tag) is not None for t in tests for tag in ("error", "failure", "skipped")):
+          import sys
+          lines = Path(sys.argv[1]).read_text().splitlines()
+          codes = [int(s.split(":")[-1]) for s in lines if s.startswith("INSTRUMENTATION_STATUS_CODE:")]
+          expected = {int(s.split("=")[-1]) for s in lines if s.startswith("INSTRUMENTATION_STATUS: numtests=")}
+          count = codes.count(0)
+          if (count < 5 or expected != {count} or codes.count(1) != count or set(codes) != {0, 1}
+                  or "INSTRUMENTATION_CODE: -1" not in lines):
               raise SystemExit("Keine vollständigen erfolgreichen Gerätetests")
-          print(len(tests), "Gerätetests bestanden")
+          print(count, "Gerätetests bestanden")
           PY
